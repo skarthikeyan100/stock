@@ -4,13 +4,15 @@
 // semantics, hedge waiting, one open leg per contract / per side, unconfirmed-buy settling, EOD close, reconcile places no order).
 //
 // THE SINGLE DIFFERENCE vs ScaledHedgedStrategy
-//   RULE 1 (quantity of a same-direction re-buy after a target fill, hedge(leg, reason, same = true)): `initialQuantity` when no leg of the OPPOSITE
-//      right is open. When an opposite-right leg is open (one open leg per side, so it is unambiguous):
+//   RULE 1 (quantity of a RE-BUY: a same-direction re-buy after a target fill, hedge(leg, reason, same = true), and ANY later buy of a right whose newest
+//      leg in the current cycle closed at a profit, soldAtProfit - user's rule 2026-11-30): `initialQuantity` when no leg of the OPPOSITE right is open.
+//      When an opposite-right leg is open (one open leg per side, so it is unambiguous):
 //      (opposite.entry - opposite.lastLtp) / priceDiff * initialQuantity - NO "initialQuantity +" term (user's rule 2026-11-26) - whole lots, never below
 //      initialQuantity (a drop under priceDiff, or an opposite leg at / above its entry, buys initialQuantity), capped at the freeze quantity.
-//      initialQuantity 130, priceDiff 10, PE bought at 200 now 180: 20/10 x 130 = 260. maxInvestment (capQuantity) still cuts it. Adverse-move / loss
-//      hedges (opposite direction) keep the ScaledHedgedStrategy formula (initialQuantity + drop / priceDiff * initialQuantity) on the parent leg; rule 1
-//      never applies to them.
+//      initialQuantity 130, priceDiff 10, PE bought at 200 now 180: 20/10 x 130 = 260. maxInvestment (capQuantity) still cuts it. So a waiting PE hedge
+//      released by the CE target fill buys the CE from the PE's fall alone, and so does a PE that reaches its trigger after the CE was sold. The first buy
+//      of a right in a cycle, and a buy of a right whose newest leg closed at a loss or outside the platform, keep the ScaledHedgedStrategy formula
+//      (initialQuantity + drop / priceDiff * initialQuantity) on the leg being hedged.
 //   NO STOP and NO ADD MODE: the class sells at entry + priceDiff through the resting sell and re-buys exactly like ScaledHedgedStrategy; `slDistance` has no
 //      effect here.
 //
@@ -999,7 +1001,18 @@ export default class ExperimentalScaledStrategy extends Strategy {
         return this.boundedQuantity(base + this.dropSteps(leg) * base);
     }
 
-    // Rule 1: the quantity of a same-direction re-buy of `right` after a target fill: initialQuantity when no leg of the opposite right is open, else
+    // Rule 1: is a buy of `right` now a RE-BUY, i.e. did the newest leg of that right in the current cycle close with its whole quantity sold above its
+    // entry? The cycle starts at the oldest root not marked `restarted`, so an earlier cycle's profit never shrinks a new cycle's first hedge. Read from
+    // the persisted legs: it holds after a restart and however late the buy comes. An outside close (nothing sold) or a loss is not a re-buy.
+    private soldAtProfit(right: Right): boolean {
+        const seq = (l: SimpleLeg) => Number(l.id.slice(1)); // ids are L<seq>
+        const legs = Object.values(this.state.legs);
+        const start = Math.min(...legs.filter((l) => l.role === 'root' && !l.restarted).map(seq)); // no such root: Infinity, no leg qualifies
+        const last = legs.filter((l) => l.right === right && seq(l) >= start).sort((a, b) => seq(b) - seq(a))[0];
+        return !!last && last.status === 'closed' && last.soldQty >= last.qty && last.soldValue / last.soldQty > last.entry;
+    }
+
+    // Rule 1: the quantity of a re-buy of `right` after its target fill: initialQuantity when no leg of the opposite right is open, else
     // (that open leg's drop / priceDiff) * initialQuantity, without the "initialQuantity +" of a hedge (one open leg per side, so there is at most one).
     private rebuyQuantity(right: Right): number {
         const base = Number(this.cfg()?.initialQuantity);
@@ -1102,7 +1115,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
                 this.setPair({ ...(this.state.pair ?? {}), [right]: { tradingSymbol: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, premium: contract.premium } });
                 this.save();
             }
-            const wanted = same ? this.rebuyQuantity(right) : this.hedgeQuantity(leg); // rule 1: a same-direction re-buy is sized from the OPPOSITE open leg, not from `leg`
+            const wanted = same || this.soldAtProfit(right) ? this.rebuyQuantity(right) : this.hedgeQuantity(leg); // rule 1: a re-buy is sized from the OPPOSITE open leg without the "initialQuantity +" term
             const hedgeQty = this.capQuantity(wanted, contract);
             if (hedgeQty <= 0) {
                 // Scaled (F): not even one lot fits under maxInvestment: held back, retried (own ticks / Nifty ticks) when room appears.

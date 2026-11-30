@@ -190,6 +190,68 @@ const peLeg = (s: any, entry = 100, qty = 65, ltp?: number, role: 'root' | 'hedg
     peLeg(s, 200, 130, 180);
     assert(s.rebuyQuantity('PE') === 130, 'a same-right leg is not the opposite one: a PE re-buy with only a PE open stays 130');
 
+    console.log('rule 1, waiting hedge: CE target fill releases the PE leg\'s hedge, CE sized from the PE fall alone');
+    {
+        for (const k of Object.keys(buyPrice)) delete buyPrice[k];
+        s = make({ initialQuantity: 130 });
+        const root = ceRoot(s, 100, 130);
+        calls = [];
+        await s.processOptionQuote(tick('CE23900', 90));
+        const pe: any = Object.values(s.state.legs).find((l: any) => l.right === 'PE');
+        assert(buys().length === 1 && buys()[0].args[3] === 260, `first PE hedge of the cycle keeps the hedge formula: 130 + 10/10 x 130 = 260 (got ${buys()[0]?.args[3]})`);
+        calls = [];
+        await s.processOptionQuote(tick(pe.token, 90)); // PE at its trigger while the CE is open: the hedge waits
+        assert(buys().length === 0 && pe.hedgeWaiting === true, 'PE at its trigger with the CE open: nothing is bought, the hedge waits');
+        await s.processOptionQuote(tick(pe.token, 80));
+        await s.updateTrade(fill(root.tsym, 'Sell', 130, 110));
+        s.lastWaitingHedgeRetry = 0;
+        await s.retryWaitingHedges();
+        assert(buys().length === 1 && buys()[0].args[1] === 'N23900CE' && buys()[0].args[3] === 260, `CE sold at 110, PE at 80: CE re-buy = 20/10 x 130 = 260 (got ${buys()[0]?.args[3]})`);
+    }
+
+    console.log('rule 1, later trigger: CE sold while the PE is above its trigger, the PE falls to it afterwards');
+    {
+        s = make({ initialQuantity: 130 });
+        const root = ceRoot(s, 100, 130);
+        await s.processOptionQuote(tick('CE23900', 90));
+        const pe: any = Object.values(s.state.legs).find((l: any) => l.right === 'PE');
+        await s.processOptionQuote(tick(pe.token, 95));
+        calls = [];
+        await s.updateTrade(fill(root.tsym, 'Sell', 130, 110));
+        assert(buys().length === 0, 'the root was already hedged: nothing follows its target fill');
+        await s.processOptionQuote(tick(pe.token, 90));
+        assert(buys().length === 1 && buys()[0].args[1] === 'N23900CE' && buys()[0].args[3] === 130, `PE 100 -> 90 later: CE re-buy = 10/10 x 130 = 130 (got ${buys()[0]?.args[3]})`);
+    }
+
+    console.log('rule 1, new cycle: a profitable leg of an earlier cycle does not shrink the first hedge');
+    {
+        s = make({ initialQuantity: 130 });
+        const oldRoot = ceRoot(s, 100, 130);
+        Object.assign(oldRoot, { status: 'closed', soldQty: 130, soldValue: 130 * 110, hedged: true, restarted: true });
+        const oldPe = peLeg(s, 100, 130);
+        Object.assign(oldPe, { status: 'closed', soldQty: 130, soldValue: 130 * 110, hedged: true });
+        const root = ceRoot(s, 100, 130);
+        root.role = 'root';
+        calls = [];
+        await s.processOptionQuote(tick('CE23900', 90));
+        assert(buys().length === 1 && buys()[0].args[1] === 'N23900PE' && buys()[0].args[3] === 260, `new cycle's first PE hedge = 260 although an older PE closed at a profit (got ${buys()[0]?.args[3]})`);
+    }
+
+    console.log('rule 1: a side whose last leg closed outside the platform or at a loss keeps the hedge formula');
+    for (const [why, closed] of [
+        ['closed outside the platform', { soldQty: 0, soldValue: 0 }],
+        ['closed at a loss', { soldQty: 130, soldValue: 130 * 95 }],
+    ] as [string, any][]) {
+        s = make({ initialQuantity: 130 });
+        const root = ceRoot(s, 100, 130);
+        const oldPe = peLeg(s, 100, 130);
+        Object.assign(oldPe, { status: 'closed', hedged: true, ...closed });
+        root.hedged = false;
+        calls = [];
+        await s.processOptionQuote(tick('CE23900', 90));
+        assert(buys().length === 1 && buys()[0].args[3] === 260, `previous PE ${why}: PE = 130 + 130 = 260 (got ${buys()[0]?.args[3]})`);
+    }
+
     console.log(process.exitCode ? 'FAILED' : 'ALL TESTS PASSED');
     process.exit(process.exitCode ?? 0);
 })().catch((e) => { console.error(e); process.exit(1); });
