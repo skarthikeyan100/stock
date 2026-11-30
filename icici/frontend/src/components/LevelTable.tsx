@@ -3,15 +3,14 @@ import { Table, Spinner } from 'react-bootstrap';
 import { apiFetch } from '../utils/api';
 
 export type Level = 'beginner' | 'advanced';
-export interface LevelLimits { daily: number; weekly: number; perTrade: number; capital: number; profitShare: number }
+export interface LevelLimits { daily: number; weekly: number; perTrade: number; capital: number }
 export interface LevelRulesPayload {
   rows: Array<{ label: string; beginner: string; advanced: string }>;
   limits: Record<Level, LevelLimits>;
-  termsVersion: string;
 }
 
 // One shared request: the comparison table comes from the server (GET /level-rules, no login needed), which reads config.yml, so the numbers
-// on the page, in the emails and in the enforced limits can never disagree.
+// on the page and in the enforced limits can never disagree.
 let cached: Promise<LevelRulesPayload> | null = null;
 function loadLevelRules(): Promise<LevelRulesPayload> {
   if (!cached) {

@@ -1,4 +1,3 @@
-import { sendWelcomeEmails } from '../welcomeEmail';
 import Log from '../util/Log';
 import { revokeSessions, getOrCreateUser, getUser, toClientUser, isAdminEmail } from '../user';
 import { CONTRACTOR_ROLE } from '../contractors/types';
@@ -7,13 +6,22 @@ import { currentVersion, upcomingVersion } from '../contractors/agreements';
 import { submissionBlock } from '../contractors/store';
 import { toContractorClient } from '../contractors/clientUser';
 import { setContractorCookie, shouldRotate } from '../contractors/session';
+import { RateLimiter } from '../contractors/rateLimit';
+import { EMPLOYEE_ROLE, PASSWORD_RULE, authenticateEmployee, normalizeUsername, setEmployeePassword, validPassword, verifyPassword } from '../employee';
 import { OAuth2Client } from 'google-auth-library';
+import express from 'express';
 import { asyncRouter } from './asyncRouter';
 import { pushUserToOrderProcess, sessionCookieValue, parseSession, parseActAs, actAsCookieValue, authenticateRealAdmin, getActiveUser, sessionRevoked, invalidateUserCache, SESSION_MAX_AGE_MS, ACTAS_MAX_AGE_MS } from './session';
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID; // presence is enforced at start-up (server.ts)
 const googleClient = new OAuth2Client(GOOGLE_CLIENT_ID);
 
 const router = asyncRouter();
+
+// Password guessing: a username allows 10 tries in 5 minutes (a successful sign-in clears them), an address 30 a minute.
+const usernameLimiter = new RateLimiter(10, 5 * 60_000);
+const addressLimiter = new RateLimiter(30, 60_000);
+const clientIp = (req: express.Request) => String(req.get('cf-connecting-ip') || req.ip || req.socket.remoteAddress || '');
+const setSessionCookie = (res: express.Response, value: string) => res.cookie('session', value, { signed: true, httpOnly: true, secure: true, sameSite: 'lax', maxAge: SESSION_MAX_AGE_MS });
 
 // ============================== Auth ==============================
 
@@ -44,7 +52,7 @@ router.post('/auth/login', async function (req, res) {
             return;
         }
         // Invite-only (spec v2.1 section 3): Google sign-in is for the owner/admin accounts alone; nobody else is created or signed in here.
-        // Contractors enter through their invite link. Only a minimal log line is kept for an unlisted email.
+        // Contractors enter through their invite link, employees through /auth/employee-login. Only a minimal log line is kept for an unlisted email.
         if (!isAdminEmail(email)) {
             Log.log('[auth] Google sign-in refused: not an admin account (invitation only)');
             res.status(403).json({ error: 'This portal is by invitation only.' });
@@ -57,8 +65,6 @@ router.post('/auth/login', async function (req, res) {
         }
         invalidateUserCache(user.email);
         await pushUserToOrderProcess(user, 'login');
-        // First login sends the welcome email (idempotent: the storage/<user> folder marks it sent; test-recipient gate applies). Never blocks the login.
-        if (user.role !== 'admin') sendWelcomeEmails([user.email]).catch((e) => Log.log('[welcome] email on login failed:', e?.message ?? e));
         res.cookie('session', sessionCookieValue(user.email), { signed: true, httpOnly: true, secure: true, sameSite: 'lax', maxAge: 30 * 24 * 60 * 60 * 1000 });
         res.clearCookie('actas'); // a new login never inherits an old acting-as
         res.json(toClientUser(user));
@@ -66,6 +72,40 @@ router.post('/auth/login', async function (req, res) {
         Log.log('Login error:', e);
         res.sendStatus(500);
     }
+});
+
+router.post('/auth/employee-login', async function (req, res) {
+    const username = normalizeUsername(req.body?.username);
+    if (!addressLimiter.allow(clientIp(req)) || !usernameLimiter.allow(username)) {
+        res.status(429).json({ error: 'Too many tries. Wait a few minutes and try again.' });
+        return;
+    }
+    const user = await authenticateEmployee(username, req.body?.password);
+    if (!user) { res.status(401).json({ error: 'Wrong username or password' }); return; }
+    usernameLimiter.reset(username);
+    invalidateUserCache(user.email);
+    await pushUserToOrderProcess(user, 'login');
+    setSessionCookie(res, sessionCookieValue(user.email));
+    res.clearCookie('actas');
+    res.json(toClientUser(user));
+});
+
+// An employee changes their own password: the real session only (never an admin acting as them), with the current password.
+router.post('/auth/change-password', async function (req, res) {
+    const session = parseSession(req);
+    const user = session ? await getUser(session.email) : null;
+    if (!user || sessionRevoked(req, user) || user.enabled === false) { res.status(401).json({ error: 'Not logged in' }); return; }
+    if (parseActAs(req) || user.role !== EMPLOYEE_ROLE) { res.status(403).json({ error: 'Only an employee can change their own password' }); return; }
+    const { currentPassword, newPassword } = req.body ?? {};
+    if (!validPassword(newPassword)) { res.status(400).json({ error: PASSWORD_RULE }); return; }
+    const key = user.username ?? user.email;
+    if (!usernameLimiter.allow(key)) { res.status(429).json({ error: 'Too many tries. Wait a few minutes and try again.' }); return; }
+    if (typeof currentPassword !== 'string' || !(await verifyPassword(currentPassword, user.passwordHash))) { res.status(400).json({ error: 'The current password is wrong' }); return; }
+    usernameLimiter.reset(key);
+    const revokedUpTo = await setEmployeePassword(user.email, newPassword);
+    invalidateUserCache(user.email);
+    setSessionCookie(res, sessionCookieValue(user.email, revokedUpTo + 1)); // issued just after the revocation, so only this browser stays signed in
+    res.json({ ok: true });
 });
 
 router.get('/auth/me', async function (req, res) {

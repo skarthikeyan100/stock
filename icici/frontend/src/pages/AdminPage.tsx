@@ -5,10 +5,11 @@ import { useAuth, AuthUser } from '../context/AuthContext';
 import DateRangeFilter, { DateRange, resolveDateRange, formatRangeLabel } from '../components/DateRangeFilter';
 import { apiFetch, apiPost, readError } from '../utils/api';
 import TradeTables from '../components/TradeTables';
-import { periodEndShown } from '../utils/period';
 import ThemeToggle from '../components/ThemeToggle';
 import LevelRequestsPanel from '../components/LevelRequestsPanel';
 import AdminStatus from '../components/AdminStatus';
+import AdminSalaries from '../components/AdminSalaries';
+import { userLabel } from '../utils/userLabel';
 
 interface UserRow extends AuthUser {
   sessionPnL: number;
@@ -85,7 +86,7 @@ const stickyActionsStyle: CSSProperties = {
   boxShadow: '-2px 0 4px rgba(0, 0, 0, 0.1)',
 };
 
-async function patchVerify(email: string, field: 'email' | 'phone' | 'address' | 'dob' | 'pan', verified: boolean) {
+async function patchVerify(email: string, field: 'phone' | 'address' | 'dob' | 'pan', verified: boolean) {
   const res = await apiFetch(`/users/${encodeURIComponent(email)}/verify`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -99,8 +100,8 @@ async function patchVerify(email: string, field: 'email' | 'phone' | 'address' |
 }
 
 interface UserEditRow {
-  lossLimit: string; lotLimit: string; role: string; enabled: boolean; useGTT: boolean;
-  profitSplitPercent: string; perOrderCap: string; strategyCapital: string; targetPoints: string;
+  lossLimit: string; lotLimit: string; enabled: boolean; useGTT: boolean;
+  perOrderCap: string; strategyCapital: string; targetPoints: string;
   stopLossPoints: string; accountCapital: string;
   investmentMode: 'lotCount' | 'investmentAmount'; investmentModeLocked: boolean;
   brokers: string[];
@@ -136,19 +137,8 @@ export default function AdminPage() {
   const [antResult, setAntResult] = useState<{ success: boolean; message: string } | null>(null);
   const [activeTab, setActiveTab] = useState('users');
   const [showAddUser, setShowAddUser] = useState(false);
-  const [newUser, setNewUser] = useState({ email: '', name: '', lossLimit: '15000', lotLimit: '10', role: 'user' });
+  const [newUser, setNewUser] = useState({ username: '', name: '', password: '', lossLimit: '15000', lotLimit: '10' });
   const [userError, setUserError] = useState<string | null>(null);
-
-  // Payments tab
-  const [payoutUser, setPayoutUser] = useState('');
-  const [payoutPeriod, setPayoutPeriod] = useState<DateRange>(() => resolveDateRange('day', '', ''));
-  const [computing, setComputing] = useState(false);
-  const [computeError, setComputeError] = useState<string | null>(null);
-  const [computed, setComputed] = useState<any>(null);
-  const [decidingId, setDecidingId] = useState<string | null>(null);
-  const [adminPayouts, setAdminPayouts] = useState<any[]>([]);
-  const [payoutsFilter, setPayoutsFilter] = useState('');
-  const [payoutsLoading, setPayoutsLoading] = useState(true);
 
   // Trades tab
   const [strategies, setStrategies] = useState<{ type: string; userId: string; enabled: boolean }[]>([]);
@@ -162,7 +152,6 @@ export default function AdminPage() {
   const [showStatusModal, setShowStatusModal] = useState(false);
   const [tradesLoading, setTradesLoading] = useState(false);
   const [tradesError, setTradesError] = useState<string | null>(null);
-  const [pnlSummary, setPnlSummary] = useState<any>(null);
 
   // Strategy Configuration tab - per-strategy Status modal (fetched on demand
   // when the Status button is clicked, not polled continuously).
@@ -194,21 +183,6 @@ export default function AdminPage() {
       setStrategyStatusLoading(false);
     }
   };
-
-  const fetchAdminPayouts = () => {
-    setPayoutsLoading(true);
-    const qs = payoutsFilter ? `?status=${encodeURIComponent(payoutsFilter)}` : '';
-    apiFetch(`/admin/payouts${qs}`)
-      .then(res => (res.ok ? res.json() : Promise.reject(new Error(`status ${res.status}`))))
-      .then(data => { if (Array.isArray(data)) setAdminPayouts(data); })
-      .catch(() => {})
-      .finally(() => setPayoutsLoading(false));
-  };
-
-  useEffect(() => {
-    if (activeTab !== 'payments') return;
-    fetchAdminPayouts();
-  }, [activeTab, payoutsFilter]);
 
   useEffect(() => {
     if (activeTab !== 'trades') return;
@@ -260,28 +234,6 @@ export default function AdminPage() {
     return () => clearTimeout(timer);
   }, [activeTab, tradeUser, tradeDateRange.from, tradeDateRange.to]);
 
-  // "Eligible" P&L (excludes forfeited profit) - only meaningful for a single
-  // user, since forfeiture is checked against that user's investmentAmount.
-  // Day mode needs no fetch (see the plain-sum banner rendered below).
-  useEffect(() => {
-    if (activeTab !== 'trades') return;
-    if (tradeUser === '__all__' || tradeDateRange.mode === 'day') {
-      setPnlSummary(null);
-      return;
-    }
-    const qs = new URLSearchParams({ user: tradeUser, from: tradeDateRange.from, to: tradeDateRange.to });
-    if (tradeDateRange.mode === 'month') qs.set('breakdown', 'week');
-    setPnlSummary(null); // never show the previous selection's summary under new filters
-    let stale = false;
-    const timer = setTimeout(() => {
-      apiFetch(`/admin/trades/pnl-summary?${qs.toString()}`)
-        .then(res => (res.ok ? res.json() : Promise.reject(new Error(`status ${res.status}`))))
-        .then(data => { if (!stale && data && typeof data.eligibleTotal === 'number') setPnlSummary(data); })
-        .catch(() => { if (!stale) setPnlSummary(null); });
-    }, 300);
-    return () => { stale = true; clearTimeout(timer); };
-  }, [activeTab, tradeUser, tradeDateRange.mode, tradeDateRange.from, tradeDateRange.to]);
-
   useEffect(() => {
     if (activeTab !== 'trades') return;
     const next = new URLSearchParams(searchParams);
@@ -291,72 +243,6 @@ export default function AdminPage() {
     next.set('tradeTo', tradeDateRange.to);
     setSearchParams(next, { replace: true });
   }, [activeTab, tradeUser, tradeDateRange]);
-
-  // The preview is computed automatically whenever the user or period changes (no Compute button). A response that arrives
-  // after the selection changed again is dropped.
-  const computeSeq = useRef(0);
-  const computePayout = async () => {
-    const seq = ++computeSeq.current;
-    setComputeError(null);
-    setComputed(null);
-    if (!payoutUser || !payoutPeriod.from || !payoutPeriod.to) {
-      setComputing(false);
-      return;
-    }
-    setComputing(true);
-    try {
-      const res = await apiFetch('/admin/payouts/compute', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user: payoutUser, periodStart: payoutPeriod.from, periodEnd: payoutPeriod.to }),
-      });
-      const data = await res.json();
-      if (seq !== computeSeq.current) return;
-      if (!res.ok) throw new Error(data.error || 'Failed to compute payout');
-      setComputed(data);
-    } catch (e: any) {
-      if (seq === computeSeq.current) setComputeError(e.message);
-    } finally {
-      if (seq === computeSeq.current) setComputing(false);
-    }
-  };
-
-  useEffect(() => { computePayout(); }, [payoutUser, payoutPeriod.from, payoutPeriod.to]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const [decisionNote, setDecisionNote] = useState('');
-  const decidePayout = async (id: string, status: 'rejected') => {
-    if (decidingId) return;
-    if (!window.confirm('Reject this payout? This cannot be undone.')) return;
-    setDecidingId(id);
-    try {
-      const res = await apiFetch(`/admin/payouts/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status, note: decisionNote }),
-      });
-      if (!res.ok) throw new Error(await readError(res));
-      setDecisionNote('');
-    } catch (e: any) {
-      setComputeError(e.message || 'Failed to update payout');
-    } finally {
-      setDecidingId(null);
-      fetchAdminPayouts();
-    }
-  };
-
-  const markInvoiceReceived = async (id: string) => {
-    if (decidingId) return;
-    setDecidingId(id);
-    try {
-      const res = await apiPost(`/admin/payouts/${encodeURIComponent(id)}/invoice-received`);
-      if (!res.ok) throw new Error(await readError(res));
-    } catch (e: any) {
-      setComputeError(e.message || 'Failed to mark the invoice received');
-    } finally {
-      setDecidingId(null);
-      fetchAdminPayouts();
-    }
-  };
 
   const fetchUsers = () => {
     apiFetch('/users')
@@ -419,7 +305,7 @@ export default function AdminPage() {
 
   // Admin "use as another user": the server sets an acting-as cookie; a full page load then starts every context fresh as that user.
   const handleActAs = async (u: UserRow) => {
-    if (!window.confirm(`Use the app as ${u.name} (${u.email})?\n\nOrders you place are real orders in their account and are mirrored as usual.`)) return;
+    if (!window.confirm(`Use the app as ${u.name} (${userLabel(u.email)})?\n\nOrders you place are real orders in their account and are mirrored as usual.`)) return;
     try {
       const res = await apiPost('/admin/act-as', { email: u.email });
       if (!res.ok) throw new Error(await readError(res));
@@ -435,8 +321,8 @@ export default function AdminPage() {
       [u.email]: {
         investmentMode: u.investmentMode ?? 'investmentAmount', investmentModeLocked: u.investmentModeLocked === true,
         brokers: brokersOfUser(u),
-        lossLimit: String(u.lossLimit), lotLimit: String(u.lotLimit ?? u.lotCount ?? ''), role: u.role, enabled: u.enabled ?? true, useGTT: u.useGTT ?? true,
-        profitSplitPercent: String(u.profitSplitPercent ?? 40), perOrderCap: u.perOrderCap !== undefined ? String(u.perOrderCap) : '',
+        lossLimit: String(u.lossLimit), lotLimit: String(u.lotLimit ?? u.lotCount ?? ''), enabled: u.enabled ?? true, useGTT: u.useGTT ?? true,
+        perOrderCap: u.perOrderCap !== undefined ? String(u.perOrderCap) : '',
         // Show the actual value in effect (override, else the resolved
         // default) rather than a blank field with a "default" placeholder.
         strategyCapital: String(u.strategyCapital ?? u.allottedCapital ?? userDefaults.allottedCapital ?? ''),
@@ -502,7 +388,6 @@ export default function AdminPage() {
         useGTT: vals.useGTT,
         lossLimit: numOrUndef(vals.lossLimit),
         lotLimit: numOrUndef(vals.lotLimit),
-        profitSplitPercent: numOrUndef(vals.profitSplitPercent),
         accountCapital: numOrUndef(vals.accountCapital),
         perOrderCap: override(vals.perOrderCap, undefined),
         strategyCapital: override(vals.strategyCapital, userDefaults.allottedCapital),
@@ -516,23 +401,6 @@ export default function AdminPage() {
       if (vals.brokers.length !== beforeBrokers.length || vals.brokers.some(b => !beforeBrokers.includes(b))) body.brokers = vals.brokers;
       const res = await apiPost(`/users/${encodeURIComponent(email)}/settings`, body);
       if (!res.ok) throw new Error(await readError(res));
-      // Update role if changed
-      const currentUser = users.find(u => u.email === email);
-      if (currentUser && currentUser.role !== vals.role) {
-        if (email === user?.email && vals.role !== 'admin') {
-          throw new Error('You cannot remove your own admin role');
-        }
-        if (!window.confirm(`Change ${email}'s role to ${vals.role}?`)) {
-          setEditing(prev => (prev[email] ? { ...prev, [email]: { ...prev[email], role: currentUser.role } } : prev));
-        } else {
-          const roleRes = await apiFetch(`/users/${encodeURIComponent(email)}/role`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ role: vals.role }),
-          });
-          if (!roleRes.ok) throw new Error(await readError(roleRes));
-        }
-      }
       setUserError(null);
       settleRowSave(email, 'saved');
       fetchUsers();
@@ -617,31 +485,56 @@ export default function AdminPage() {
 
   const handleAddUser = async () => {
     setUserError(null);
-    if (!newUser.email || !newUser.name) {
-      setUserError('Email and name are required');
+    if (!newUser.username || !newUser.name || !newUser.password) {
+      setUserError('Username, name and password are required');
       return;
     }
     try {
-      const res = await apiFetch('/users', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: newUser.email,
-          name: newUser.name,
-          lossLimit: Number(newUser.lossLimit),
-          lotLimit: Number(newUser.lotLimit),
-          role: newUser.role,
-        }),
+      const res = await apiPost('/users', {
+        username: newUser.username,
+        name: newUser.name,
+        password: newUser.password,
+        lossLimit: Number(newUser.lossLimit),
+        lotLimit: Number(newUser.lotLimit),
       });
-      if (!res.ok) {
-        const error = await res.json();
-        throw new Error(error.error || 'Failed to create user');
-      }
-      setNewUser({ email: '', name: '', lossLimit: '15000', lotLimit: '10', role: 'user' });
+      if (!res.ok) throw new Error(await readError(res));
+      setNewUser({ username: '', name: '', password: '', lossLimit: '15000', lotLimit: '10' });
       setShowAddUser(false);
       fetchUsers();
     } catch (err: any) {
       setUserError(err.message);
+    }
+  };
+
+  // Admin sets a new password for an employee (there is no email reset): their sessions end.
+  const [passwordFor, setPasswordFor] = useState<UserRow | null>(null);
+  const [adminPassword, setAdminPassword] = useState('');
+  const [adminPasswordError, setAdminPasswordError] = useState('');
+  const [adminPasswordBusy, setAdminPasswordBusy] = useState(false);
+  const saveAdminPassword = async () => {
+    if (!passwordFor) return;
+    setAdminPasswordError(''); setAdminPasswordBusy(true);
+    try {
+      const res = await apiPost(`/users/${encodeURIComponent(passwordFor.email)}/password`, { password: adminPassword });
+      if (!res.ok) throw new Error(await readError(res));
+      setPasswordFor(null); setAdminPassword('');
+    } catch (e: any) {
+      setAdminPasswordError(e.message || 'Could not set the password');
+    } finally {
+      setAdminPasswordBusy(false);
+    }
+  };
+
+  const uploadOfferLetter = async (u: UserRow, file: File) => {
+    setUserError(null);
+    const form = new FormData();
+    form.append('file', file);
+    try {
+      const res = await apiFetch(`/users/${encodeURIComponent(u.email)}/offer-letter`, { method: 'POST', body: form });
+      if (!res.ok) throw new Error(await readError(res));
+      fetchUsers();
+    } catch (e: any) {
+      setUserError(`Offer letter of ${u.name}: ${e.message || 'upload failed'}`);
     }
   };
 
@@ -932,9 +825,9 @@ export default function AdminPage() {
         <Tabs activeKey={activeTab} onSelect={(k) => setActiveTab(k || 'users')} className="mb-3">
           <Tab eventKey="users" title="User Management">
             <div className="d-flex justify-content-between align-items-center mb-3">
-              <h5 className="mb-0">Users</h5>
+              <h5 className="mb-0">Employees</h5>
               <Button variant="primary" size="sm" onClick={() => setShowAddUser(!showAddUser)}>
-                {showAddUser ? 'Cancel' : 'Add User'}
+                {showAddUser ? 'Cancel' : 'Add Employee'}
               </Button>
             </div>
 
@@ -943,21 +836,24 @@ export default function AdminPage() {
             {showAddUser && (
               <Card className="mb-3">
                 <Card.Body>
-                  <h6>Create New User</h6>
+                  <h6>Create New Employee</h6>
                   {userError && <Alert variant="danger" dismissible onClose={() => setUserError(null)}>{userError}</Alert>}
                   <Row>
-                    <Col md={6}>
+                    <Col md={4}>
                       <Form.Group className="mb-3">
-                        <Form.Label>Email *</Form.Label>
+                        <Form.Label>Username *</Form.Label>
                         <Form.Control
-                          type="email"
-                          placeholder="user@example.com"
-                          value={newUser.email}
-                          onChange={e => setNewUser(prev => ({ ...prev, email: e.target.value }))}
+                          type="text"
+                          autoComplete="off"
+                          autoCapitalize="none"
+                          placeholder="ramesh01"
+                          value={newUser.username}
+                          onChange={e => setNewUser(prev => ({ ...prev, username: e.target.value.toLowerCase() }))}
                         />
+                        <Form.Text className="text-muted">3 to 32: letters, digits, . _ -</Form.Text>
                       </Form.Group>
                     </Col>
-                    <Col md={6}>
+                    <Col md={4}>
                       <Form.Group className="mb-3">
                         <Form.Label>Name *</Form.Label>
                         <Form.Control
@@ -966,6 +862,18 @@ export default function AdminPage() {
                           value={newUser.name}
                           onChange={e => setNewUser(prev => ({ ...prev, name: e.target.value }))}
                         />
+                      </Form.Group>
+                    </Col>
+                    <Col md={4}>
+                      <Form.Group className="mb-3">
+                        <Form.Label>Password *</Form.Label>
+                        <Form.Control
+                          type="password"
+                          autoComplete="new-password"
+                          value={newUser.password}
+                          onChange={e => setNewUser(prev => ({ ...prev, password: e.target.value }))}
+                        />
+                        <Form.Text className="text-muted">At least 8 characters. The employee can change it.</Form.Text>
                       </Form.Group>
                     </Col>
                     <Col md={4}>
@@ -988,20 +896,8 @@ export default function AdminPage() {
                         />
                       </Form.Group>
                     </Col>
-                    <Col md={4}>
-                      <Form.Group className="mb-3">
-                        <Form.Label>Role</Form.Label>
-                        <Form.Select
-                          value={newUser.role}
-                          onChange={e => setNewUser(prev => ({ ...prev, role: e.target.value }))}
-                        >
-                          <option value="user">User</option>
-                          <option value="admin">Admin</option>
-                        </Form.Select>
-                      </Form.Group>
-                    </Col>
                   </Row>
-                  <Button variant="success" onClick={handleAddUser}>Create User</Button>
+                  <Button variant="success" onClick={handleAddUser}>Create Employee</Button>
                 </Card.Body>
               </Card>
             )}
@@ -1010,14 +906,12 @@ export default function AdminPage() {
               <thead>
                 <tr>
                   <th>User</th>
-                  <th>Email</th>
-                  <th>Role</th>
+                  <th>Username</th>
                   <th>Status</th>
                   <th>Loss Limit</th>
                   <th>Lot Count</th>
                   <th>Investment Mode</th>
                   <th>Investment Amount</th>
-                  <th>Profit Split %</th>
                   <th>Per-Order Cap</th>
                   <th>Allotted Capital</th>
                   <th>Target Pts</th>
@@ -1026,9 +920,9 @@ export default function AdminPage() {
                   <th>Brokers</th>
                   <th>Session P&amp;L</th>
                   <th>Active</th>
-                  <th>Email</th>
                   <th>Phone</th>
                   <th>KYC</th>
+                  <th>Offer letter</th>
                   <th style={stickyActionsStyle}>Actions</th>
                 </tr>
               </thead>
@@ -1044,24 +938,7 @@ export default function AdminPage() {
                           <span>{u.name}</span>
                         </div>
                       </td>
-                      <td>{u.email}</td>
-                      <td>
-                        {isEditing ? (
-                          <Form.Select
-                            size="sm"
-                            value={editing[u.email].role}
-                            onChange={e => updateEditingField(u.email, { role: e.target.value })}
-                            style={{ width: 100 }}
-                          >
-                            <option value="user">User</option>
-                            <option value="admin">Admin</option>
-                          </Form.Select>
-                        ) : (
-                          <span className={`badge ${u.role === 'admin' ? 'bg-danger' : 'bg-secondary'}`}>
-                            {u.role}
-                          </span>
-                        )}
-                      </td>
+                      <td>{u.username ?? u.email}{u.role === 'admin' && <span className="badge bg-danger ms-1">admin</span>}</td>
                       <td>
                         {isEditing ? (
                           <Form.Check
@@ -1142,19 +1019,6 @@ export default function AdminPage() {
                           />
                         ) : (
                           <>&#8377;{(u.accountCapital ?? u.investmentAmount ?? 100000).toLocaleString()}</>
-                        )}
-                      </td>
-                      <td>
-                        {isEditing ? (
-                          <Form.Control
-                            size="sm"
-                            type="number"
-                            value={editing[u.email].profitSplitPercent}
-                            onChange={e => updateEditingField(u.email, { profitSplitPercent: e.target.value })}
-                            style={{ width: 80 }}
-                          />
-                        ) : (
-                          `${u.profitSplitPercent ?? 40}%`
                         )}
                       </td>
                       <td>
@@ -1254,21 +1118,6 @@ export default function AdminPage() {
                       </td>
                       <td>{u.hasActiveTrade ? 'Yes' : 'No'}</td>
                       <td>
-                        <span className={`badge ${u.emailVerified ? 'bg-success' : 'bg-secondary'}`}>
-                          {u.emailVerified ? 'Verified' : 'Pending'}
-                        </span>
-                        {isEditing && (
-                          <Button
-                            size="sm"
-                            variant={u.emailVerified ? 'outline-danger' : 'outline-success'}
-                            className="ms-1"
-                            onClick={async () => { await patchVerify(u.email, 'email', !u.emailVerified); fetchUsers(); }}
-                          >
-                            {u.emailVerified ? 'Unverify' : 'Verify'}
-                          </Button>
-                        )}
-                      </td>
-                      <td>
                         <span className={`badge ${u.phoneVerified ? 'bg-success' : 'bg-secondary'}`}>
                           {u.phoneVerified ? 'Verified' : 'Pending'}
                         </span>
@@ -1309,6 +1158,17 @@ export default function AdminPage() {
                           );
                         })}
                       </td>
+                      <td className="text-nowrap">
+                        {u.role === 'employee' && (
+                          <div className="d-flex flex-column gap-1">
+                            {u.offerLetterId ? <a className="small" href={`/users/${encodeURIComponent(u.email)}/offer-letter`}>Download</a> : <span className="small text-muted">None</span>}
+                            <label className="btn btn-sm btn-outline-secondary py-0 mb-0">
+                              {u.offerLetterId ? 'Replace' : 'Upload'} PDF
+                              <input type="file" accept="application/pdf" className="d-none" onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) uploadOfferLetter(u, f); }} />
+                            </label>
+                          </div>
+                        )}
+                      </td>
                       <td style={stickyActionsStyle}>
                         <div className="d-flex gap-1">
                           {isEditing ? (
@@ -1328,6 +1188,9 @@ export default function AdminPage() {
                               <Button size="sm" variant="outline-primary" onClick={() => startEdit(u)}>Edit</Button>
                               {u.role !== 'admin' && u.enabled !== false && (
                                 <Button size="sm" variant="outline-warning" onClick={() => handleActAs(u)} title="Open the app as this user">Use as</Button>
+                              )}
+                              {u.role === 'employee' && (
+                                <Button size="sm" variant="outline-secondary" onClick={() => { setAdminPassword(''); setAdminPasswordError(''); setPasswordFor(u); }}>Password</Button>
                               )}
                               <Button
                                 size="sm"
@@ -1835,117 +1698,8 @@ export default function AdminPage() {
             )}
           </Tab>
 
-          <Tab eventKey="payments" title="Payments">
-            <Card className="mb-3">
-              <Card.Header className="fw-bold">Payout Preview</Card.Header>
-              <Card.Body>
-                <Row className="g-2 align-items-end mb-3">
-                  <Col md={4}>
-                    <Form.Group>
-                      <Form.Label className="small">User</Form.Label>
-                      <Form.Select size="sm" value={payoutUser} onChange={e => setPayoutUser(e.target.value)}>
-                        <option value="">Select user…</option>
-                        {users.map(u => <option key={u.email} value={u.email}>{u.name} ({u.email})</option>)}
-                      </Form.Select>
-                    </Form.Group>
-                  </Col>
-                  <Col md={8}>
-                    <DateRangeFilter value={payoutPeriod} onChange={setPayoutPeriod} size="sm" modes={['day', 'week', 'month']} />
-                    {computing && <Spinner animation="border" size="sm" className="ms-2" />}
-                  </Col>
-                </Row>
-
-                {computeError && <Alert variant="danger" dismissible onClose={() => setComputeError(null)}>{computeError}</Alert>}
-
-                {computed && (
-                  <div className="border rounded p-3 bg-body-tertiary">
-                    <div className="d-flex justify-content-between"><span>Gross Profit</span><span>&#8377;{computed.grossProfit.toFixed(2)}</span></div>
-                    <div className="d-flex justify-content-between">
-                      <span>Profit Split ({computed.profitSplitPercent}%)</span><span>&#8377;{computed.splitAmount.toFixed(2)}</span>
-                    </div>
-                    <div className="d-flex justify-content-between">
-                      <span>{computed.entityType === 'company' ? 'GST Registered — No TDS' : 'Individual TDS (10%)'}</span>
-                      <span>&#8377;{computed.tdsAmount.toFixed(2)}</span>
-                    </div>
-                    <div className="d-flex justify-content-between fw-bold border-top pt-1 mt-1">
-                      <span>Net Payable</span><span>&#8377;{computed.netAmount.toFixed(2)}</span>
-                    </div>
-                    {computed.blocked && (
-                      <Alert variant="warning" className="small mt-3 mb-0">
-                        ⚠ {computed.blockReason}
-                      </Alert>
-                    )}
-                  </div>
-                )}
-              </Card.Body>
-            </Card>
-
-            <Card>
-              <Card.Header className="fw-bold d-flex justify-content-between align-items-center">
-                All Payouts
-                <Form.Select size="sm" style={{ width: 160 }} value={payoutsFilter} onChange={e => setPayoutsFilter(e.target.value)}>
-                  <option value="">All statuses</option>
-                  <option value="pending">Pending</option>
-                  <option value="paid">Paid</option>
-                  <option value="rejected">Rejected</option>
-                </Form.Select>
-              </Card.Header>
-              <Card.Body className="p-0">
-                <div className="p-2 border-bottom">
-                  <Form.Control
-                    size="sm"
-                    placeholder="Note for the next Reject (optional)"
-                    value={decisionNote}
-                    onChange={e => setDecisionNote(e.target.value)}
-                  />
-                </div>
-                {payoutsLoading ? (
-                  <div className="text-center py-4"><Spinner animation="border" /></div>
-                ) : adminPayouts.length === 0 ? (
-                  <p className="text-center text-muted py-4 mb-0">No payouts found.</p>
-                ) : (
-                  <Table striped hover responsive className="mb-0">
-                    <thead>
-                      <tr>
-                        <th>User</th><th>Period</th><th>Gross</th><th>Net</th><th>Status</th><th>Note</th><th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {adminPayouts.map(p => (
-                        <tr key={p._id}>
-                          <td>{p.user}</td>
-                          <td>{new Date(p.periodStart).toLocaleDateString()} – {periodEndShown(p.periodEnd).toLocaleDateString()}</td>
-                          <td>&#8377;{p.grossProfit.toFixed(2)}</td>
-                          <td>&#8377;{p.netAmount.toFixed(2)}</td>
-                          <td>
-                            <span className={`badge ${p.status === 'paid' ? 'bg-success' : p.status === 'rejected' ? 'bg-danger' : 'bg-warning text-dark'}`}>
-                              {p.status}
-                            </span>
-                          </td>
-                          <td className="small text-muted">{p.adminNote || '—'}</td>
-                          <td>
-                            {p.invoiceStatus && (
-                              <div className="small mb-1">
-                                Invoice: {p.invoiceStatus === 'received' ? <span className="text-success">received</span>
-                                  : <>due {p.invoiceDueAt ? new Date(p.invoiceDueAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }) : '?'}
-                                    {p.invoiceDueAt && new Date(p.invoiceDueAt).getTime() < Date.now() && <strong className="text-danger"> OVERDUE</strong>}
-                                    <Button size="sm" variant="outline-primary" className="ms-2 py-0" disabled={decidingId === p._id} onClick={() => markInvoiceReceived(p._id)}>Mark received</Button></>}
-                              </div>
-                            )}
-                            {p.status === 'pending' && (
-                              <div className="d-flex gap-1">
-                                <Button size="sm" variant="success" disabled={decidingId === p._id} onClick={() => navigate(`/admin/payouts/${p._id}`)}>Pay</Button>
-                                <Button size="sm" variant="outline-danger" disabled={decidingId === p._id} onClick={() => decidePayout(p._id, 'rejected')}>Reject</Button>
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </Table>
-                )}
-              </Card.Body>
-            </Card>
+          <Tab eventKey="salaries" title="Salaries" mountOnEnter unmountOnExit>
+            <AdminSalaries users={users} onChanged={fetchUsers} />
           </Tab>
 
           <Tab eventKey="status" title="Status" mountOnEnter unmountOnExit>
@@ -1967,7 +1721,7 @@ export default function AdminPage() {
                       <Form.Select size="sm" value={tradeUser} onChange={e => setTradeUser(e.target.value)}>
                         <option value="__all__">All Users</option>
                         <optgroup label="Users">
-                          {users.map(u => <option key={u.email} value={u.email}>{u.name} ({u.email})</option>)}
+                          {users.map(u => <option key={u.email} value={u.email}>{u.name} ({userLabel(u.email)})</option>)}
                         </optgroup>
                         <optgroup label="Strategies">
                           {strategies.map(s => <option key={s.userId} value={s.userId}>{s.type}</option>)}
@@ -1994,49 +1748,9 @@ export default function AdminPage() {
             <Card className="mb-3">
               <Card.Header className="fw-bold">P&amp;L Summary</Card.Header>
               <Card.Body>
-                {tradeUser === '__all__' ? (
-                  <>
-                    <div className="fs-4 fw-bold">
-                      &#8377;{closedTradesList.reduce((s, t) => s + (t.realizedPnL || 0), 0).toFixed(2)}
-                    </div>
-                    <small className="text-muted">Select a single user to see eligible P&amp;L (excluding any forfeited profit).</small>
-                  </>
-                ) : tradeDateRange.mode === 'day' ? (
-                  <div className="fs-4 fw-bold">
-                    &#8377;{closedTradesList.reduce((s, t) => s + (t.realizedPnL || 0), 0).toFixed(2)}
-                  </div>
-                ) : !pnlSummary ? (
-                  <Spinner animation="border" size="sm" />
-                ) : tradeDateRange.mode === 'week' ? (
-                  <>
-                    <div className="fs-4 fw-bold">&#8377;{pnlSummary.eligibleTotal.toFixed(2)}</div>
-                    {pnlSummary.rawTotal !== pnlSummary.eligibleTotal && (
-                      <small className="text-muted d-block">Raw P&amp;L: &#8377;{pnlSummary.rawTotal.toFixed(2)}</small>
-                    )}
-                    {pnlSummary.forfeited && (
-                      <Alert variant="warning" className="mt-2 mb-0">{pnlSummary.forfeitReason}</Alert>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <div className="fs-4 fw-bold mb-3">&#8377;{pnlSummary.eligibleTotal.toFixed(2)}</div>
-                    <Table size="sm" striped responsive className="mb-0">
-                      <thead>
-                        <tr><th>Week</th><th>Raw P&amp;L</th><th>Eligible P&amp;L</th><th>Status</th></tr>
-                      </thead>
-                      <tbody>
-                        {(pnlSummary.weeks || []).map((w: any, i: number) => (
-                          <tr key={i}>
-                            <td>{w.weekStart} – {w.weekEnd}</td>
-                            <td>&#8377;{w.rawPnL.toFixed(2)}</td>
-                            <td>&#8377;{w.eligiblePnL.toFixed(2)}</td>
-                            <td>{w.forfeited ? <span className="text-danger" title={w.forfeitReason}>Forfeited</span> : <span className="text-success">OK</span>}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </Table>
-                  </>
-                )}
+                <div className="fs-4 fw-bold">
+                  &#8377;{closedTradesList.reduce((s, t) => s + (t.realizedPnL || 0), 0).toFixed(2)}
+                </div>
               </Card.Body>
             </Card>
 
@@ -2097,6 +1811,19 @@ export default function AdminPage() {
             </Modal>
           </Tab>
         </Tabs>
+
+        <Modal show={!!passwordFor} onHide={() => setPasswordFor(null)} centered>
+          <Modal.Header closeButton><Modal.Title>Set password</Modal.Title></Modal.Header>
+          <Modal.Body>
+            <p className="small">New password for <strong>{passwordFor?.name}</strong> ({passwordFor?.username}). They are signed out everywhere.</p>
+            <Form.Control type="password" autoComplete="new-password" placeholder="At least 8 characters" value={adminPassword} onChange={e => setAdminPassword(e.target.value)} />
+            {adminPasswordError && <Alert variant="danger" className="mt-3 mb-0 py-2">{adminPasswordError}</Alert>}
+          </Modal.Body>
+          <Modal.Footer>
+            <Button variant="secondary" onClick={() => setPasswordFor(null)}>Cancel</Button>
+            <Button disabled={adminPasswordBusy || adminPassword.length < 8} onClick={saveAdminPassword}>Set password</Button>
+          </Modal.Footer>
+        </Modal>
       </Container>
     </div>
   );

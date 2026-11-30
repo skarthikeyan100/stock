@@ -14,14 +14,13 @@ interface LevelStatus {
   accountClosed: boolean;
 }
 
-// Profile card: the user's level, how to become Advanced (request + admin approval; giving a GSTIN is on the company profile below) and,
+// Profile card: the user's level, how to become Advanced (request + admin approval) and,
 // for Advanced users, the capital-increase request with the successful-weeks progress shown openly.
 export default function AccountLevelCard() {
   const { user } = useAuth();
   const [status, setStatus] = useState<LevelStatus | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [showUpgrade, setShowUpgrade] = useState(false);
-  const [accepted, setAccepted] = useState(false);
   const [showCapital, setShowCapital] = useState(false);
   const [amount, setAmount] = useState('');
   const [busy, setBusy] = useState(false);
@@ -61,13 +60,12 @@ export default function AccountLevelCard() {
         {notice && <Alert variant="success" className="py-2" dismissible onClose={() => setNotice(null)}>{notice}</Alert>}
         {status && !advanced && (
           <>
-            <p className="small">You are a <strong>Beginner</strong>: Flash Trade only, with fixed target and stop-loss. Advanced adds Search &amp; Buy, your own target and stop-loss, and a larger capital, with a lower profit share. <strong>Advanced is permanent</strong>; you cannot go back.</p>
+            <p className="small">You are a <strong>Beginner</strong>: Flash Trade only, with fixed target and stop-loss. Advanced adds Search &amp; Buy, your own target and stop-loss, and a larger capital. <strong>Advanced is permanent</strong>; you cannot go back.</p>
             <LevelTable highlight="beginner" />
             {status.pendingUpgradeRequest
               ? <Alert variant="info" className="py-2 mb-0">Your request is waiting for an admin.</Alert>
-              : <Button onClick={() => { setAccepted(false); setError(null); setShowUpgrade(true); }} disabled={status.accountClosed}>Request Advanced</Button>}
+              : <Button onClick={() => { setError(null); setShowUpgrade(true); }} disabled={status.accountClosed}>Request Advanced</Button>}
             {status.accountClosed && <div className="small text-muted mt-2">Your account is closed, so you cannot request Advanced.</div>}
-            <div className="small text-muted mt-2">Have a GSTIN? Add it under Account Type below and your account becomes Advanced immediately (an invoice is then due for every payment).</div>
           </>
         )}
         {status && advanced && (
@@ -84,13 +82,12 @@ export default function AccountLevelCard() {
         <Modal.Header closeButton><Modal.Title>Request Advanced</Modal.Title></Modal.Header>
         <Modal.Body>
           <LevelTable />
-          <Form.Check id="accept-advanced" type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)}
-            label="I have read and accept the Advanced terms. I understand Advanced is permanent, that it takes effect when an admin approves, and that my profit share changes as shown above." />
+          <p className="small mb-0">Advanced is permanent and takes effect when an admin approves.</p>
           {error && <Alert variant="danger" className="mt-3 mb-0 py-2">{error}</Alert>}
         </Modal.Body>
         <Modal.Footer>
           <Button variant="secondary" onClick={() => setShowUpgrade(false)} disabled={busy}>Cancel</Button>
-          <Button disabled={!accepted || busy} onClick={() => submit('/user/upgrade-request', { acceptTerms: true }, 'Your request was sent. An admin will review it.', () => setShowUpgrade(false))}>{busy ? <Spinner animation="border" size="sm" /> : 'Send request'}</Button>
+          <Button disabled={busy} onClick={() => submit('/user/upgrade-request', {}, 'Your request was sent. An admin will review it.', () => setShowUpgrade(false))}>{busy ? <Spinner animation="border" size="sm" /> : 'Send request'}</Button>
         </Modal.Footer>
       </Modal>
 

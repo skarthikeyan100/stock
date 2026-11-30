@@ -54,7 +54,7 @@ Subscriptions are reference-counted twice: per owner inside a process (`DataLink
 ## Why they are separate
 
 - **`data` apart from `trading`.** `data` holds the tick WebSockets (including the ANT `createWsSess` session setup). A `trading` restart, which is routine in dev, never drops the feed, and a feed crash never takes order execution with it.
-- **`frontend` apart from `trading`.** It holds the Express API, OAuth callbacks, payouts, KYC and OCR, the most change-prone code. A UI or payout bug, or a restart of it, cannot stop trading.
+- **`frontend` apart from `trading`.** It holds the Express API, OAuth callbacks, salaries, KYC and OCR, the most change-prone code. A UI or salary bug, or a restart of it, cannot stop trading.
 - **Orders and strategies together.** One startup sequence (preflight, restore from Mongo, then ticks) and plain in-process calls instead of an IPC hop. The old reason for the split, "a strategy restart must not orphan an in-flight order", is now covered by the startup restore (open positions rebuilt from Mongo, then each strategy's no-order `reconcile()`) rather than by a process boundary, so restarting `trading` with open positions still needs care.
 - **Network quirks are scoped per process.** Kite and ANT allow only IPv4 for order placement; Breeze's registered static IP is the IPv6 address. Forcing IPv4 process-wide broke Breeze (tried 2026-09-25), so `installIpv4OnlyHostOverride()` (`processes/order/kiteDns.ts`) is applied only in `trading` and `data`, only for specific hostnames.
 

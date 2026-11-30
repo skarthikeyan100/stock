@@ -39,7 +39,8 @@ router.get('/owner/summary', requireAdmin, async function (_req, res) {
 // ---------- invites ----------
 router.post('/owner/invites', requireAdmin, async function (req, res) {
     const type = str(req.body?.type) as ContractorType;
-    if (!TYPES.includes(type)) { res.status(400).json({ error: 'type must be INDIVIDUAL or BUSINESS' }); return; }
+    // Invitation links are for Research Analysts only: an individual may not join (individual access to the trading account is not permitted).
+    if (type !== 'BUSINESS') { res.status(400).json({ error: 'Invitations are for Research Analysts (type BUSINESS) only' }); return; }
     const email = str(req.body?.email, 254).toLowerCase();
     if (email && !validEmail(email)) { res.status(400).json({ error: 'email is not valid' }); return; }
     const { invite, token } = await createInvite({ type, emailLock: email || undefined, note: str(req.body?.note, 200) || undefined, createdBy: resolveRealUser(req) ?? 'admin' });

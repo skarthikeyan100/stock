@@ -1,9 +1,9 @@
 import Log from '../util/Log';
 import { gateSettings, gateLevelChange } from '../levelGate';
 import { normalizeLevel } from '../levelRules';
-import { gstinUpgradeDecision, applyAdvanced } from '../levelUpgrade';
-import { sendUpgradeEmail } from '../upgradeEmail';
-import { getUser, getAllUsers, updateUserSettings, createUser, deleteUser, updateUserRole, toClientUser, updateSensitiveField, updateBankDetails, updateEntityType, updateCompanyProfile, updateProfileFields } from '../user';
+import { applyAdvanced } from '../levelUpgrade';
+import { getUser, getAllUsers, updateUserSettings, deleteUser, toClientUser, updateSensitiveField, updateBankDetails, updateProfileFields } from '../user';
+import { createEmployee, setEmployeePassword } from '../employee';
 import { eraseUser } from '../accountDeletion';
 import multer from 'multer';
 import { GridFSBucket, ObjectId } from 'mongodb';
@@ -13,7 +13,7 @@ import Mongo from '../tools/mongo';
 import OrderClient from '../processes/strategies/OrderClient';
 import { USER_BROKERS_TEXT, isUserBroker, normalizeBrokerName } from '../util/brokerName';
 import { asyncRouter } from './asyncRouter';
-import { pushUserToOrderProcess, parseSession, sessionRevoked, resolveUser, requestIsLoopback, invalidateUserCache, requireAdmin, requireSelfOrAdmin } from './session';
+import { pushUserToOrderProcess, resolveUser, requestIsLoopback, invalidateUserCache, requireAdmin, requireSelfOrAdmin } from './session';
 const MAX_INVESTMENT_AMOUNT = 100_000_000; // server-side ceiling for a user-set investmentAmount
 
 const router = asyncRouter();
@@ -42,33 +42,38 @@ router.get('/users', requireAdmin, async function (req, res) {
     }
 });
 
+// Admin creates an employee: they sign in with this username and password (src/employee.ts). There is no other way to add a user here, and no
+// role to choose: admins come from ADMIN_EMAILS.
 router.post('/users', requireAdmin, async function (req, res) {
+    const { username, name, password, lossLimit } = req.body ?? {};
+    const ll = Number(lossLimit ?? 15000);
+    const lc = Number(req.body?.lotLimit ?? req.body?.lotCount ?? 10);
+    if (!Number.isFinite(ll) || ll < 0 || !Number.isInteger(lc) || lc <= 0) { res.status(400).json({ error: 'Invalid lossLimit (>= 0) or lotLimit (positive integer)' }); return; }
+    let user;
     try {
-        const { email, name, lossLimit, role } = req.body;
-        const lotCount = req.body.lotLimit ?? req.body.lotCount;
-        if (!email || !name) {
-            res.status(400).json({ error: 'Email and name are required' });
-            return;
-        }
-        const ll = lossLimit ?? 15000;
-        const lc = lotCount ?? 10;
-        if (typeof email !== 'string' || typeof name !== 'string' || !Number.isFinite(Number(ll)) || Number(ll) < 0 || !Number.isInteger(Number(lc)) || Number(lc) <= 0) {
-            res.status(400).json({ error: 'Invalid email, name, lossLimit (>= 0) or lotCount (positive integer)' });
-            return;
-        }
-        const user = await createUser(email, name, Number(ll), Number(lc), role ?? 'user');
-        await pushUserToOrderProcess(user, 'create');
-        res.json(toClientUser(user));
+        user = await createEmployee({ username, name, password, lossLimit: ll, lotLimit: lc });
     } catch (e: any) {
-        console.error('Create user error:', e);
-        if (e.message === 'User already exists') {
-            res.status(409).json({ error: 'User already exists' });
-        } else if (/^Invalid role|are required$/.test(e.message)) {
-            res.status(400).json({ error: e.message });
-        } else {
-            res.sendStatus(500);
-        }
+        const message = String(e?.message ?? e);
+        if (message === 'That username is taken') { res.status(409).json({ error: message }); return; }
+        if (/^(Username|Password)|is required$/.test(message)) { res.status(400).json({ error: message }); return; }
+        throw e;
     }
+    await pushUserToOrderProcess(user, 'create');
+    res.json(toClientUser(user));
+});
+
+// Admin sets a new password for an employee (a forgotten one): their sessions end.
+router.post('/users/:email/password', requireAdmin, async function (req, res) {
+    const { email } = req.params;
+    try {
+        await setEmployeePassword(email, req.body?.password);
+    } catch (e: any) {
+        const message = String(e?.message ?? e);
+        if (/^(Password|Only an employee)/.test(message)) { res.status(400).json({ error: message }); return; }
+        throw e;
+    }
+    invalidateUserCache(email);
+    res.json({ ok: true });
 });
 
 router.delete('/users/:email', requireAdmin, async function (req, res) {
@@ -90,7 +95,7 @@ router.delete('/users/:email', requireAdmin, async function (req, res) {
             res.status(409).json({ error: 'User has open trades - square them off before deleting the account' });
             return;
         }
-        // A trader is erased the same way as a self-delete (DPDP: no personal data kept, trade records pseudonymised).
+        // Erased (DPDP: no personal data kept, trade and salary records pseudonymised).
         if (target) {
             const result = await eraseUser(target.email, new Set(stats.trades.map((t: any) => String(t.user))), { by: 'admin', admin: caller ?? 'unknown' });
             invalidateUserCache(email);
@@ -111,66 +116,10 @@ router.delete('/users/:email', requireAdmin, async function (req, res) {
     }
 });
 
-// A user deletes their own account (profile page). DPDP Act: the user row and all personal data are erased and the trade/payout records are kept
-// under a random pseudonym (src/accountDeletion.ts); the same email can sign up again. Only the real session owner can do it (an admin
-// acting as a trader cannot), and not an admin account.
-router.post('/users/:email/delete-account', async function (req, res) {
-    try {
-        const email = String(req.params.email ?? '').trim().toLowerCase();
-        const session = parseSession(req);
-        if (!session || session.email.toLowerCase() !== email) { res.status(403).json({ error: 'You can only delete your own account' }); return; }
-        if (req.body?.confirm !== 'DELETE') { res.status(400).json({ error: 'Type DELETE to confirm' }); return; }
-        const target = await getUser(email);
-        if (target && sessionRevoked(req, target)) { res.status(401).json({ error: 'Session expired - log in again' }); return; }
-        const stats = await orderClient.stats();
-        const result = await eraseUser(email, new Set(stats.trades.map((t: any) => String(t.user))));
-        if (result.ok === false) { res.status(result.status).json({ error: result.error }); return; }
-        invalidateUserCache(email);
-        res.clearCookie('session');
-        res.clearCookie('actas');
-        res.json({ ok: true });
-    } catch (e) {
-        console.error('Delete account error:', e);
-        res.status(500).json({ error: 'Could not delete the account - try again' });
-    }
-});
-
 // Read-only list of account erasures (no personal data in it: see src/accountDeletion.ts).
 router.get('/admin/erasure-log', requireAdmin, async function (_req, res) {
     const rows = await Mongo.getInstance().db.collection('erasureLog').find({}).sort({ startedAt: -1 }).limit(500).toArray();
     res.json(rows);
-});
-
-router.patch('/users/:email/role', requireAdmin, async function (req, res) {
-    try {
-        const { email } = req.params;
-        const { role } = req.body;
-        if (!role) {
-            res.status(400).json({ error: 'Role is required' });
-            return;
-        }
-        if (role !== 'admin') {
-            const admins = (await getAllUsers()).filter((u) => u.role === 'admin');
-            if (admins.length <= 1 && admins[0]?.email === email) {
-                res.status(400).json({ error: 'Cannot demote the last admin' });
-                return;
-            }
-        }
-        const user = await updateUserRole(email, role);
-        invalidateUserCache(email);
-        if (!user) {
-            res.status(404).json({ error: 'User not found' });
-            return;
-        }
-               res.json(toClientUser(user));
-    } catch (e: any) {
-        console.error('Update role error:', e);
-        if (e.message.includes('Invalid role')) {
-            res.status(400).json({ error: e.message });
-        } else {
-            res.sendStatus(500);
-        }
-    }
 });
 
 router.post('/users/:email/settings', requireSelfOrAdmin('email'), async function (req, res) {
@@ -245,7 +194,7 @@ router.post('/users/:email/settings', requireSelfOrAdmin('email'), async functio
             if (!target) { res.status(404).json({ error: 'User not found' }); return; }
             const change = gateLevelChange(target.proficiencyLevel, proficiencyLevel);
             if (!change.allowed) { res.status(403).json({ error: change.error }); return; }
-            if (proficiencyLevel === 'advanced' && normalizeLevel(target.proficiencyLevel) !== 'advanced') await applyAdvanced(email, { via: 'admin' });
+            if (proficiencyLevel === 'advanced' && normalizeLevel(target.proficiencyLevel) !== 'advanced') await applyAdvanced(email);
         }
         const user = await updateUserSettings(email, { lossLimit, lotLimit: lotCount, investmentMode, investmentModeLocked, accountCapital: investmentAmount, useGTT, broker, brokers, perOrderCap, strategyCapital: allottedCapital, targetPoints, stopLossPoints, profitSplitPercent, enabled, proficiencyLevel: levelToWrite });
         if (!user) {
@@ -306,46 +255,6 @@ router.patch('/users/:email/bank-details', requireSelfOrAdmin('email'), async fu
     }
 });
 
-router.patch('/users/:email/entity-type', requireSelfOrAdmin('email'), async function (req, res) {
-    try {
-        const { email } = req.params;
-        const { entityType } = req.body;
-        if (entityType !== 'individual' && entityType !== 'company') {
-            res.status(400).json({ error: 'entityType must be individual or company' }); return;
-        }
-        const user = await updateEntityType(email, entityType);
-        if (!user) { res.status(404).json({ error: 'User not found' }); return; }
-        res.json(toClientUser(user));
-    } catch (e: any) {
-        console.error('Entity type update error:', e);
-        res.status(400).json({ error: e.message || 'Failed to update entity type' });
-    }
-});
-
-router.patch('/users/:email/company-profile', requireSelfOrAdmin('email'), async function (req, res) {
-    try {
-        const { email } = req.params;
-        const { gstin, companyRegisteredName, acceptAdvancedTerms } = req.body;
-        // Giving a GSTIN makes a company Beginner Advanced at once (src/levelUpgrade.ts gstinUpgradeDecision); an invoice is then due for every payment.
-        const before = await getUser(email);
-        if (!before) { res.status(404).json({ error: 'User not found' }); return; }
-        const decision = gstinUpgradeDecision({ callerEmail: resolveUser(req), email, user: before, gstin, accepted: acceptAdvancedTerms });
-        if (decision.action === 'reject') { res.status(400).json({ error: decision.reason }); return; }
-        let user = await updateCompanyProfile(email, { gstin, companyRegisteredName });
-        if (!user) { res.status(404).json({ error: 'User not found' }); return; }
-        if (decision.action === 'upgrade') {
-            user = await applyAdvanced(email, { via: 'gstin' });
-            invalidateUserCache(email);
-            await pushUserToOrderProcess(user, 'gstin-upgrade');
-            sendUpgradeEmail(email).catch((e) => Log.log('[users] upgrade email failed', e?.message ?? e));
-        }
-        res.json(toClientUser(user));
-    } catch (e: any) {
-        console.error('Company profile update error:', e);
-        res.status(400).json({ error: e.message || 'Failed to update company profile' });
-    }
-});
-
 router.patch('/users/:email/verify', requireAdmin, async function (req, res) {
     try {
         const { email } = req.params;
@@ -353,10 +262,10 @@ router.patch('/users/:email/verify', requireAdmin, async function (req, res) {
         const validFields: Record<string, string> = {
             email: 'emailVerified', phone: 'phoneVerified',
             address: 'addressVerified', dob: 'dobVerified', pan: 'panVerified',
-            aadhar: 'aadharVerified', gst: 'gstVerified',
+            aadhar: 'aadharVerified',
         };
         if (typeof field !== 'string' || !Object.prototype.hasOwnProperty.call(validFields, field)) {
-            res.status(400).json({ error: 'field must be email, phone, address, dob, pan, aadhar, or gst' }); return;
+            res.status(400).json({ error: 'field must be email, phone, address, dob, pan or aadhar' }); return;
         }
         if (typeof verified !== 'boolean') { res.status(400).json({ error: 'verified must be a boolean' }); return; }
         const update = { [validFields[field]]: verified };
@@ -456,8 +365,8 @@ async function extractIdNumber(docType: 'pan' | 'aadhar', buffer: Buffer, mimety
 router.post('/users/:email/documents/:docType', requireSelfOrAdmin('email'), upload.single('file'), async function (req, res) {
     try {
         const { email, docType } = req.params;
-        if (docType !== 'address' && docType !== 'dob' && docType !== 'pan' && docType !== 'aadhar' && docType !== 'gst') {
-            res.status(400).json({ error: 'docType must be address, dob, pan, aadhar, or gst' }); return;
+        if (docType !== 'address' && docType !== 'dob' && docType !== 'pan' && docType !== 'aadhar') {
+            res.status(400).json({ error: 'docType must be address, dob, pan or aadhar' }); return;
         }
         if (!req.file) { res.status(400).json({ error: 'No file uploaded' }); return; }
         const user = await getUser(email);
@@ -479,10 +388,10 @@ router.post('/users/:email/documents/:docType', requireSelfOrAdmin('email'), upl
             uploadStream.on('error', reject);
         });
 
-        const fieldMap: Record<string, string> = { address: 'addressProofId', dob: 'dobProofId', pan: 'panCardId', aadhar: 'aadharDocId', gst: 'gstDocId' };
+        const fieldMap: Record<string, string> = { address: 'addressProofId', dob: 'dobProofId', pan: 'panCardId', aadhar: 'aadharDocId' };
         const field = fieldMap[docType];
         // A replaced document is no longer the one an admin verified, and the old file must not be orphaned.
-        const verifiedField: Record<string, string> = { address: 'addressVerified', dob: 'dobVerified', pan: 'panVerified', aadhar: 'aadharVerified', gst: 'gstVerified' };
+        const verifiedField: Record<string, string> = { address: 'addressVerified', dob: 'dobVerified', pan: 'panVerified', aadhar: 'aadharVerified' };
         const previousId = (user as any)[field];
         await Mongo.getInstance().db.collection('users').updateOne({ email }, { $set: { [field]: uploadStream.id.toString(), [verifiedField[docType]]: false } });
         if (previousId && ObjectId.isValid(previousId)) await bucket.delete(new ObjectId(previousId)).catch(() => undefined);
@@ -510,13 +419,13 @@ router.post('/users/:email/documents/:docType', requireSelfOrAdmin('email'), upl
 router.get('/users/:email/documents/:docType', requireSelfOrAdmin('email'), async function (req, res) {
     try {
         const { email, docType } = req.params;
-        if (docType !== 'address' && docType !== 'dob' && docType !== 'pan' && docType !== 'aadhar' && docType !== 'gst') {
-            res.status(400).json({ error: 'docType must be address, dob, pan, aadhar, or gst' }); return;
+        if (docType !== 'address' && docType !== 'dob' && docType !== 'pan' && docType !== 'aadhar') {
+            res.status(400).json({ error: 'docType must be address, dob, pan or aadhar' }); return;
         }
         const user = await getUser(email);
         if (!user) { res.status(404).json({ error: 'User not found' }); return; }
 
-        const fieldMap2: Record<string, string> = { address: 'addressProofId', dob: 'dobProofId', pan: 'panCardId', aadhar: 'aadharDocId', gst: 'gstDocId' };
+        const fieldMap2: Record<string, string> = { address: 'addressProofId', dob: 'dobProofId', pan: 'panCardId', aadhar: 'aadharDocId' };
         const fileId = (user as any)[fieldMap2[docType]];
         if (!fileId) { res.status(404).json({ error: 'Document not found' }); return; }
 

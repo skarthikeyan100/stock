@@ -29,7 +29,7 @@ function ContractorsTab() {
   const [invites, setInvites] = useState<Json[]>([]);
   const [err, setErr] = useState('');
   const [created, setCreated] = useState<Json | null>(null);
-  const [form, setForm] = useState({ type: 'INDIVIDUAL', email: '', send: false });
+  const [form, setForm] = useState({ email: '', send: false });
   const [reveal, setReveal] = useState<Json | null>(null);
   const load = useCallback(async () => {
     try {
@@ -46,7 +46,7 @@ function ContractorsTab() {
   };
   const createInvite = async (e: FormEvent) => {
     e.preventDefault();
-    const d = await act('/owner/invites', { type: form.type, email: form.email || undefined, send: form.send });
+    const d = await act('/owner/invites', { type: 'BUSINESS', email: form.email || undefined, send: form.send });
     if (d) { setCreated(d); setForm({ ...form, email: '' }); }
   };
   const showKyc = async (c: Json) => {
@@ -60,13 +60,10 @@ function ContractorsTab() {
       <Row className="g-3 mb-3">
         <Col lg={5}>
           <Card>
-            <Card.Header>New invitation {summary && <Badge bg="secondary" className="ms-2">active {summary.activeCount} / {summary.maxActive}</Badge>}</Card.Header>
+            <Card.Header>New analyst invitation {summary && <Badge bg="secondary" className="ms-2">active {summary.activeCount} / {summary.maxActive}</Badge>}</Card.Header>
             <Card.Body>
               <Form onSubmit={createInvite}>
-                <Form.Select className="mb-2" value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}>
-                  <option value="INDIVIDUAL">Researcher: Individual (PAN), forecasts</option>
-                  <option value="BUSINESS">Advanced: Business (GSTIN), recommendations</option>
-                </Form.Select>
+                <div className="small text-muted mb-2">For a Research Analyst (GSTIN), who gives recommendations.</div>
                 <Form.Control className="mb-2" type="email" placeholder="Email (optional: locks the link to it; needed to send by Gmail)" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
                 <Form.Check className="mb-2" id="send" label="Send it by Gmail" checked={form.send} onChange={(e) => setForm({ ...form, send: e.target.checked })} />
                 <Button type="submit">Create invitation</Button>

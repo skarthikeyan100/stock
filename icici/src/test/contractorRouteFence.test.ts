@@ -6,7 +6,7 @@
 import { contractorMayCall } from '../contractors/guard';
 import authRoutes from '../routes/auth';
 import usersRoutes from '../routes/users';
-import payoutsRoutes from '../routes/payouts';
+import salaryRoutes from '../routes/salaries';
 import brokersRoutes from '../routes/brokers';
 import tradingRoutes from '../routes/trading';
 import streamsRoutes from '../routes/streams';
@@ -25,7 +25,7 @@ function assert(condition: boolean, message: string) {
     if (!condition) { failed++; process.exitCode = 1; }
 }
 
-const routers: Record<string, any> = { auth: authRoutes, users: usersRoutes, payouts: payoutsRoutes, brokers: brokersRoutes, trading: tradingRoutes, streams: streamsRoutes, admin: adminRoutes, levels: levelsRoutes, invite: inviteRoutes, owner: ownerRoutes, recommendations: recommendationRoutes, forecast: forecastRouter, statements: statementsRouter, status: statusRouter };
+const routers: Record<string, any> = { auth: authRoutes, users: usersRoutes, salaries: salaryRoutes, brokers: brokersRoutes, trading: tradingRoutes, streams: streamsRoutes, admin: adminRoutes, levels: levelsRoutes, invite: inviteRoutes, owner: ownerRoutes, recommendations: recommendationRoutes, forecast: forecastRouter, statements: statementsRouter, status: statusRouter };
 
 function routesOf(router: any): { method: string; path: string }[] {
     const out: { method: string; path: string }[] = [];
@@ -58,7 +58,7 @@ assert(unexpected.length === 0, `no unexpected route is reachable by a contracto
 for (const e of EXPECTED_ALLOWED) assert(all.some((r) => `${r.method} ${r.path}` === e), `the expected route exists: ${e}`);
 
 const mustBeDenied = all.filter((r) => /^\/(order|positionstream|optionstream|admin|config|strategies|strategyPnl|broker|ant|kite|breeze|shoonya|prism|reconcile|user|level-rules|owner)(\/|$)/.test(r.path)
-    || /^\/users\/:[A-Za-z]+\/(trades|pnl-summary|payouts|settings|bank-details|documents|delete-account|profile|entity-type|company-profile|verify|role)/.test(r.path));
+    || /^\/users\/:[A-Za-z]+\/(trades|salaries|salary-structure|offer-letter|settings|bank-details|documents|profile|password|verify)/.test(r.path));
 assert(mustBeDenied.length > 40, `${mustBeDenied.length} order/position/trade/P&L/broker/config/admin routes checked`);
 assert(mustBeDenied.every((r) => !contractorMayCall(r.method, r.path.replace(/:[A-Za-z]+/g, 'x'))), 'every one of them is 403 for a contractor');
 console.log(failed ? `\n${failed} FAILED` : '\nALL TESTS PASSED');

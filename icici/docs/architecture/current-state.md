@@ -1,6 +1,8 @@
 # Current state map (before the contractor-portal work, 2026-11-15)
 
-Where each of the things in spec section 0 lives today. Nothing below is changed by the contractor portal except where `docs/specs/SPEC-forecast-contractor-portal-v2.1.md` says additive.
+**Historical.** Since 2026-11-30 individual traders are employees with salaries: payouts, invoices, GSTIN upgrade and the welcome / upgrade emails described below are removed (see `docs/superpowers/specs/2026-11-30-employees-design.md`).
+
+Where each of the things in spec section 0 lived then. Nothing below is changed by the contractor portal except where `docs/specs/SPEC-forecast-contractor-portal-v2.1.md` says additive.
 
 | Area | Where |
 |---|---|

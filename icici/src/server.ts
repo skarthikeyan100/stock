@@ -38,7 +38,7 @@ import { DataLink } from './ipc/DataLink';
 import { cloudflareOnly } from './middleware/cloudflareOnly';
 import authRoutes from './routes/auth';
 import usersRoutes from './routes/users';
-import payoutsRoutes from './routes/payouts';
+import salaryRoutes from './routes/salaries';
 import brokersRoutes from './routes/brokers';
 import tradingRoutes from './routes/trading';
 import streamsRoutes, { antStreamClients, niftyStreamClients, optionStreamClients, setLastNiftyQuote, sensexStreamClients, setLastSensexQuote } from './routes/streams';
@@ -54,7 +54,6 @@ import statusRoutes from './routes/status';
 import { ForecastEngine } from './forecast/engine';
 import { contractorGuard } from './contractors/guard';
 import { runContractorHourlyJobs } from './contractors/jobs';
-import { runInvoiceCheck } from './invoiceRule';
 import { requireCsrfHeader } from './routes/session';
 import { wrapAsyncHandlers } from './routes/asyncRouter';
 
@@ -135,7 +134,7 @@ process.on('uncaughtException', (e) => {
 // One module per area under src/routes/ (each exports an express Router); session.ts holds the shared auth helpers.
 app.use(authRoutes);
 app.use(usersRoutes);
-app.use(payoutsRoutes);
+app.use(salaryRoutes);
 app.use(brokersRoutes);
 app.use(tradingRoutes);
 app.use(streamsRoutes);
@@ -202,14 +201,10 @@ async function main() {
     ForecastEngine.getInstance().start(DataLink.getInstance()).catch((e) => Log.log('[forecast] engine start failed:', e));
     setInterval(() => { ForecastEngine.getInstance().scoreDue().catch((e) => Log.log('[forecast] scoring failed:', e)); }, 30 * 1000).unref();
 
-    // Invoice rule (src/invoiceRule.ts): hourly, remind a GSTIN-Advanced user whose invoice is due within a day and close the account of one past the deadline.
-    setInterval(() => { runInvoiceCheck().catch((e) => Log.log('[invoice] hourly check failed:', e)); }, 60 * 60 * 1000).unref();
-    // Also once shortly after start: every restart (hot restart on a code change) resets the hourly timers, so on an active day they could go
-    // hours without running. The jobs are idempotent.
-    setTimeout(() => { runInvoiceCheck().catch((e) => Log.log('[invoice] startup check failed:', e)); }, 2 * 60 * 1000).unref();
-
     // Contractor portal: when a new agreement version takes effect, contractors on an older one go to AGREEMENT_PENDING.
     setInterval(() => { runContractorHourlyJobs().catch((e) => Log.log('[contractor] hourly jobs failed:', e)); }, 60 * 60 * 1000).unref();
+    // Also once shortly after start: every restart (hot restart on a code change) resets the hourly timer, so on an active day it could go
+    // hours without running. The jobs are idempotent.
     setTimeout(() => { runContractorHourlyJobs().catch((e) => Log.log('[contractor] startup jobs failed:', e)); }, 3 * 60 * 1000).unref();
 
     const port = Number(process.env.PORT) || 3000;

@@ -1,14 +1,5 @@
 import nodemailer from 'nodemailer';
 import axios from 'axios';
-import * as fs from 'fs';
-import * as path from 'path';
-import configService from './prism/ConfigService';
-
-// Templates live in <repo>/templates (outside src/ so editing the wording needs no code change); this file compiles
-// to dist/mailer.js, so the repo root is one level up from __dirname.
-const TEMPLATE_DIR = path.resolve(__dirname, '..', 'templates');
-
-export interface MailAttachment { filename: string; content: Buffer; contentType?: string }
 
 export function escapeHtml(value: string): string {
     return value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
@@ -54,44 +45,6 @@ export function createTransport() {
             }
         },
     };
-}
-
-export interface PayoutPaidEmailVars {
-    name: string;
-    invoiceNumber: string;
-    period: string;
-    netAmount: string;
-    paidDate: string;
-    destination: string;
-    paymentRef: string;
-    note: string;
-}
-
-export function renderPayoutPaidEmail(vars: PayoutPaidEmailVars): { subject: string; html: string } {
-    const html = renderTemplate(fs.readFileSync(path.join(TEMPLATE_DIR, 'payoutPaidEmail.html'), 'utf8'), { ...vars }, true);
-    // The subject is plain text: header-injection safe by collapsing any line breaks.
-    const subject = renderTemplate(fs.readFileSync(path.join(TEMPLATE_DIR, 'payoutPaidEmail.subject.txt'), 'utf8'), { ...vars }, false)
-        .replace(/\s+/g, ' ').trim();
-    return { subject, html };
-}
-
-// Throws on any failure (config, template, SMTP); the caller records the failure instead of failing the payout.
-export async function sendPayoutPaidEmail(to: string, vars: PayoutPaidEmailVars, attachment?: MailAttachment): Promise<void> {
-    const rendered = renderPayoutPaidEmail(vars);
-    // settings.eodEmailTestRecipient (config.yml) is the single "email only the owner until the content is approved" switch for every
-    // customer email: while set, the mail goes to that address alone, tagged with the real recipient. Remove the key to email real users.
-    const test = (configService.getConfig()?.settings as any)?.eodEmailTestRecipient;
-    const recipient = test ? String(test).trim() : to;
-    const subject = test ? `[TEST for ${to}] ${rendered.subject}` : rendered.subject;
-    const html = rendered.html;
-    const transport = createTransport();
-    await transport.sendMail({
-        from: process.env.GMAIL_USER,
-        to: recipient,
-        subject,
-        html,
-        attachments: attachment ? [attachment] : [],
-    });
 }
 
 export function isMailConfigured(): boolean {

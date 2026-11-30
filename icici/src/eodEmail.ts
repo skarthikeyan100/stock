@@ -2,8 +2,8 @@
  * End-of-day trading summary email (one per real user who traded that IST day), run ONLY from this machine: `npm run eod-email -- [--date= --user= --dry-run --force]` (src/tools/sendEodEmails.ts; deliberately NO HTTP endpoint)
  * Nothing in this repo schedules it. Template: templates/eodEmail.{html,subject.txt}.
  *
- * Who: users in the `users` collection (role != admin, enabled) with a closed trade exiting, or a fill, on that day. Strategy pseudo-users
- * and the admin's mirrored shares have no such user document / are the admin, so they never get one.
+ * Who: users in the `users` collection (enabled; not the admin, and never an employee) with a closed trade exiting, or a fill, on that day.
+ * Strategy pseudo-users and the admin's mirrored shares have no such user document / are the admin, so they never get one.
  * Test mode: while settings.eodEmailTestRecipient is set, every email goes to that single address with a `[TEST for <user>]` subject prefix, and is
  * recorded separately from live sends so testing never blocks the real send later.
  * Idempotency: Mongo `eodEmails` holds one record per (date, user, mode); a repeat call skips a sent one unless force=true.
@@ -14,9 +14,7 @@ import Mongo from './tools/mongo';
 import Log from './util/Log';
 import configService from './prism/ConfigService';
 import { getAllUsers, normalizeEmail, User } from './user';
-import { computePayout } from './payout';
-import { levelLabel, normalizeLevel } from './levelRules';
-import { startOfWeek, endOfWeek } from './util/weekWindow';
+import { EMPLOYEE_ROLE } from './employee';
 import { escapeHtml, isMailConfigured, renderTemplate, sendRenderedEmail } from './mailer';
 import { buildSignedEodPdf } from './eodPdf';
 import { storeUserFile } from './mailStorage';
@@ -34,25 +32,6 @@ export interface EodTradeRow {
     exitTime: Date | null;
 }
 
-export interface EodPayoutLine { invoiceNumber: string; periodStart: Date; periodEnd: Date; netAmount: number; status: string }
-
-export interface EodPayment {
-    weekStart: Date;
-    weekEnd: Date;
-    available: boolean; // false: the estimate could not be computed
-    grossProfit: number;
-    profitSplitPercent: number;
-    splitAmount: number;
-    level: string; // 'Beginner' | 'Advanced' at the time of the estimate
-    tdsAmount: number;
-    gstAmount: number;
-    netAmount: number;
-    blocked: boolean;
-    blockReason?: string;
-    destination: string; // masked, or '' when none on file
-    recent: EodPayoutLine[];
-}
-
 export interface EodReport {
     user: string;
     name: string;
@@ -63,7 +42,6 @@ export interface EodReport {
     losses: number;
     openCount: number;
     dayPnl: number;
-    payment: EodPayment;
 }
 
 // ---------- dates ----------
@@ -96,20 +74,6 @@ const GREEN = '#1a7f37';
 const RED = '#c62828';
 export const pnlColor = (n: number | null) => (n === null ? '#555555' : n < 0 ? RED : n > 0 ? GREEN : '#555555');
 
-function maskTail(v: string): string {
-    return '*'.repeat(Math.max(0, v.length - 4)) + v.slice(-4);
-}
-
-function destinationOf(u: User): string {
-    const parts: string[] = [];
-    if (u.bankAccountNumber) {
-        const acct = maskTail(String(u.bankAccountNumber));
-        parts.push(`Bank account ${acct}${u.bankIFSC ? ` (${u.bankIFSC})` : ''}${u.bankAccountHolderName ? `, ${u.bankAccountHolderName}` : ''}`);
-    }
-    if (u.upiId) parts.push(`UPI ${u.upiId}`);
-    return parts.join(' / ');
-}
-
 // ---------- data ----------
 
 export async function buildEodReports(date: string, onlyUser?: string): Promise<EodReport[]> {
@@ -123,7 +87,7 @@ export async function buildEodReports(date: string, onlyUser?: string): Promise<
     // Everyone is limited to users who traded that day, except a user named explicitly (npm run eod-email -- --user=...): that one is
     // included even with no trades, so the operator can send/preview a single person's (empty-day) email on request.
     // A named user may also be the admin (their own trades are recorded under the admin account); the unnamed run never emails the admin.
-    const everyone = (await getAllUsers()).filter((u) => u.enabled !== false);
+    const everyone = (await getAllUsers()).filter((u) => u.enabled !== false && u.role !== EMPLOYEE_ROLE);
     const wanted = onlyUser
         ? everyone.filter((u) => normalizeEmail(u.email) === normalizeEmail(onlyUser))
         : everyone.filter((u) => u.role !== 'admin' && traded.has(normalizeEmail(u.email)));
@@ -154,7 +118,6 @@ export async function buildEodReports(date: string, onlyUser?: string): Promise<
             losses: closedRows.filter((r) => (r.pnl as number) < 0).length,
             openCount: open.length,
             dayPnl: closedRows.reduce((s, r) => s + (r.pnl as number), 0),
-            payment: await buildPayment(u, start),
         });
     }
     return reports;
@@ -191,35 +154,6 @@ function toDate(v: unknown): Date | null {
     if (!v) return null;
     const d = new Date(v as any);
     return Number.isNaN(d.getTime()) ? null : d;
-}
-
-async function buildPayment(u: User, dayStart: Date): Promise<EodPayment> {
-    const weekStart = startOfWeek(dayStart);
-    const weekEnd = new Date(endOfWeek(dayStart).getTime() + 1); // exclusive, like every payout period
-    const base: EodPayment = {
-        weekStart, weekEnd, available: false, grossProfit: 0, profitSplitPercent: u.profitSplitPercent ?? 0, splitAmount: 0, level: levelLabel(normalizeLevel(u.proficiencyLevel)), tdsAmount: 0, gstAmount: 0, netAmount: 0,
-        blocked: false, destination: destinationOf(u), recent: [],
-    };
-    try {
-        const c = await computePayout(u.email, weekStart, weekEnd);
-        Object.assign(base, {
-            available: true, grossProfit: c.grossProfit, profitSplitPercent: c.profitSplitPercent, splitAmount: c.splitAmount,
-            level: levelLabel(c.proficiencyLevel),
-            tdsAmount: c.tdsAmount, gstAmount: c.gstAmount, netAmount: c.netAmount, blocked: c.blocked, blockReason: c.blockReason,
-        });
-    } catch (e: any) {
-        Log.log(`[eod-email] payout estimate failed for ${u.email}: ${e?.message ?? e}`);
-    }
-    try {
-        const docs = await Mongo.getInstance().db.collection('payouts').find({ user: u.email }).sort({ createdAt: -1 }).limit(3).toArray();
-        base.recent = docs.map((p: any) => ({
-            invoiceNumber: String(p.invoiceNumber ?? ''), periodStart: new Date(p.periodStart), periodEnd: new Date(p.periodEnd),
-            netAmount: Number(p.netAmount) || 0, status: String(p.status ?? ''),
-        }));
-    } catch (e: any) {
-        Log.log(`[eod-email] payout history failed for ${u.email}: ${e?.message ?? e}`);
-    }
-    return base;
 }
 
 // ---------- rendering ----------

@@ -1,7 +1,6 @@
 import { getUser } from '../user';
 import configService from '../prism/ConfigService';
 import { buildLevelRulesPayload } from '../levelTable';
-import { ADVANCED_TERMS_VERSION } from '../levelUpgrade';
 import { normalizeLevel } from '../levelRules';
 import { successfulWeeksFor } from '../successfulWeeks';
 import Mongo from '../tools/mongo';
@@ -9,14 +8,13 @@ import { asyncRouter } from './asyncRouter';
 import { resolveUser, requireAuth, requireAdmin, requireCsrfHeader, invalidateUserCache, pushUserToOrderProcess } from './session';
 import { createUpgradeRequest, listUpgradeRequests, decideUpgradeRequest } from '../levelUpgrade';
 import { createCapitalRequest, listCapitalRequests, decideCapitalRequest } from '../capitalRequests';
-import { sendUpgradeEmail } from '../upgradeEmail';
 import myEmitter from '../tools/emitter';
 import Log from '../util/Log';
 
 const router = asyncRouter();
 
 // ============================== Beginner / Advanced levels ==============================
-// Upgrade requests, capital requests and the invoice rule are added below as their modules land; every number comes from config.yml settings.levelRules.
+// Upgrade and capital requests; every number comes from config.yml settings.levelRules.
 
 async function hasPending(collection: string, email: string): Promise<boolean> {
     return !!(await Mongo.getInstance().db.collection(collection).findOne({ user: email, status: 'pending' }));
@@ -24,7 +22,7 @@ async function hasPending(collection: string, email: string): Promise<boolean> {
 
 // PUBLIC (no login): the Beginner / Advanced comparison table and limits, for the rules page that logged-out visitors can read.
 router.get('/level-rules', async function (_req, res) {
-    res.json({ ...buildLevelRulesPayload((configService.getConfig()?.settings ?? {}) as Record<string, any>), termsVersion: ADVANCED_TERMS_VERSION });
+    res.json(buildLevelRulesPayload((configService.getConfig()?.settings ?? {}) as Record<string, any>));
 });
 
 // The caller's own level, their progress towards the capital-increase rule and whether a request of theirs is waiting.
@@ -51,9 +49,8 @@ export async function notifyLevelUser(user: string, message: string): Promise<vo
     myEmitter.emit('notification', { user, notification });
 }
 
-// A Beginner asks to become Advanced (after accepting the Advanced terms); an admin decides.
+// A Beginner asks to become Advanced; an admin decides.
 router.post('/user/upgrade-request', requireAuth, requireCsrfHeader, async function (req, res) {
-    if (req.body?.acceptTerms !== true) { res.status(400).json({ error: 'Accept the Advanced terms to continue' }); return; }
     try {
         res.json(await createUpgradeRequest(resolveUser(req) ?? ''));
     } catch (e: any) {
@@ -77,7 +74,6 @@ router.post('/admin/upgrade-requests/:id/decision', requireAdmin, async function
             invalidateUserCache(out.user.email);
             await pushUserToOrderProcess(out.user, 'upgrade');
             notifyLevelUser(out.user.email, 'Your Advanced upgrade was approved: Search & Buy and your new limits are active').catch((e) => Log.log('[levels] notify failed', e));
-            sendUpgradeEmail(out.user.email).catch((e) => Log.log('[levels] upgrade email failed', e?.message ?? e));
         } else if (decision === 'reject') {
             notifyLevelUser(out.request.user, `Your Advanced upgrade request was not approved${note ? `: ${note}` : ''}`).catch((e) => Log.log('[levels] notify failed', e));
         }

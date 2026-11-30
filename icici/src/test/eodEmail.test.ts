@@ -1,6 +1,6 @@
 /**
- * EOD email rendering (src/eodEmail.ts): IST day bounds, subject/body for a profit day, a loss day, a blocked week and an
- * unavailable estimate, HTML escaping of user-controlled text, and masking of the payout destination. Pure functions: no Mongo, no SMTP.
+ * EOD email (src/eodEmail.ts): IST day bounds, subject/body for a profit day and a loss day, HTML escaping of user-controlled text, the signed
+ * PDF, and who gets one (never an employee). No SMTP; the recipient check uses a throwaway local Mongo database.
  * Run: npx tsc && node ./dist/test/eodEmail.test.js
  */
 import 'dotenv/config';
@@ -8,7 +8,9 @@ import * as crypto from 'crypto';
 import * as forge from 'node-forge';
 import { extractSignature } from '@signpdf/utils';
 import { buildSignedEodPdf } from '../eodPdf';
-import { renderEodEmail, istDayBounds, todayIst, EodReport, EodPayment } from '../eodEmail';
+import { renderEodEmail, istDayBounds, todayIst, buildEodReports, EodReport } from '../eodEmail';
+import { openTempMongo } from './tempMongo';
+import Mongo from '../tools/mongo';
 
 let failed = false;
 function assert(cond: boolean, msg: string) {
@@ -16,18 +18,13 @@ function assert(cond: boolean, msg: string) {
     if (!cond) { failed = true; process.exitCode = 1; }
 }
 
-const payment = (over: Partial<EodPayment> = {}): EodPayment => ({
-    weekStart: new Date('2026-11-11T00:00:00+05:30'), weekEnd: new Date('2026-11-18T00:00:00+05:30'), available: true,
-    grossProfit: 1000, profitSplitPercent: 40, splitAmount: 400, level: 'Beginner', tdsAmount: 4, gstAmount: 0, netAmount: 396, blocked: false,
-    destination: 'Bank account ******1234 (HDFC0001), Asha', recent: [], ...over,
-});
 const report = (over: Partial<EodReport> = {}): EodReport => ({
     user: 'u@example.com', name: 'Asha <b>K</b>', date: '2026-11-13',
     rows: [
         { contract: 'NIFTY17NOV26C25150', quantity: 65, entryPrice: 100, exitPrice: 120, pnl: 1300, entryTime: new Date('2026-11-13T09:20:00+05:30'), exitTime: new Date('2026-11-13T09:40:00+05:30') },
         { contract: 'NIFTY17NOV26P25150', quantity: 65, entryPrice: 50, exitPrice: null, pnl: null, entryTime: new Date('2026-11-13T14:00:00+05:30'), exitTime: null },
     ],
-    closedCount: 1, wins: 1, losses: 0, openCount: 1, dayPnl: 1300, payment: payment(), ...over,
+    closedCount: 1, wins: 1, losses: 0, openCount: 1, dayPnl: 1300, ...over,
 });
 
 console.log('day bounds');
@@ -72,6 +69,21 @@ assert(r.subject.endsWith('-₹500.00'), `loss subject (got ${r.subject})`);
     let refused = false; try { await buildSignedEodPdf(report()); } catch { refused = true; }
     process.env.PDF_SIGN_P12 = saved;
     assert(refused, 'no certificate -> no PDF (so no email is sent)');
+    console.log('recipients');
+    const mongo = await openTempMongo('eod');
+    try {
+        const db = Mongo.getInstance().db;
+        await db.collection('users').insertMany([
+            { email: 'emp@employee.invalid', name: 'Emp', role: 'employee', enabled: true },
+            { email: 'analyst@x.com', name: 'Analyst', role: 'contractor', enabled: true },
+            { email: 'boss@x.com', name: 'Boss', role: 'admin', enabled: true },
+        ]);
+        const at = new Date('2026-11-13T10:00:00+05:30');
+        await db.collection('closedTrades').insertMany(['emp@employee.invalid', 'analyst@x.com', 'boss@x.com'].map((user) => ({ user, tsym: 'X', quantity: 1, entryPrice: 1, exitPrice: 2, realizedPnL: 1, entryTime: at, exitTime: at })));
+        const who = (await buildEodReports('2026-11-13')).map((x) => x.user);
+        assert(who.join() === 'analyst@x.com', `no employee or admin gets an email (got ${who.join()})`);
+        assert((await buildEodReports('2026-11-13', 'emp@employee.invalid')).length === 0, 'not even when an employee is named');
+    } finally { await mongo.close(); }
     console.log(failed ? 'FAILED' : 'ALL PASSED');
     process.exit(failed ? 1 : 0); // importing eodEmail pulls in config watchers that would keep the process alive
 })();

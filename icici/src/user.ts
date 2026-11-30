@@ -14,6 +14,13 @@ export interface User {
     email: string;
     name: string;
     picture: string;
+    /** Employees sign in with this (src/employee.ts); their `email` is a placeholder built from it. */
+    username?: string;
+    /** Never sent to a browser (toClientUser). */
+    passwordHash?: string;
+    salaryStructure?: { basic: number; hra: number; otherAllowance: number; pf: number; professionalTax: number; tds: number };
+    offerLetterId?: string;
+    offerLetterAt?: Date;
     lossLimit: number;
     // Vocabulary migration (REFACTOR_PLAN.md section 3): the canonical names are lotLimit / accountCapital / strategyCapital. The old
     // names (lotCount / investmentAmount / allottedCapital) are the stored fields older builds read, so for now BOTH are written and
@@ -81,10 +88,9 @@ export interface User {
     profitSplitPercent: number;
     // 'beginner' (default) or 'advanced': picks the rules in config.yml settings.levelRules.
     proficiencyLevel?: 'beginner' | 'advanced';
-    // Set when the user becomes Advanced: when, and how ('admin' approved a request, 'gstin' = gave a GSTIN), plus the accepted Advanced terms.
+    // Set when the user becomes Advanced.
     advancedSince?: Date;
-    advancedVia?: 'admin' | 'gstin';
-    advancedAcceptance?: { acceptedAt: Date; termsSha256: string };
+    advancedVia?: 'admin' | 'gstin'; // LEGACY / contractors: 'gstin' on a GSTIN contractor's user row
     bankAccountHolderName?: string;
     bankAccountNumber?: string; // full value stored; never echoed back raw
     bankIFSC?: string;
@@ -110,14 +116,14 @@ function maskLast4(value: string | undefined, groupSize = 4): string | undefined
     return combined.match(new RegExp(`.{1,${groupSize}}`, 'g'))?.join('-') ?? combined;
 }
 
-export function toClientUser(user: User): Omit<User, 'aadharNumber' | 'panNumber' | 'bankAccountNumber'> & {
+export function toClientUser(user: User): Omit<User, 'aadharNumber' | 'panNumber' | 'bankAccountNumber' | 'passwordHash'> & {
     aadharNumberMasked?: string;
     panNumberMasked?: string;
     bankAccountNumberMasked?: string;
     defaultTargetPoints?: number;
     defaultStopLossPoints?: number;
 } {
-    const { aadharNumber: aadharRaw, panNumber: panRaw, bankAccountNumber: bankRaw, ...rest } = user;
+    const { aadharNumber: aadharRaw, panNumber: panRaw, bankAccountNumber: bankRaw, passwordHash: _secret, ...rest } = user;
     // Stored values are not guaranteed to be strings (older writes were unvalidated): never let a malformed one throw.
     const aadharNumber = aadharRaw == null ? undefined : String(aadharRaw);
     const panNumber = panRaw == null ? undefined : String(panRaw);
@@ -246,7 +252,7 @@ export async function getOrCreateUser(rawEmail: string, name: string, picture: s
         } as User);
     }
     // Auto-assign admin role for configured admin emails
-    const role = isAdminEmail(email) ? 'admin' : 'user';
+    const role = isAdminEmail(email) ? 'admin' : 'employee';
     const user: User = {
         email,
         name,
@@ -330,10 +336,10 @@ export async function updateUserSettings(email: string, settings: { lossLimit?: 
 }
 
 /** Makes the user Advanced (once: a no-op when they already are) and sets the Advanced capital and profit share. Returns whether this call did it. */
-export async function markAdvanced(email: string, f: { accountCapital: number; profitSplitPercent: number; via: 'admin' | 'gstin'; acceptance?: { acceptedAt: Date; termsSha256: string } }): Promise<boolean> {
+export async function markAdvanced(email: string, f: { accountCapital: number; profitSplitPercent: number }): Promise<boolean> {
     const res: any = await collection().updateOne(
         { email, proficiencyLevel: { $ne: 'advanced' } },
-        { $set: { proficiencyLevel: 'advanced', advancedSince: new Date(), advancedVia: f.via, ...(f.acceptance ? { advancedAcceptance: f.acceptance } : {}), accountCapital: f.accountCapital, investmentAmount: f.accountCapital, profitSplitPercent: f.profitSplitPercent } }
+        { $set: { proficiencyLevel: 'advanced', advancedSince: new Date(), accountCapital: f.accountCapital, investmentAmount: f.accountCapital, profitSplitPercent: f.profitSplitPercent } }
     );
     return (res?.modifiedCount ?? res?.result?.nModified ?? 0) > 0;
 }
@@ -351,21 +357,11 @@ export async function closeUserAccount(email: string, reason: string): Promise<v
     );
 }
 
-/** Reopens an account that the invoice rule closed (reason "Invoice not received for payout ..."); an account closed for any other reason (weekly drawdown) is left closed. Returns true when it reopened. */
-export async function reopenInvoiceClosedAccount(email: string): Promise<boolean> {
-    const r = await collection().updateOne(
-        { email, accountClosed: true, accountClosedReason: { $regex: '^Invoice not received for payout' } },
-        { $set: { accountClosed: false }, $unset: { accountClosedAt: '', accountClosedReason: '' } }
-    );
-    return r.modifiedCount > 0;
-}
-
 const AADHAR_PATTERN = /^\d{12}$/;
 const PAN_PATTERN = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 
 // Validates before writing, mirroring where role validation already lives
-// (updateUserRole below). aadharNumber/panNumber are never echoed back raw -
-// see toClientUser.
+// aadharNumber/panNumber are never echoed back raw - see toClientUser.
 export async function updateSensitiveField(email: string, field: 'aadharNumber' | 'panNumber', value: string): Promise<User | null> {
     if (typeof value !== 'string') throw new Error(`${field} must be a string`);
     value = value.trim();
@@ -416,88 +412,7 @@ export async function updateBankDetails(email: string, details: { bankAccountHol
     return getUser(email);
 }
 
-// Entity type shouldn't flip after money has moved - locked once the user has
-// a 'paid' payouts record, matching real prop-firm practice without needing a
-// full approval workflow. Checked server-side; client-side disabling alone
-// isn't sufficient.
-export async function updateEntityType(email: string, entityType: 'individual' | 'company'): Promise<User | null> {
-    const paidPayout = await Mongo.getInstance().db.collection('payouts').findOne({ user: email, status: 'paid' });
-    if (paidPayout) {
-        throw new Error('Entity type is locked after your first paid payout - contact an admin to change it');
-    }
-    await collection().updateOne({ email }, { $set: { entityType } });
-    return getUser(email);
-}
-
-export async function updateCompanyProfile(email: string, profile: { gstin?: string; companyRegisteredName?: string }): Promise<User | null> {
-    const user = await getUser(email);
-    if (!user) return null;
-    if (user.entityType !== 'company') {
-        throw new Error('Company profile fields only apply to company accounts');
-    }
-    const update: any = {};
-    if (profile.gstin !== undefined) {
-        update.gstin = cleanString('gstin', profile.gstin, 15, /^[0-9A-Z]{15}$/, true);
-        // GST status drives zero-TDS tax treatment: a changed GSTIN must be re-verified.
-        if (update.gstin !== user.gstin) update.gstVerified = false;
-    }
-    if (profile.companyRegisteredName !== undefined) update.companyRegisteredName = cleanString('companyRegisteredName', profile.companyRegisteredName, 150);
-    await collection().updateOne({ email }, { $set: update });
-    return getUser(email);
-}
-
-export async function createUser(email: string, name: string, lossLimit: number, lotCount: number, role: string, investmentMode: 'lotCount' | 'investmentAmount' = 'investmentAmount', investmentAmount: number = levelDefaultsFor('beginner').accountCapital, useGTT: boolean = true): Promise<User> {
-    if (role !== 'admin' && role !== 'user') throw new Error('Invalid role. Must be "admin" or "user"');
-    email = normalizeEmail(email);
-    name = String(name ?? '').trim();
-    if (!email || !name) throw new Error('Email and name are required');
-    await ensureUserIndex();
-    const existing = await getUser(email);
-    if (existing) {
-        throw new Error('User already exists');
-    }
-    const user: User = {
-        email,
-        name,
-        picture: '',
-        lossLimit,
-        lotLimit: lotCount,
-        lotCount,
-        investmentMode,
-        accountCapital: investmentAmount,
-        investmentAmount,
-        useGTT,
-        role,
-        enabled: true,
-        createdAt: new Date(),
-        emailVerified: false,
-        phoneVerified: false,
-        addressVerified: false,
-        dobVerified: false,
-        panVerified: false,
-        aadharVerified: false,
-        profitSplitPercent: levelDefaultsFor('beginner').profitSplitPercent,
-        entityType: 'individual',
-        gstVerified: false,
-    };
-    try {
-        await collection().insertOne(user);
-    } catch (e: any) {
-        if (e?.code === 11000) throw new Error('User already exists');
-        throw e;
-    }
-    return user;
-}
-
 export async function deleteUser(email: string): Promise<boolean> {
     const result = await collection().deleteOne({ email });
     return result.deletedCount > 0;
-}
-
-export async function updateUserRole(email: string, role: string): Promise<User | null> {
-    if (role !== 'admin' && role !== 'user') {
-        throw new Error('Invalid role. Must be "admin" or "user"');
-    }
-    await collection().updateOne({ email }, { $set: { role } });
-    return getUser(email);
 }

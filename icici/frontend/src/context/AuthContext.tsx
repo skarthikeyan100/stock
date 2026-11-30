@@ -1,10 +1,16 @@
 import { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
-import { apiFetch, setUnauthorizedHandler } from '../utils/api';
+import { apiFetch, apiPost, readError, setUnauthorizedHandler } from '../utils/api';
+import type { SalaryStructure } from '../utils/salary';
 
 export interface AuthUser {
   email: string;
   name: string;
   picture: string;
+  /** Employees: the sign-in name (their `email` is a placeholder built from it - show userLabel(email)). */
+  username?: string;
+  salaryStructure?: SalaryStructure;
+  offerLetterId?: string;
+  offerLetterAt?: string;
   lossLimit: number;
   // Canonical names (lotLimit / accountCapital / strategyCapital); the server still sends the old ones too during the migration.
   lotLimit: number;
@@ -48,20 +54,13 @@ export interface AuthUser {
   // masked variants, computed by user.ts's toClientUser.
   aadharNumberMasked?: string;
   panNumberMasked?: string;
-  profitSplitPercent: number;
   bankAccountHolderName?: string;
   bankAccountNumberMasked?: string;
   bankIFSC?: string;
   upiId?: string;
-  entityType: 'individual' | 'company';
-  gstin?: string;
-  gstDocId?: string;
-  gstVerified: boolean;
-  companyRegisteredName?: string;
   /** 'beginner' when absent. Advanced is permanent (server-enforced). */
   proficiencyLevel?: 'beginner' | 'advanced';
   advancedSince?: string;
-  advancedVia?: 'admin' | 'gstin';
   accountClosed?: boolean;
   // Contractor portal (/auth/me answers a contractor with this contractor-safe view; none of the trading fields above are present for them).
   type?: 'INDIVIDUAL' | 'BUSINESS';
@@ -88,6 +87,8 @@ interface AuthState {
   termsAccepted: boolean;
   /** Resolves to whether this account has already accepted the rules (then the Rules screen is skipped). */
   login: (credential: string) => Promise<boolean>;
+  /** Employee sign-in; throws with the server's message. */
+  loginEmployee: (username: string, password: string) => Promise<void>;
   logout: () => Promise<boolean>;
   refreshUser: () => Promise<void>;
   setTermsAccepted: (accepted: boolean) => void;
@@ -157,6 +158,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return accepted;
   }, []);
 
+  const loginEmployee = useCallback(async (username: string, password: string) => {
+    const res = await apiPost('/auth/employee-login', { username, password });
+    if (!res.ok) throw new Error(await readError(res));
+    const userData = await res.json();
+    setUser(userData);
+    setTermsAcceptedState(readTermsAccepted(userData.email));
+  }, []);
+
   // Any 401 from the API (other than /auth/*) means the session is gone: show the login screen.
   useEffect(() => {
     setUnauthorizedHandler(() => { setUser(null); setTermsAcceptedState(false); });
@@ -207,7 +216,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const isContractor = user?.role === 'contractor';
 
   return (
-    <AuthContext.Provider value={{ user, loading, isLoggedIn, isAdmin, isContractor, termsAccepted, login, logout, refreshUser, setTermsAccepted }}>
+    <AuthContext.Provider value={{ user, loading, isLoggedIn, isAdmin, isContractor, termsAccepted, login, loginEmployee, logout, refreshUser, setTermsAccepted }}>
       {children}
     </AuthContext.Provider>
   );

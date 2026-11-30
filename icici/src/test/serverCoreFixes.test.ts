@@ -1,10 +1,10 @@
 /**
  * Focused checks for the server-core review fixes (no Mongo/broker needed):
- * multi-instance config round trip, payout period parsing, EMA crossover recency, weekly expiry stepping, Log cap.
+ * multi-instance config round trip, date period parsing, EMA crossover recency, weekly expiry stepping, Log cap.
  * Run: npx tsc, then: node ./dist/test/serverCoreFixes.test.js
  */
 import configService from '../prism/ConfigService';
-import { periodFromInputs } from '../payout';
+import { periodFromInputs } from '../util/periodInputs';
 import { calcEMACrossover } from '../lib/indicators';
 import { Index } from '../nse_index';
 
@@ -27,7 +27,7 @@ assert(back.strategies.filter((s: any) => s.type === 'BulkPcrStrategy').map((s: 
 assert('bulkPcrStrategy' in flat, 'first instance keeps the plain key the admin UI uses');
 configService.config.strategies = original;
 
-// 2. Payout periods: date-only = IST day boundaries, end exclusive
+// 2. Date periods: date-only = IST day boundaries, end exclusive
 const p = periodFromInputs('2026-10-05', '2026-10-05');
 assert(p.start.toISOString() === '2026-10-04T18:30:00.000Z', `date-only start is IST midnight (${p.start.toISOString()})`);
 assert(p.end.getTime() - p.start.getTime() === 24 * 3600 * 1000, 'single date-only period spans exactly one IST day (end exclusive)');

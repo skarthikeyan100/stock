@@ -6,7 +6,7 @@ Base URL: `http://localhost:3000` (also listens on 80, and 443 when `key.pem`/`c
 
 ## Conventions
 
-- **Identity.** The signed `session` cookie (`email|issuedAtMs`, set by `POST /auth/login`) is the only identity. `X-User-Id` is no longer trusted. Loopback callers (ops scripts) skip auth.
+- **Identity.** The signed `session` cookie (`email|issuedAtMs`, set by `POST /auth/login` or `POST /auth/employee-login`) is the only identity. `X-User-Id` is no longer trusted. Loopback callers (ops scripts) skip auth.
 - **Auth levels** used below: *none*, *auth* (any logged-in user), *self/admin* (the user in the path, or an admin), *admin*.
 - **State changes are POST (or PATCH/DELETE) only.** Every non-GET request must carry an `X-Requested-With` header (any value) unless it comes from loopback; this is a global guard in `server.ts`. `POST /breeze/callback` is exempt (the broker's own page posts to it).
 - **Errors.** Handlers answer `{ error }` JSON with 400/401/403/404/409/500; an unhandled rejection becomes a generic JSON 500.
@@ -16,7 +16,9 @@ Base URL: `http://localhost:3000` (also listens on 80, and 443 when `key.pem`/`c
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `POST /auth/login` | none | Body `{ credential }` (Google ID token). Verifies audience and `email_verified`, creates the account if new, sets the session cookie. |
+| `POST /auth/login` | none | Admin sign-in. Body `{ credential }` (Google ID token). Verifies audience and `email_verified`; only an `ADMIN_EMAILS` account is accepted (403 otherwise). Sets the session cookie. |
+| `POST /auth/employee-login` | none | Body `{ username, password }`. Employees only, enabled only; one generic 401 for every refusal. 429 after 10 tries for a username in 5 minutes (a successful sign-in clears them) or 30 a minute from an address. |
+| `POST /auth/change-password` | employee (real session) | Body `{ currentPassword, newPassword }` (8 to 128 characters). 403 for an admin or while an admin is acting as the employee. Ends the employee's other sessions and re-issues this cookie. |
 | `GET /auth/me` | session | The current user (re-issues a legacy cookie with an issue time). 401 `Not logged in` otherwise. |
 | `POST /auth/logout` | session | Clears the cookie. |
 
@@ -24,50 +26,50 @@ Base URL: `http://localhost:3000` (also listens on 80, and 443 when `key.pem`/`c
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `GET /users`, `POST /users` | admin | List / create accounts. |
+| `GET /users` | admin | List accounts. |
+| `POST /users` | admin | Create an **employee**: `{ username, name, password, lossLimit?, lotLimit? }` (username 3-32 of `a-z 0-9 . _ -`; 409 if taken). The account key is `<username>@employee.invalid` (`src/employee.ts`); passwords are stored hashed (scrypt). There is no role to choose: admins come from `ADMIN_EMAILS`. |
+| `POST /users/:email/password` | admin | Body `{ password }`: set an employee's new password; their sessions end. |
 | `DELETE /users/:email` | admin | Delete an account. |
-| `PATCH /users/:email/role` | admin | Change role. |
-| `PATCH /users/:email/verify` | admin | Body `{ field, verified }`: set one verification flag (email, phone, address, dob, pan, aadhar, gst). |
+| `PATCH /users/:email/verify` | admin | Body `{ field, verified }`: set one verification flag (email, phone, address, dob, pan, aadhar). |
 | `POST /admin/act-as` | admin (real session) | Body `{ email }`: use the app as that user. Sets a signed `actas` cookie (8 h); every route then acts as the target (so admin-only routes are refused until exit) and orders mirror as for any trader. Refused for yourself, another admin, a disabled or unknown user. |
 | `POST /act-as/stop` | admin (real session) | Drops the `actas` cookie. `GET /auth/me` returns the effective user plus `actingAs: { admin, adminName }` while acting. `POST /auth/logout` revokes only the real session and clears `actas`. |
-| `GET /admin/erasure-log` | admin | Account-erasure log (Mongo `erasureLog`, newest first, max 500): pseudonym, HMAC of the email, requester (self or admin), per-collection counts, status. Holds no personal data. |
+| `GET /admin/erasure-log` | admin | Account-erasure log (Mongo `erasureLog`, newest first, max 500): pseudonym, HMAC of the email, requester (the admin), per-collection counts, status. Holds no personal data. |
 | `POST /users/:email/settings` | self/admin | Trading settings (loss limit, lots, investment mode, capital, `useGTT`, broker, caps, target/stop points). Every change is pushed in full to the trading process. A non-admin may send only `investmentMode`, `targetPoints` and `stopLossPoints` (the Flash Trade settings popup; targets/stops must be > 0 or null to clear); every other field is admin-only (403). A **Beginner** is refused (403) a `lotCount` mode and any own target / stop-loss (Flash Trade uses the global ones); an Advanced user is not. Admin-only `proficiencyLevel` (`beginner` default, or `advanced`; `advanced` goes through the upgrade path (Advanced share, capital, `advancedSince`), and moving an Advanced user back to `beginner` is refused with 403): picks the loss limits and maximum payment in `config.yml` `settings.levelRules`. Admin-only `brokers` (list of `kite`/`ant`/`breeze`, 2026-11-17): several brokers for the ADMIN account only (403 for any other role); the first becomes `broker` unless the same call sets it (see `POST /order/buy`). Admin-only `investmentModeLocked` (boolean): while true the user's own `investmentMode` change is refused with 403 (sending the unchanged value is fine); an admin can still set `investmentMode`. |
-| `PATCH /users/:email/profile`, `/kyc-numbers`, `/bank-details`, `/entity-type`, `/company-profile` | self/admin | Profile, PAN/Aadhaar numbers, bank details, entity type, company profile. `/company-profile`: a Beginner who sends a non-empty `gstin` becomes Advanced immediately and permanently, and the body must carry `acceptAdvancedTerms: true` (else 400; a closed Beginner also gets 400, before the GSTIN is saved). An admin editing someone's profile never changes the level. |
+| `PATCH /users/:email/profile`, `/kyc-numbers`, `/bank-details` | self/admin | Phone and legal name, PAN/Aadhaar numbers, bank details. |
 | `POST /users/:email/documents/:docType` | self/admin | Upload a KYC document (multipart `file`, 5 MB, type sniffed; PAN/Aadhaar numbers are OCR-checked). |
 | `GET /users/:email/documents/:docType` | self/admin | Download it. |
 
 ## Levels (2026-11-14)
 
-A user is **Beginner** (default) or **Advanced**; Advanced is permanent. The numbers (loss limits, capital, profit share, per-trade loss cap) live in `settings.levelRules` in `config.yml`. Code: `src/routes/levels.ts`, `levelUpgrade.ts`, `capitalRequests.ts`, `invoiceRule.ts`, `levelGate.ts`.
+A user is **Beginner** (default) or **Advanced**; Advanced is permanent. The numbers (loss limits, capital, per-trade loss cap) live in `settings.levelRules` in `config.yml`. Code: `src/routes/levels.ts`, `levelUpgrade.ts`, `capitalRequests.ts`, `levelGate.ts`.
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `GET /level-rules` | none | The level table (both levels' numbers) plus `termsVersion` of the Advanced terms. Public: the logged-out `/levels` page uses it. |
+| `GET /level-rules` | none | The level table (both levels' numbers). |
 | `GET /user/level-status` | auth | `{ level, advancedSince, successfulWeeks, requiredWeeks, pendingUpgradeRequest, pendingCapitalRequest, accountClosed }` for the caller. A successful week is a completed Wednesday-Tuesday week with a net profit and no daily or weekly loss-limit breach. |
-| `POST /user/upgrade-request` | auth | Body `{ acceptTerms: true }` (else 400). A Beginner asks to become Advanced; one pending request per user (400 on a duplicate, an Advanced user or a closed account). |
+| `POST /user/upgrade-request` | auth | A Beginner asks to become Advanced (no body, no terms acceptance); one pending request per user (400 on a duplicate, an Advanced user or a closed account). |
 | `GET /admin/upgrade-requests?status=` | admin | `pending`, `approved` or `rejected` (400 otherwise); rows carry `id`, `user`, `userName`, `successfulWeeks`, `currentCapital`, `createdAt`. |
-| `POST /admin/upgrade-requests/:id/decision` | admin | Body `{ decision: 'approve'\|'reject', capital?, note? }`. Approve makes the user Advanced (capital defaults to the Advanced level's), pushes it to the trading process, notifies (`level_status`) and sends the upgrade email; reject notifies with the note. 409 if already decided. |
+| `POST /admin/upgrade-requests/:id/decision` | admin | Body `{ decision: 'approve'\|'reject', capital?, note? }`. Approve makes the user Advanced (capital defaults to the Advanced level's), pushes it to the trading process and notifies (`level_status`); reject notifies with the note. 409 if already decided. |
 | `POST /user/capital-request` | auth | Body `{ amount }` (number). Advanced users only, with at least `requiredWeeks` successful weeks, one pending request, at most 10x current capital; 400 with the reason otherwise. |
 | `GET /admin/capital-requests?status=` | admin | Same shape as the upgrade list, plus `amount`. |
 | `POST /admin/capital-requests/:id/decision` | admin | Body `{ decision, amount?, note? }`: approve sets the capital (the requested amount unless `amount` overrides it). 409 if already decided. |
-| `POST /admin/payouts/:id/invoice-received` | admin | Marks the invoice of a paid payout received (`invoiceStatus: 'received'`). 404 if no payout of that id is waiting for one. |
-
-**Invoice rule.** A GSTIN-Advanced user owes an invoice for every paid payout within 2 days (end of Friday for a Wednesday payment): `invoiceStatus: 'pending'`, `invoiceDueAt` are set on the payout when it is marked paid; an hourly job reminds, then closes the account (no new orders; open positions are not squared off) once it is overdue. Reopening the account sticks.
 
 **Gating (server-side).** `POST /order/buy`: a Beginner gets 403 for a buy that names a `contract` (Search & Buy is Advanced-only) and the global target / stop-loss apply whatever the request carries. The per-trade loss budget (`maxLossPerTradePercent` x `accountCapital`, `investmentAmount` mode) does NOT shrink a manual buy: it is enforced as an exit (the stop is held to budget / quantity per share; see `bookkeeping.lossBudgetStopPoints` / `tightenStopToLossBudget`, `src/levelLimits.ts`).
 
-## Payouts
+## Salaries and offer letters (employees, 2026-11-30)
+
+Code: `src/routes/salaries.ts`, `salary.ts`, `salarySlip.ts`, `employeeFiles.ts`. Collection `salaries` (one per `user` + `month`); files in GridFS (`salary_slips`, `offer_letters`). No email is sent.
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `GET /users/:email/payouts/estimate` | self/admin | Read-only estimate of the payout for the current Wednesday-Tuesday week (gross, split, TDS/GST, net, blocked reason). Creates nothing. |
-| `GET /users/:email/payouts`, `/payouts/:id/invoice`, `/payouts/:id/decision-log`, `/payouts/:id/proof` | self/admin | A user's payouts, invoice HTML, the decision log, the payment proof image. |
-| `GET /admin/payouts`, `GET /admin/payouts/:id` | admin | List / one payout. |
-| `POST /admin/payouts/compute` | admin | Compute a payout for a user and period without saving it. |
-| `POST /admin/payouts` | admin | Body `{ user, periodStart, periodEnd }`: create the payout record. |
-| `PATCH /admin/payouts/:id` | admin | Body `{ status: 'rejected', note }`: reject a payout (marking one paid goes through `/pay`). |
-| `POST /admin/payouts/:id/pay` | admin | Mark paid (multipart `proof` image); sends the "paid" email. |
-| `POST /admin/payouts/:id/resend-email` | admin | Resend that email. |
+| `POST /users/:email/salary-structure` | admin | `{ basic, hra, otherAllowance, pf, professionalTax, tds }`: the employee's monthly structure. |
+| `GET /admin/salaries?month=&user=` | admin | Records, with the employee's name and username. |
+| `POST /admin/salaries` | admin | `{ user, month: 'YYYY-MM', ...amounts? }`: record a month (amounts default to the structure; totals computed here). 409 if the month exists. |
+| `POST /admin/salaries/:id/pay` | admin | `{ paidOn: 'YYYY-MM-DD', paymentRef? }`: pending -> paid, once. |
+| `DELETE /admin/salaries/:id` | admin | Delete a pending record (a paid one stays: 409). |
+| `GET /users/:email/salaries`, `/salaries/:id/slip` | self/admin | Own records; the slip PDF once `npm run salary-slips -- --month=YYYY-MM [--user=<username>]` has made it (paid records; running again replaces). The slip is a letterhead with name and month until its layout is decided. |
+| `POST /users/:email/offer-letter` | admin | Multipart `file` (PDF, 5 MB): upload or replace the employee's offer letter. |
+| `GET /users/:email/offer-letter` | self/admin | Download it. |
 
 ## Broker login and ops queries
 
@@ -95,8 +97,8 @@ A user is **Beginner** (default) or **Advanced**; Advanced is permanent. The num
 | `POST /order/lock-profits` | admin | See below. |
 | `GET /strategyPnl` | admin | Realized and unrealized P&L per strategy (open positions are priced from the trading process's last tick, with a live ANT quote only when it has none; `?match=` regex; `?by=broker` groups by broker instead; `?detail=1` one row per open position; `?opened=today` counts only trades opened today, IST day of `entryTime`, realized and unrealized, a trade with no `entryTime` counts as today; absent or `all` keeps every trade; the response carries `X-Opened-Filter`; `?closed=1` returns one row per CLOSED trade (`strategy, user, broker, tsym, quantity, entryPrice, exitPrice, realizedPnL, entryTime, exitTime`, oldest exit first, same `match`/`opened` filters, response carries `X-Closed-Rows: 1`; no mirrored flag exists on a trade row)); used by `scripts/strategy-status.sh`. |
 | `GET /admin/status`, `GET /admin/status/net` | admin | The console's `status` (`?all=true` for `status all`) and `status net` as `text/plain`: the server runs `scripts/strategy-status.sh` (`src/routes/status.ts`; 503 with the script's text on failure). Shown on the admin page's Status tab, which also has the Lock profits button (`POST /order/lock-profits`, asked to confirm first). |
-| `GET /users/:email/trades/open`, `/trades/closed?from&to`, `/trades/pnl-summary?from&to&breakdown` | self/admin | A trader's own open trades, closed trades (IST calendar-day range, `to` inclusive) and eligible-P&L summary: the data behind Profile > Trades. |
-| `GET /admin/trades/open`, `/admin/trades/closed`, `/admin/trades/pnl-summary` | admin | Open trades, closed trades, P&L summary across users. `from`/`to` (YYYY-MM-DD) are IST calendar days, `to` inclusive of its whole day. |
+| `GET /users/:email/trades/open`, `/trades/closed?from&to` | self/admin | A trader's own open trades and closed trades (IST calendar-day range, `to` inclusive): the data behind Profile > Trades. |
+| `GET /admin/trades/open`, `/admin/trades/closed` | admin | Open trades and closed trades across users. `from`/`to` (YYYY-MM-DD) are IST calendar days, `to` inclusive of its whole day. |
 
 ### Orders at the clicked price
 Buy (`order/lockedEntry.ts`): a resting LIMIT buy at `limitPrice` rounded down to the tick, on every broker of the user (kite, ant, breeze). It is never turned into a market order and stays until it fills, is cancelled or the exchange expires it. `token` (the ANT token of the priced contract) must still be what the contract resolves to. Level gating as `/order/buy`; a Beginner may only send the strike that was on their own Flash Trade button within the last minute. The 3-trades-a-day limit counts resting buys. Sizing, risk limits and the loss budget are the market buy's, computed at the limit price; each resting order keeps its value reserved. Above one freeze order it is split into several resting orders (exits then in-app). Target / stop = limit price + / - points (measured from the fill instead when a better fill left a level on the wrong side of it), attached when the fill is booked: Kite GTT when the user uses GTT, else the in-app exit monitor (ANT: never a bracket order; a buy of a contract already held as an ANT bracket is refused). A partly filled order is cancelled after 20 s so the filled part is booked and protected. The admin mirror rests the same order and is cancelled with the user's.

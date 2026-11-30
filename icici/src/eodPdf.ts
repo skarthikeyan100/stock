@@ -1,12 +1,12 @@
 /**
- * The end-of-day report PDF attached to the EOD email: Summary, Trades, Payment information. It is DIGITALLY SIGNED (PKCS#7 detached, via the
+ * The end-of-day report PDF attached to the EOD email: Summary and Trades. It is DIGITALLY SIGNED (PKCS#7 detached, via the
  * PKCS#12 file in PDF_SIGN_P12 / PDF_SIGN_P12_PASSPHRASE), so any change to the file after signing breaks the signature in a PDF viewer; the
  * SHA-256 of the signed bytes is returned too, so a copy can also be checked against what was sent (stored in Mongo `eodEmails.pdfSha256`).
  * The certificate is self-signed: viewers say "signer unknown" but still report whether the document was modified.
  * Signing and fonts: src/pdfSigning.ts.
  */
 import * as path from 'path';
-import type { EodReport, EodPayment } from './eodEmail';
+import type { EodReport } from './eodEmail';
 import { dayLabel, hhmm, inr, istDayBounds, pnlColor, signedInr } from './eodEmail';
 import { TEMPLATE_DIR, isPdfSigningConfigured, newSignableDoc, signDoc } from './pdfSigning';
 
@@ -14,26 +14,6 @@ export { isPdfSigningConfigured };
 const NAVY = '#1f3a5f';
 const GREY = '#666666';
 const LINE = '#e3e5e8';
-
-function paymentLines(p: EodPayment): Array<[string, string, boolean?]> {
-    if (!p.available) return [['Estimate', 'Not available right now']];
-    const lines: Array<[string, string, boolean?]> = [['Proficiency level', p.level], ['Gross profit this week', signedInr(p.grossProfit)]];
-    if (!p.blocked) {
-        lines.push([`Your share (${p.profitSplitPercent}%)`, `₹${inr(p.splitAmount)}`], ['TDS', `-₹${inr(p.tdsAmount)}`],
-            ['GST', `₹${inr(p.gstAmount)}`], ['Estimated net payout', `₹${inr(p.netAmount)}`, true]);
-    } else {
-        lines.push(['Estimated net payout', '₹0.00', true]);
-    }
-    return lines;
-}
-
-function paymentNote(p: EodPayment): string {
-    if (!p.available) return 'We could not compute your payout estimate for this week. It will be included in the next summary.';
-    if (p.blocked) return p.grossProfit <= 0 && !/forfeit|exceeds/i.test(p.blockReason ?? '')
-        ? 'No payout is due for this week so far: there is no net profit yet.'
-        : `No payout is due for this week: ${p.blockReason ?? 'it is blocked'}`;
-    return 'Payouts are for the Wednesday to Tuesday trading week.';
-}
 
 /** Builds and signs the report PDF. Throws when the certificate is missing or signing fails: the caller must then send nothing. */
 export async function buildSignedEodPdf(r: EodReport): Promise<{ pdf: Buffer; sha256: string; filename: string }> {
@@ -94,22 +74,6 @@ export async function buildSignedEodPdf(r: EodReport): Promise<{ pdf: Buffer; sh
         row([`${hhmm(t.entryTime)}${t.exitTime ? ` → ${hhmm(t.exitTime)}` : ''}`, t.contract, String(t.quantity), t.entryPrice === null ? '-' : inr(t.entryPrice),
             t.exitPrice === null ? '-' : inr(t.exitPrice), t.pnl === null ? 'Open' : signedInr(t.pnl)], false, [undefined, undefined, undefined, undefined, undefined, pnlColor(t.pnl)]);
     }
-
-    heading('Payment information');
-    doc.font('R').fontSize(9).fillColor(GREY).text(`Week ${dayLabel(r.payment.weekStart)} to ${dayLabel(new Date(r.payment.weekEnd.getTime() - 1))}`, left, doc.y);
-    doc.moveDown(0.4);
-    for (const [k, v, bold] of paymentLines(r.payment)) {
-        if (doc.y > doc.page.height - 70) { doc.addPage(); doc.y = doc.page.margins.top; }
-        const y = doc.y;
-        doc.font('R').fontSize(9.5).fillColor(GREY).text(k, left + 3, y, { width: width * 0.6, lineBreak: false });
-        doc.font(bold ? 'B' : 'R').fillColor('#222222').text(v, left + width * 0.6, y, { width: width * 0.4 - 3, align: 'right', lineBreak: false });
-        doc.y = y + 16;
-        doc.moveTo(left, doc.y - 3).lineTo(left + width, doc.y - 3).strokeColor(LINE).stroke();
-    }
-    doc.moveDown(0.4);
-    doc.font('R').fontSize(9).fillColor(GREY).text(paymentNote(r.payment), left, doc.y, { width });
-    doc.moveDown(0.5);
-    doc.font('B').fontSize(9).fillColor('#222222').text('Proficiency level: ', left, doc.y, { width, continued: true }).font('R').text('Your proficiency level (Beginner or Advanced) at the time of payment applies to the entire payment week. Payout estimates shown before the payment date are indicative and can change if your proficiency level changes.');
 
     const { pdf, sha256 } = await signDoc(sd, 'End-of-day trading report: any later change invalidates this signature');
     const local = r.user.split('@')[0].replace(/[^A-Za-z0-9._-]/g, '_');

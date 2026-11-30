@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { userLabel } from '../utils/userLabel';
 import { Table } from 'react-bootstrap';
 
 const TIMES_KEY = 'tradeTables.showTimes';
@@ -27,7 +28,7 @@ export default function TradeTables({ open, closed, showUser }: { open: any[]; c
               const pnl = (t.lastTradePrice - t.price) * t.quantity || 0;
               return (
                 <tr key={t._id || `${t.token}-${i}`}>
-                  {showUser && <td>{t.user}</td>}
+                  {showUser && <td>{userLabel(t.user)}</td>}
                   <td>{t.tsym}</td><td>{t.quantity}</td>
                   <td>{money(t.price)}</td><td>{money(t.lastTradePrice)}</td>
                   <td className={`fw-bold ${pnlClass(pnl)}`}>{pnl >= 0 ? '+' : ''}{money(pnl)}</td>
@@ -57,7 +58,7 @@ export default function TradeTables({ open, closed, showUser }: { open: any[]; c
               const pnl = t.realizedPnL || 0;
               return (
                 <tr key={t._id || i}>
-                  {showUser && <td>{t.user}</td>}
+                  {showUser && <td>{userLabel(t.user)}</td>}
                   <td>{t.tsym}</td><td>{t.quantity}</td>
                   <td>{money(t.entryPrice)}</td><td>{money(t.exitPrice)}</td>
                   <td className={`fw-bold ${pnlClass(pnl)}`}>{pnl >= 0 ? '+' : ''}{money(pnl)}</td>

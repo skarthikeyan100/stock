@@ -3,7 +3,7 @@ import express from 'express';
 import { Trade } from '../model/model';
 import { getUser } from '../user';
 import configService from '../prism/ConfigService';
-import { computePnlSummary, periodFromInputs } from '../payout';
+import { periodFromInputs } from '../util/periodInputs';
 import Mongo from '../tools/mongo';
 import ANT from '../ant/ANT';
 import AntContractMaster from '../ant/AntContractMaster';
@@ -474,41 +474,6 @@ router.get('/users/:email/trades/open', requireSelfOrAdmin('email'), async funct
         res.json(stats.trades.filter((t: Trade) => t.user === req.params.email));
     } catch (e) {
         Log.log('Get user open trades error:', e);
-        res.sendStatus(500);
-    }
-});
-
-router.get('/users/:email/trades/pnl-summary', requireSelfOrAdmin('email'), async function (req, res) {
-    try {
-        const { from, to, breakdown } = req.query as { from?: string; to?: string; breakdown?: string };
-        if (!from || !to) { res.status(400).json({ error: 'from and to are required' }); return; }
-        let period: { start: Date; end: Date };
-        try { period = periodFromInputs(from, to); } catch (e: any) { res.status(400).json({ error: e.message }); return; }
-        res.json(await computePnlSummary(req.params.email, period.start, period.end, breakdown === 'week'));
-    } catch (e) {
-        Log.log('Get user P&L summary error:', e);
-        res.sendStatus(500);
-    }
-});
-
-// "Eligible" P&L (excludes forfeited profit) for the Trades tab's date-range
-// summary - single user only (forfeiture is computed against that user's
-// investmentAmount). breakdown=week (Month view) additionally buckets by
-// trading week; otherwise the whole [from,to] range is one figure (Day/Week
-// views).
-router.get('/admin/trades/pnl-summary', requireAdmin, async function (req, res) {
-    try {
-        const { user, from, to, breakdown } = req.query as { user?: string; from?: string; to?: string; breakdown?: string };
-        if (!user || !from || !to) {
-            res.status(400).json({ error: 'user, from and to are required' });
-            return;
-        }
-        let period: { start: Date; end: Date };
-        try { period = periodFromInputs(from, to); } catch (e: any) { res.status(400).json({ error: e.message }); return; }
-        const summary = await computePnlSummary(user, period.start, period.end, breakdown === 'week');
-        res.json(summary);
-    } catch (e) {
-        Log.log('Admin get P&L summary error:', e);
         res.sendStatus(500);
     }
 });

@@ -3,7 +3,7 @@
  * Run: npx tsc && node ./dist/test/levelUpgrade.test.js
  */
 import { installFakeDb } from './fakeDb';
-import { canRequestUpgrade, createUpgradeRequest, decideUpgradeRequest, applyAdvanced, listUpgradeRequests, gstinUpgradeDecision } from '../levelUpgrade';
+import { canRequestUpgrade, createUpgradeRequest, decideUpgradeRequest, applyAdvanced, listUpgradeRequests } from '../levelUpgrade';
 import { getUser } from '../user';
 
 let failed = false;
@@ -13,7 +13,7 @@ async function throws(fn: () => Promise<unknown>, part: string): Promise<boolean
 async function main() {
     const db = installFakeDb();
     const users = db.collection('users');
-    const seed = (email: string, extra: Record<string, any> = {}) => users.insertOne({ email, name: email, role: 'user', enabled: true, proficiencyLevel: 'beginner', accountCapital: 100000, investmentAmount: 100000, profitSplitPercent: 35, ...extra });
+    const seed = (email: string, extra: Record<string, any> = {}) => users.insertOne({ email, name: email, role: 'employee', enabled: true, proficiencyLevel: 'beginner', accountCapital: 100000, investmentAmount: 100000, profitSplitPercent: 35, ...extra });
 
     console.log('canRequestUpgrade');
     assert(canRequestUpgrade({ proficiencyLevel: undefined }).ok, 'a Beginner can request');
@@ -29,7 +29,7 @@ async function main() {
     assert(await throws(() => createUpgradeRequest('adv@x.com'), 'already'), 'an Advanced user is refused');
     assert(await throws(() => createUpgradeRequest('nobody@x.com'), 'not found'), 'an unknown user is refused');
     const stored: any = db.collection('upgradeRequests').docs[0];
-    assert(stored.status === 'pending' && stored.acceptance?.termsSha256?.length === 64 && stored.acceptance.acceptedAt instanceof Date, 'stored pending with the acceptance timestamp and a sha256');
+    assert(stored.status === 'pending' && stored.acceptance === undefined, 'stored pending; no terms acceptance is asked of an employee');
 
     console.log('listUpgradeRequests');
     const listed = await listUpgradeRequests('pending');
@@ -38,8 +38,8 @@ async function main() {
     console.log('decideUpgradeRequest approve');
     const ok = await decideUpgradeRequest(r1.id, 'approve', 'admin@x.com');
     const u: any = await getUser('a@x.com');
-    assert(u.proficiencyLevel === 'advanced' && u.accountCapital === 200000 && u.investmentAmount === 200000 && u.profitSplitPercent === 25, 'approval makes the user Advanced with 2L capital and a 25% share');
-    assert(u.advancedVia === 'admin' && u.advancedSince instanceof Date && u.advancedAcceptance?.termsSha256 === stored.acceptance.termsSha256, 'records how and when, and the accepted terms hash from the request');
+    assert(u.proficiencyLevel === 'advanced' && u.accountCapital === 200000 && u.investmentAmount === 200000 && u.profitSplitPercent === 25, 'approval makes the user Advanced with 2L capital');
+    assert(u.advancedSince instanceof Date && u.advancedAcceptance === undefined, 'records when');
     assert(ok.request.status === 'approved' && ok.request.decidedBy === 'admin@x.com', 'request marked approved by the admin');
     assert(await throws(() => decideUpgradeRequest(r1.id, 'approve', 'admin@x.com'), 'already decided'), 'a second approve of the same request is refused');
     assert(await throws(() => decideUpgradeRequest(r1.id, 'reject', 'admin@x.com'), 'already decided'), 'rejecting a decided request is refused');
@@ -59,23 +59,11 @@ async function main() {
 
     console.log('applyAdvanced');
     await seed('g@x.com');
-    const g1: any = await applyAdvanced('g@x.com', { via: 'gstin' });
-    assert(g1.proficiencyLevel === 'advanced' && g1.advancedVia === 'gstin' && g1.accountCapital === 200000, 'GSTIN path: Advanced at once with the default capital');
+    const g1: any = await applyAdvanced('g@x.com');
+    assert(g1.proficiencyLevel === 'advanced' && g1.accountCapital === 200000, 'Advanced with the default capital');
     const since = g1.advancedSince;
-    const g2: any = await applyAdvanced('g@x.com', { via: 'admin', capital: 999999 });
-    assert(g2.advancedVia === 'gstin' && g2.accountCapital === 200000 && String(g2.advancedSince) === String(since), 'idempotent: a second call changes nothing');
-
-    console.log('gstinUpgradeDecision');
-    const me = { callerEmail: 'u@x.com', email: 'u@x.com', user: { proficiencyLevel: 'beginner', entityType: 'company' as const }, gstin: '27AAAAA0000A1Z5', accepted: true };
-    assert(gstinUpgradeDecision(me).action === 'upgrade', 'a company Beginner giving a GSTIN themself and accepting: upgrade at once');
-    const notAccepted = gstinUpgradeDecision({ ...me, accepted: undefined });
-    assert(notAccepted.action === 'reject' && /accept/i.test(notAccepted.reason ?? ''), 'not accepted: refused with a message to accept the Advanced terms');
-    assert(gstinUpgradeDecision({ ...me, callerEmail: 'admin@x.com' }).action === 'none', 'an admin editing the GSTIN never changes the level');
-    assert(gstinUpgradeDecision({ ...me, user: { ...me.user, proficiencyLevel: 'advanced' } }).action === 'none', 'an Advanced user: nothing to do');
-    assert(gstinUpgradeDecision({ ...me, gstin: '  ' }).action === 'none' && gstinUpgradeDecision({ ...me, gstin: undefined }).action === 'none' && gstinUpgradeDecision({ ...me, gstin: '' }).action === 'none', 'a blank / cleared / absent GSTIN: nothing to do');
-    assert(gstinUpgradeDecision({ ...me, user: { ...me.user, entityType: 'individual' as const } }).action === 'none', 'an individual account: nothing to do (the profile save itself refuses it)');
-    const closed = gstinUpgradeDecision({ ...me, user: { ...me.user, accountClosed: true } });
-    assert(closed.action === 'reject' && /closed/i.test(closed.reason ?? ''), 'a closed account: refused');
+    const g2: any = await applyAdvanced('g@x.com', { capital: 999999 });
+    assert(g2.accountCapital === 200000 && String(g2.advancedSince) === String(since), 'idempotent: a second call changes nothing');
 
     if (!failed) console.log('ALL PASS');
     process.exit(process.exitCode ?? 0);

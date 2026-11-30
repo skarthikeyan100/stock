@@ -1,6 +1,7 @@
 /**
- * Erases a user (DPDP Act: personal data is removed on request). The user row, the uploaded KYC/GST documents, bank and UPI details, notifications,
- * email records and the stored PDFs under ./storage/<user>/ are deleted. Trade, order and payout records are KEPT but detached from the person:
+ * Erases a user (DPDP Act: personal data is removed on request; Admin does it). The user row, the uploaded KYC documents, offer letter and salary
+ * slips, bank and UPI details, notifications, email records and the stored PDFs under ./storage/<user>/ are deleted. Trade, order and salary
+ * records are KEPT but detached from the person:
  * the email on them is replaced by a random pseudonym (`deleted-<12 hex>`, not derivable from the email), so nothing links them to the user,
  * and the same email can sign up again as a brand-new user with a clean history.
  * Order of work: refuse -> documents -> pseudonymise records -> delete personal-only records -> delete the user row LAST, so a crash midway leaves
@@ -12,10 +13,11 @@ import Mongo from './tools/mongo';
 import Log from './util/Log';
 import { getUser, deleteUser } from './user';
 import { removeUserStorage } from './mailStorage';
+import { OFFER_LETTER_BUCKET, SALARY_SLIP_BUCKET, deleteFile } from './employeeFiles';
 
 // Collections whose rows are kept, with the field that holds the user's email.
 const KEEP_AND_PSEUDONYMISE: Array<[collection: string, field: string]> = [
-    ['Trade', 'user'], ['closedTrades', 'user'], ['orderOwners', 'user'], ['payouts', 'user'], ['payoutDecisionLog', 'user'],
+    ['Trade', 'user'], ['closedTrades', 'user'], ['orderOwners', 'user'], ['salaries', 'user'], ['payouts', 'user'], ['payoutDecisionLog', 'user'],
     ['pendingPrismLimitOrders', 'userId'], ['pendingLimitOrders', 'userId'], ['pendingAntLimitOrders', 'userId'], ['pendingBreezeLimitOrders', 'userId'],
 ];
 // Collections whose rows exist only for this person: deleted.
@@ -46,8 +48,8 @@ async function eraseUserInner(emailIn: string, openPositionUsers: Set<string>, r
     if (!user) return { ok: false, status: 404, error: 'User not found' };
     if (user.role === 'admin') return { ok: false, status: 400, error: 'An admin account cannot be deleted here' };
     if (openPositionUsers.has(user.email)) return { ok: false, status: 409, error: 'You have open positions - square them off before deleting the account' };
-    if (await db.collection('payouts').countDocuments({ user: user.email, status: 'pending' }) > 0) {
-        return { ok: false, status: 409, error: 'There is a pending payment - it must be settled before the account can be deleted' };
+    if (await db.collection('salaries').countDocuments({ user: user.email, status: 'pending' }) > 0) {
+        return { ok: false, status: 409, error: 'There is an unpaid salary record - pay or delete it before the account can be deleted' };
     }
 
     const log = db.collection('erasureLog');
@@ -61,6 +63,11 @@ async function eraseUserInner(emailIn: string, openPositionUsers: Set<string>, r
         const id = (user as any)[f];
         if (id && ObjectId.isValid(id)) { await bucket.delete(new ObjectId(id)).then(() => documentsDeleted.push(f)).catch(() => undefined); }
     }
+
+    const slips = await db.collection('salaries').find({ user: user.email }).toArray();
+    for (const s of slips as any[]) if (await deleteFile(SALARY_SLIP_BUCKET, s.slipFileId)) documentsDeleted.push('salarySlip');
+    await db.collection('salaries').updateMany({ user: user.email }, { $unset: { slipFileId: '', slipGeneratedAt: '' } });
+    if (await deleteFile(OFFER_LETTER_BUCKET, user.offerLetterId)) documentsDeleted.push('offerLetter');
 
     const renamed: Record<string, number> = {}, deleted: Record<string, number> = {};
     for (const [c, field] of KEEP_AND_PSEUDONYMISE) {

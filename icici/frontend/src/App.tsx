@@ -6,11 +6,11 @@ import { TradingProvider } from './context/TradingContext';
 import { ThemeProvider } from './context/ThemeContext';
 const TradingPage = lazy(() => import('./pages/TradingPage'));
 const AdminPage = lazy(() => import('./pages/AdminPage'));
-const PayoutPaymentPage = lazy(() => import('./pages/PayoutPaymentPage'));
 const ProfilePage = lazy(() => import('./pages/ProfilePage'));
 const PrivacyNoticePage = lazy(() => import('./pages/PrivacyNoticePage'));
 import LandingPage from './pages/LandingPage';
 import OwnerLoginPage from './pages/OwnerLoginPage';
+import LoginPage from './pages/LoginPage';
 import JoinPage from './pages/JoinPage';
 import RecommendPage from './pages/RecommendPage';
 import ForecastPage from './pages/ForecastPage';
@@ -19,6 +19,7 @@ const OwnerPage = lazy(() => import('./pages/OwnerPage'));
 import ApprovalPopup, { OwnerConsoleLink } from './components/ApprovalPopup';
 import { Spinner, Button } from 'react-bootstrap';
 import { apiFetch } from './utils/api';
+import { userLabel } from './utils/userLabel';
 import './App.css';
 
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
@@ -63,7 +64,7 @@ function ActingAsBanner() {
   return (
     <div className="bg-warning text-dark px-3 py-2 d-flex align-items-center justify-content-center gap-3 flex-wrap" style={{ position: 'sticky', top: 0, zIndex: 2000 }}>
       <span>
-        <strong>You are using the app as {user.name} ({user.email}).</strong> Orders you place are real and are mirrored as usual.
+        <strong>You are using the app as {user.name} ({userLabel(user.email)}).</strong> Orders you place are real and are mirrored as usual.
       </span>
       <Button size="sm" variant="dark" onClick={exit}>Exit</Button>
     </div>
@@ -82,8 +83,9 @@ export default function App() {
             {/* The trading, admin, owner and profile pages are separate chunks: a contractor never downloads them (and scripts/check-contractor-bundle.js scans only what a contractor can load). */}
             <Suspense fallback={<div className="d-flex justify-content-center align-items-center min-vh-100"><Spinner animation="border" /></div>}>
             <Routes>
-              {/* Invitation-only: the public page has no sign-in. The owner signs in at the unlinked /owner-login; contractors enter through /join/:token. */}
+              {/* Employees sign in at /login; the owner at the unlinked /owner-login; contractors (analysts) enter through /join/:token. */}
               <Route path="/" element={<LandingPage />} />
+              <Route path="/login" element={<LoginPage />} />
               <Route path="/owner-login" element={<OwnerLoginPage />} />
               <Route path="/join/:token" element={<JoinPage />} />
               <Route path="/my" element={<ContractorHome />} />
@@ -113,7 +115,6 @@ export default function App() {
                   </RequireAdmin>
                 }
               />
-              <Route path="/admin/payouts/:id" element={<RequireAdmin><PayoutPaymentPage /></RequireAdmin>} />
               <Route path="/privacy-policy" element={<PrivacyNoticePage />} />
               <Route path="/terms-and-conditions" element={<Navigate to="/" replace />} />
               <Route path="*" element={<Navigate to="/" replace />} />

@@ -49,7 +49,7 @@ export function pushUserToOrderProcess(user: any, context: string): Promise<void
 // the cookie's maxAge is only a hint to the browser. A legacy cookie holding just the email has no issue time (treated as
 // issued at 0: valid until a revocation, and re-issued with a timestamp on the next /auth/me).
 export const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-export function sessionCookieValue(email: string): string { return `${email}|${Date.now()}`; }
+export function sessionCookieValue(email: string, issuedAt: number = Date.now()): string { return `${email}|${issuedAt}`; }
 export function parseSession(req: express.Request): { email: string; issuedAt: number; legacy: boolean } | null {
     const raw = (req as any).signedCookies?.session;
     if (typeof raw !== 'string' || !raw) return null;

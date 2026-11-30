@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Table, Button, Form, Modal, Alert, Spinner, Card } from 'react-bootstrap';
 import { apiFetch, apiPost, readError } from '../utils/api';
+import { userLabel } from '../utils/userLabel';
 
 interface RequestRow {
   id: string;
@@ -51,7 +52,7 @@ function RequestTable({ kind, rows, onChanged, setError }: { kind: Kind; rows: R
           <tbody>
             {rows.map((r) => (
               <tr key={r.id}>
-                <td>{r.userName ? `${r.userName} ` : ''}<span className="text-muted small">{r.user}</span></td>
+                <td>{r.userName ? `${r.userName} ` : ''}<span className="text-muted small">{userLabel(r.user)}</span></td>
                 {kind === 'capital' && <td>{inr(r.amount)}</td>}
                 <td>{r.successfulWeeks}</td>
                 <td>{inr(r.currentCapital)}</td>
@@ -71,7 +72,7 @@ function RequestTable({ kind, rows, onChanged, setError }: { kind: Kind; rows: R
       <Modal show={!!rejecting} onHide={() => setRejecting(null)} centered size="sm">
         <Modal.Header closeButton><Modal.Title>Reject request</Modal.Title></Modal.Header>
         <Modal.Body>
-          <Form.Label className="small">Note for {rejecting?.user} (optional)</Form.Label>
+          <Form.Label className="small">Note for {userLabel(rejecting?.user)} (optional)</Form.Label>
           <Form.Control as="textarea" rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
         </Modal.Body>
         <Modal.Footer>
