@@ -10,22 +10,25 @@ import { squareOffLimitChunked } from './chunkedOrder';
 import { isLockedBroker } from './lockedOrders';
 
 // Lock-profits (POST /order/lock-profits and the combinedMaxProfit monitor): sells every open long of a COVERED owner (every strategy, and
-// the frontend users listed on the FrontendStrategy block; util/frontendUsers.ts) as a marketable LIMIT sell at the live tick price
-// (priceBook.ts), and keeps re-pricing what does not fill. Sells go out under the position's OWNING user, so each fill books through the
-// normal recordFill -> onFill -> strategy.updateTrade path.
+// the frontend users listed on the FrontendStrategy block; util/frontendUsers.ts) with a LIMIT sell at the LOCKED PRICE: the live tick price
+// (priceBook.ts) at the moment of the lock, rounded up to the tick. The sell is never moved lower, so it cannot fill below what was locked; it
+// is fine for it not to fill (user's rule 2026-11-30). Sells go out under the position's OWNING user, so each fill books through the normal
+// recordFill -> onFill -> strategy.updateTrade path.
 //  - Every position runs on its own, all started at once: one broker's slow or silent API delays no other, and the writes go through the
-//    urgent lane of the broker order queue (concurrent, per-broker rate limit).
-//  - A resting sell is MODIFIED to the lock price (one write). Refused: it is cancelled (with the fill re-check) and the quantity that no
-//    longer rests is placed. Quantity with no resting sell is placed. What is placed is always open quantity minus what the pending tracker
-//    still holds as resting, so nothing is ever sold twice.
-//  - Re-price loop: every roundMs until durationMs, a resting sell above the current price comes down to it. A price that rose leaves the sell
-//    alone (it is marketable). A position with no live price waits for one and sells nothing until then.
-//  - A position still open at the end is reported (resting / partial / failed) and ALERTed.
+//    urgent lane of the broker order queue (concurrent, per-broker rate limit). All prices are read in that same instant.
+//  - A resting sell at another price, higher or lower, is MODIFIED to the locked price (one write). Refused: it is cancelled (with the fill
+//    re-check) and the quantity that no longer rests is placed. Quantity with no resting sell is placed. What is placed is always open
+//    quantity minus what the pending tracker still holds as resting, so nothing is ever sold twice.
+//  - The call returns as soon as every position rests at its locked price (or is sold). What could not be sent is retried at the same price
+//    every roundMs until durationMs. A position with no live price waits for one and sells nothing until then.
+//  - A resting lock sell keeps its price on a repeat call (the mark is stored on the pending order, so across a restart too): quantity that
+//    does not rest is sold at that same price. Only when no lock sell rests does a call lock at the price of that moment.
+//  - A position not resting at its locked price at the end is reported (partial / failed) and ALERTed.
 // Before this (2026-11-30): one price read for all brokers, then 13 positions one after another over 40 s; three limits were behind the market
-// when they reached the broker and rested unfilled with the strategies, so their stops, switched off.
+// when they reached the broker and rested unfilled.
 export const LOCK_TIMINGS = { roundMs: 2000, durationMs: 30_000, graceMs: 5000 };
 
-export interface LockOrder { orderId: string; userId: string; tradingSymbol: string; quantity: number; action: 'Buy' | 'Sell'; exchange: OptionExchange; price?: number }
+export interface LockOrder { orderId: string; userId: string; tradingSymbol: string; quantity: number; action: 'Buy' | 'Sell'; exchange: OptionExchange; price?: number; lockPrice?: number }
 export type LockExecutor = Pick<BrokerExecutor, 'brokerName' | 'findPendingOrders' | 'modifyLimitSell' | 'cancelOrder' | 'squareOffLimit'>;
 export interface NotCovered { broker: string; tsym: string; quantity: number }
 
@@ -45,6 +48,8 @@ export interface LockDeps {
     placeUserSell(user: string, row: Trade, price: number, quantity: number): Promise<{ orderIds: string[]; placedQuantity: number; error?: string }>;
     /** Keeps the record of a user's resting sell in step with its new price. */
     noteUserReprice(user: string, broker: string, tsym: string, orderId: string, price: number): Promise<void>;
+    /** Marks a resting sell as a lock sell at `price` (stored with the pending order). */
+    markLocked(broker: string, orderId: string, price: number): void;
     /** Open longs at the brokers that no covered platform position accounts for (broker-app trades, other users): listed, never sold. */
     notCovered(brokers: string[]): Promise<{ positions: NotCovered[]; errors: string[] }>;
 }
@@ -53,9 +58,9 @@ export interface LockProfitsEntry {
     user: string; broker: string; tsym: string;
     quantity: number;          // open when the lock started
     entryAvg: number;
-    limitPrice: number | null; // the price of the last sell sent or re-priced
+    limitPrice: number | null; // the locked price (null: nothing was locked)
     filledQuantity: number;
-    restingQuantity: number;
+    restingQuantity: number;   // resting at the locked price
     lockedPnl: number | null;  // (limitPrice - entryAvg) over the filled and resting quantity
     orderIds: string[];
     status: 'filled' | 'resting' | 'partial' | 'failed';
@@ -139,7 +144,7 @@ async function lockOnce(deps: LockDeps, brokerArg?: string): Promise<LockProfits
     const count = (s: LockProfitsEntry['status']) => result.positions.filter((p) => p.status === s).length;
     Log.log(`[order] lockProfits: ${result.positions.length} position(s) on ${brokers.join(',') || 'no broker'}: ${count('filled')} filled, ${count('resting')} resting, ${count('partial')} partial, ${count('failed')} failed; total locked P&L ${result.totalLockedPnl}`);
     for (const p of result.positions) {
-        if (p.status !== 'filled') Log.log(`[order] ALERT: lockProfits: ${p.tsym} (${p.user}, ${p.broker}) is NOT sold yet: ${p.quantity - p.filledQuantity} open, ${p.restingQuantity} resting at ${p.limitPrice ?? 'its earlier price'}${p.note ? ` - ${p.note}` : ''}`);
+        if (p.status === 'partial' || p.status === 'failed') Log.log(`[order] ALERT: lockProfits: ${p.tsym} (${p.user}, ${p.broker}) is NOT locked in full: ${p.quantity - p.filledQuantity} open, ${p.restingQuantity} resting at ${p.limitPrice ?? 'no locked price'}${p.note ? ` - ${p.note}` : ''}`);
     }
     if (result.notCovered.length) Log.log(`[order] ALERT: lockProfits: open at the broker and NOT covered by the lock: ${result.notCovered.map((n) => `${n.broker} ${n.tsym} x${n.quantity}`).join(', ')}`);
     return result;
@@ -164,31 +169,36 @@ async function lockPosition(deps: LockDeps, timings: typeof LOCK_TIMINGS, inTurn
     const openQuantity = () => deps.rows().filter((t) => t.user === user && brokerOf(t) === broker && t.tsym === tsym && t.quantity > 0).reduce((s, t) => s + t.quantity, 0);
     let note: string | undefined;
     let ex: LockExecutor | undefined;
-    const sells = () => (ex ? ex.findPendingOrders(user, tsym).filter((o) => o.action === 'Sell') as { orderId: string; quantity: number; exchange: OptionExchange; price?: number }[] : []);
-    const used = (orderId: string, price: number) => { if (!entry.orderIds.includes(orderId)) entry.orderIds.push(orderId); entry.limitPrice = price; };
+    type Resting = { orderId: string; quantity: number; exchange: OptionExchange; price?: number; lockPrice?: number };
+    const sells = () => (ex ? ex.findPendingOrders(user, tsym).filter((o) => o.action === 'Sell') as Resting[] : []);
+    let locked: number | undefined; // the locked price: set once, never moved
+    const lockedOrder = (orderId: string) => { if (!entry.orderIds.includes(orderId)) entry.orderIds.push(orderId); deps.markLocked(broker, orderId, locked!); };
 
-    const reprice = async (o: { orderId: string; quantity: number; exchange: OptionExchange }, price: number): Promise<void> => {
+    // Brings a resting sell to the locked price.
+    const toLockedPrice = async (o: Resting): Promise<void> => {
         try {
-            await ex!.modifyLimitSell(user, tsym, o.orderId, o.quantity, price, o.exchange);
-            used(o.orderId, price);
-            if (isRealUser(user)) await deps.noteUserReprice(user, broker, tsym, o.orderId, price).catch((e) => Log.log(`[order] lockProfits: could not record the new price of ${tsym} (${user}):`, e));
+            await ex!.modifyLimitSell(user, tsym, o.orderId, o.quantity, locked!, o.exchange);
+            lockedOrder(o.orderId);
+            if (isRealUser(user)) await deps.noteUserReprice(user, broker, tsym, o.orderId, locked!).catch((e) => Log.log(`[order] lockProfits: could not record the new price of ${tsym} (${user}):`, e));
         } catch (e) {
             if (!sells().some((s) => s.orderId === o.orderId)) return; // filled and booked meanwhile
-            Log.log(`[order] lockProfits: could not re-price ${o.orderId} ${tsym} (${user}, ${broker}) to ${price}, cancelling it:`, message(e));
+            Log.log(`[order] lockProfits: could not move ${o.orderId} ${tsym} (${user}, ${broker}) to ${locked}, cancelling it:`, message(e));
             try {
                 await ex!.cancelOrder(o.orderId, o.exchange); // untracks it: its quantity is placed below
             } catch (ce) {
                 // Filled: it stays tracked until the fill is booked, so its quantity is not placed again. Otherwise it may still rest.
-                if (!(ce instanceof OrderAlreadyFilledError)) note = `resting sell ${o.orderId} could not be re-priced or cancelled: ${message(ce)}`;
+                if (!(ce instanceof OrderAlreadyFilledError)) note = `resting sell ${o.orderId} could not be moved to the locked price or cancelled: ${message(ce)}`;
             }
         }
     };
+    const unrestedQuantity = () => openQuantity() - sells().reduce((s, o) => s + o.quantity, 0);
 
-    const round = async (price: number): Promise<void> => {
+    const round = async (): Promise<void> => {
         note = undefined;
-        await Promise.all(sells().filter((o) => o.price === undefined || o.price > price).map((o) => reprice(o, price)));
+        for (const o of sells()) if (o.price === locked) lockedOrder(o.orderId);
+        await Promise.all(sells().filter((o) => o.price !== locked).map(toLockedPrice));
         await inTurn(`${broker}|${tsym}`, async () => {
-            const unrested = openQuantity() - sells().reduce((s, o) => s + o.quantity, 0);
+            const unrested = unrestedQuantity();
             if (!(unrested > 0)) return;
             const row = rows.find((t) => t.quantity > 0) ?? rows[0];
             // A user's position goes through their own sell path (GTT, exit monitor, ANT product), which cancels whatever rests first, so it
@@ -196,26 +206,31 @@ async function lockPosition(deps: LockDeps, timings: typeof LOCK_TIMINGS, inTurn
             const userPath = isRealUser(user) && isLockedBroker(broker);
             const wanted = userPath ? openQuantity() : unrested;
             const placed: { orderIds: string[]; placedQuantity: number; error?: string } = userPath
-                ? await deps.placeUserSell(user, row, price, wanted)
-                : await squareOffLimitChunked(ex!, user, tsym, String(row.token), wanted, exchangeForTsym(tsym), price);
-            for (const id of placed.orderIds) used(id, price);
+                ? await deps.placeUserSell(user, row, locked!, wanted)
+                : await squareOffLimitChunked(ex!, user, tsym, String(row.token), wanted, exchangeForTsym(tsym), locked!);
+            for (const id of placed.orderIds) lockedOrder(id);
             if (placed.error) note = placed.error;
             else if (placed.placedQuantity < wanted) note = `only ${placed.placedQuantity}/${wanted} placed (never-short guard)`;
         });
     };
+    const settled = () => openQuantity() <= 0 || (unrestedQuantity() <= 0 && sells().every((o) => o.price === locked));
 
     const loop = async (): Promise<void> => {
         ex = deps.executor(user, broker);
         if (broker === 'ant' && rows.some((t) => t.antOrderNo)) { note = 'ANT bracket position: its exit lives at the broker, so it is not covered'; return; }
         const started = Date.now();
+        // An earlier lock whose sell still rests keeps its price: a repeat call never lowers it.
+        const earlier = sells().filter((o) => o.lockPrice !== undefined && o.price === o.lockPrice).map((o) => o.lockPrice!);
+        if (earlier.length) locked = Math.max(...earlier);
         while (openQuantity() > 0) {
-            const price = deps.sellPrice(rows.find((t) => t.quantity > 0) ?? rows[0]);
-            if (price === undefined) note = 'no live price for this contract - nothing sent';
+            locked = locked ?? deps.sellPrice(rows.find((t) => t.quantity > 0) ?? rows[0]);
+            if (locked === undefined) note = 'no live price for this contract - nothing sent';
             else {
-                try { await round(price); }
-                catch (e) { note = message(e); Log.log(`[order] lockProfits: ${tsym} (${user}, ${broker}) failed, retried until the lock's time is up:`, e); }
+                try { await round(); }
+                catch (e) { note = message(e); Log.log(`[order] lockProfits: ${tsym} (${user}, ${broker}) failed, retried at ${locked} until the lock's time is up:`, e); }
+                if (settled()) return;
             }
-            if (Date.now() - started >= timings.durationMs || openQuantity() <= 0) return;
+            if (Date.now() - started >= timings.durationMs) return;
             await sleep(timings.roundMs);
         }
     };
@@ -227,16 +242,17 @@ async function lockPosition(deps: LockDeps, timings: typeof LOCK_TIMINGS, inTurn
         Log.log(`[order] lockProfits: ${tsym} (${user}, ${broker}) failed:`, e);
     }
     const left = openQuantity();
-    let resting = 0;
+    let resting = 0, elsewhere = 0;
     try {
-        resting = Math.min(left, sells().reduce((s, o) => s + o.quantity, 0));
-        // Nothing was sent because the resting sell was marketable already: it is the lock's price.
-        const prices = sells().map((o) => o.price).filter((v): v is number => v !== undefined);
-        if (entry.limitPrice === null && resting > 0 && prices.length) { entry.limitPrice = Math.min(...prices); entry.orderIds = sells().map((o) => o.orderId); }
+        for (const o of sells()) { if (locked !== undefined && o.price === locked) resting += o.quantity; else elsewhere += o.quantity; }
     } catch (e) { note = note ?? message(e); }
+    resting = Math.min(left, resting);
     entry.filledQuantity = Math.max(0, quantity - left);
     entry.restingQuantity = resting;
-    entry.status = left <= 0 ? 'filled' : resting >= left ? 'resting' : resting > 0 || entry.filledQuantity > 0 ? 'partial' : 'failed';
-    if (entry.status !== 'filled') entry.note = note;
-    if (entry.limitPrice !== null) entry.lockedPnl = Math.round((entry.limitPrice - entryAvg) * (entry.filledQuantity + resting) * 100) / 100;
+    entry.status = left <= 0 ? 'filled' : resting >= left && elsewhere === 0 ? 'resting' : resting > 0 || entry.filledQuantity > 0 ? 'partial' : 'failed';
+    if (entry.status === 'partial' || entry.status === 'failed') entry.note = note;
+    if (locked !== undefined && entry.filledQuantity + resting > 0) {
+        entry.limitPrice = locked;
+        entry.lockedPnl = Math.round((locked - entryAvg) * (entry.filledQuantity + resting) * 100) / 100;
+    }
 }

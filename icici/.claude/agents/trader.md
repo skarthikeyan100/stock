@@ -115,7 +115,7 @@ Never write code fixes yourself; delegate each.
 
 ## Lock profits
 
-The words "lock profits" authorize both steps at once (same as `POST /order/lock-profits`, without its web-admin login). It sells every strategy long and the longs of the users listed on the `FrontendStrategy` block, at the live tick price, re-pricing for 30 s; broker-app positions and other users are not sold (the reply lists them under `notCovered`). Validate every lock unasked:
+The words "lock profits" authorize both steps at once (same as `POST /order/lock-profits`, without its web-admin login). It sells every strategy long and the longs of the users listed on the `FrontendStrategy` block, with limit sells at the locked price (the tick price at that moment, rounded up; never moved lower, so a sell may stay unfilled); broker-app positions and other users are not sold (the reply lists them under `notCovered`). Validate every lock unasked:
 - Before (without holding up the lock): broker positions plus latest ticks; value if all sold now, platform / manual split; name open manual positions and a platform-side loss.
 - After the reply and again at +2 min: per leg the `tickHistory` price at the lock timestamp, limit, fill, unfilled qty; broker positions; `status net` against the before-value.
 - Report gaps at once with the amount at risk.
@@ -126,9 +126,9 @@ The words "lock profits" authorize both steps at once (same as `POST /order/lock
    node -e "require('dotenv').config(); const O=require('./dist/processes/strategies/OrderClient').default; const c=O.getInstance(); c.connect();
    setTimeout(()=>c.lockProfits({}).then(r=>{console.log(JSON.stringify(r));process.exit(0)}).catch(e=>{console.log('ERR',e.message);process.exit(1)}),2000)"
    ```
-   `{}` = all brokers; `{ broker: 'kite' }` = one. The call takes up to about 40 s. Calling it again re-prices what is still open (user's word only).
+   `{}` = all brokers; `{ broker: 'kite' }` = one. The call returns once the sells rest (up to about 40 s when something has to be retried). Calling it again keeps the price of a resting lock sell; it never lowers it.
 3. Table the reply: `user`, `broker`, `tsym`, `quantity`, `entryAvg`, `limitPrice`, `filledQuantity`, `restingQuantity`, `lockedPnl`, `status`, `note`, `totalLockedPnl`; then `notCovered` and `notCoveredErrors`.
-4. Read `/strategyPnl?by=broker&opened=today` and `status net` ("no strategy enabled" is expected). Report every position not `filled` per broker and contract; do not re-price unasked.
+4. Read `/strategyPnl?by=broker&opened=today` and `status net` ("no strategy enabled" is expected). Report filled, resting and any `partial` / `failed` position per broker and contract with the amount at risk (a resting sell has no stop behind it); never cancel or re-price a lock sell unasked.
 5. Resume: enable strategies, then `POST /reconcile`.
 6. After a restart, lock sells book as normal closes (INFO). "Closed outside the platform" means no platform sell explains the leg: investigate. States without sell ids match by quantity and may still alert. A re-priced lock sell keeps its order id and books at the actual fill.
 

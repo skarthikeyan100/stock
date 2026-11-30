@@ -77,6 +77,7 @@ export const prismRestingSells = tracker.restingSells;
 export const allPendingOrders = tracker.all;
 export const trackPendingPrismLimitOrder = tracker.track;
 export const setPendingPrismLimitOrderPrice = tracker.setPrice;
+export const setPendingPrismLimitOrderLock = tracker.setLocked;
 export const untrackPendingPrismLimitOrder = tracker.untrack;
 export const beginCancelOfPendingPrismLimitOrders = tracker.beginCancel;
 export const endCancelOfPendingPrismLimitOrders = tracker.endCancel;

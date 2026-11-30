@@ -3,7 +3,7 @@ import AntContractMaster from '../../ant/AntContractMaster';
 import { Trade } from '../../model/model';
 import { NFO_TICK_SIZE } from '../../util/tick';
 import { exchangeForTsym } from '../../util/underlyings';
-import { roundDownToTick } from '../../util/orderPriceCore';
+import { roundUpToTick } from '../../util/orderPriceCore';
 import Log from '../../util/Log';
 
 // The live option prices lock profits sells at (processes/order/lockProfits.ts): the last tick of every open position's contract, kept from
@@ -11,31 +11,24 @@ import Log from '../../util/Log';
 // One price per contract, whatever broker holds it: only the ANT feed prices (the order books hold ANT tokens for every broker's rows, and
 // Kite / Prism / paper have no feed of their own), so every open position's contract is kept subscribed there (owner 'positions').
 export const LTP_MAX_AGE_MS = 30_000;
-export const BID_MAX_AGE_MS = 5_000;
 
-interface Quote { ltp?: number; ltpAt?: number; bid?: number; bidAt?: number }
+interface Quote { ltp: number; at: number }
 
 export class PriceBook {
     private readonly quotes = new Map<string, Quote>(); // keyed by ANT token
 
-    record(source: string, token: unknown, ltp?: unknown, bid?: unknown, now = Date.now()): void {
+    record(source: string, token: unknown, ltp?: unknown, now = Date.now()): void {
         if (source !== 'ant') return;
-        const l = Number(ltp), b = Number(bid);
-        if (!(l > 0) && !(b > 0)) return;
-        const key = String(token);
-        const q = this.quotes.get(key) ?? {};
-        if (l > 0) { q.ltp = l; q.ltpAt = now; }
-        if (b > 0) { q.bid = b; q.bidAt = now; }
-        this.quotes.set(key, q);
+        const l = Number(ltp);
+        if (l > 0) this.quotes.set(String(token), { ltp: l, at: now });
     }
 
-    // The price a lock sell is placed at: the lower of the last price (at most 30 s old) and the best bid (at most 5 s old), rounded down to
-    // the tick, so the sell is marketable. undefined without a recent last price: nothing is sold at a guess.
+    // The price a lock sell is locked at: the last price (at most 30 s old), rounded UP to the tick, so the sell never asks less than what was
+    // seen. undefined without a recent price: nothing is sold at a guess.
     sellPrice(token: unknown, now = Date.now()): number | undefined {
         const q = this.quotes.get(String(token));
-        if (!q || q.ltp === undefined || now - q.ltpAt! > LTP_MAX_AGE_MS) return undefined;
-        const bidFresh = q.bid !== undefined && now - q.bidAt! <= BID_MAX_AGE_MS;
-        const price = roundDownToTick(bidFresh ? Math.min(q.ltp, q.bid!) : q.ltp);
+        if (!q || now - q.at > LTP_MAX_AGE_MS) return undefined;
+        const price = roundUpToTick(q.ltp);
         return price >= NFO_TICK_SIZE ? price : undefined;
     }
 }

@@ -6,7 +6,7 @@ import type OrderClient from './strategies/OrderClient';
 // The lock-profits action behind POST /order/lock-profits and the combinedMaxProfit monitor (one code path for both): (1) writes enabled: false on every
 // enabled strategy to config.yml (one atomic write, hot-reloaded by every process), so nothing can buy behind the lock; a write that fails stops
 // here with nothing sold. (2) The order process cancels resting buys and sells every open long of a strategy, and of the frontend users listed on the
-// FrontendStrategy block, at the live price (order/lockProfits.ts). The FrontendStrategy block itself is never disabled: only its `users` are read.
+// FrontendStrategy block, with limit sells at the locked price (order/lockProfits.ts). The FrontendStrategy block itself is never disabled: only its `users` are read.
 export async function disableAllAndLockProfits(orderClient: OrderClient, opts: { broker?: string } = {}): Promise<{ disabledStrategies: string[]; lock: any }> {
     const cfg = configService.getConfig();
     const toDisable = (cfg.strategies || []).filter((s: any) => s.enabled && s.type !== FRONTEND_STRATEGY_TYPE);

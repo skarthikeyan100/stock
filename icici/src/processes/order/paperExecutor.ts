@@ -24,7 +24,7 @@ import { BUY_FILL_WAIT } from '../../util/fillWait';
 //   Market exit: filled at once at the last tick price (else ANT's quote) - squareOff, marketSell (stop / EOD exits are not repriced).
 // Contracts are the ANT contract master's, so ticks and tokens are ANT's, like every other broker's.
 
-interface PaperOrder {
+interface PaperOrder { lockPrice?: number;
     orderId: string;
     userId: string;
     tradingSymbol: string;
@@ -57,8 +57,9 @@ export function resetPaperBook(): void {
 // The TrackerHandle shape (pendingTrackers.ts) over the in-memory book: nothing to load or poll.
 export const PAPER_TRACKER = {
     find: (userId: string, tradingSymbol: string) => [...orders.values()].filter((o) => o.userId === userId && o.tradingSymbol === tradingSymbol)
-        .map((o) => ({ orderId: o.orderId, action: o.action, quantity: o.quantity, exchange: o.exchange, price: o.price })),
+        .map((o) => ({ orderId: o.orderId, action: o.action, quantity: o.quantity, exchange: o.exchange, price: o.price, lockPrice: o.lockPrice })),
     all: () => [...orders.values()].map((o) => ({ orderId: o.orderId, userId: o.userId, tradingSymbol: o.tradingSymbol, action: o.action, quantity: o.quantity, exchange: o.exchange })),
+    setLocked: (orderId: string, price: number): void => { const o = orders.get(orderId); if (o) { o.price = price; o.lockPrice = price; } },
     load: async (): Promise<void> => undefined,
     poll: async (): Promise<void> => undefined,
     onCancelled: (listener: CancelledListener): void => { cancelledListeners.push(listener); },

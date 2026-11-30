@@ -1599,7 +1599,7 @@ async function runBrokerReconcileNow(logContext: string): Promise<Record<Reconci
 async function onTick(tick: any) {
     if (tick.type === 'option') {
         const quote = Object.assign(new OptionQuote(), tick.quote) as OptionQuote;
-        priceBook.record(tick.source ?? DEFAULT_FEED_SOURCE, quote.token, quote.ltp, quote.bid); // the prices lock profits sells at
+        priceBook.record(tick.source ?? DEFAULT_FEED_SOURCE, quote.token, quote.ltp); // the prices lock profits sells at
         await exitMonitor.handleOptionTick(quote);
         await onPaperTick(quote); // resting paper-broker sells fill on a crossing tick (in-memory book)
     }

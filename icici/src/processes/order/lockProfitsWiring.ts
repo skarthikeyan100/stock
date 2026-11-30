@@ -77,6 +77,7 @@ export function liveLockDeps(): LockDeps {
             };
         },
         noteUserReprice: noteSellRepriced,
+        markLocked: (broker, orderId, price) => TRACKERS[broker as keyof typeof TRACKERS]?.setLocked(orderId, price),
         notCovered: (brokers) => notCovered(brokers, covers),
     };
 }

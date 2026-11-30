@@ -1,5 +1,6 @@
 /**
- * Lock profits (processes/order/lockProfits.ts) against fake brokers, and the live price book it prices from (priceBook.ts).
+ * Lock profits (processes/order/lockProfits.ts) against fake brokers, and the live price book it prices from (priceBook.ts). A lock sell is a
+ * limit order at the locked price: it is never moved lower, and it is fine for it not to fill.
  * Run: npx tsc, then: node ./dist/test/lockProfits.test.js
  */
 import assert from 'assert';
@@ -71,6 +72,7 @@ function world(rows: Trade[], orders: (LockOrder & { broker: string })[], prices
             return { orderIds: [orderId], placedQuantity: qty };
         },
         noteUserReprice: async (_u, _b, _t, orderId) => { w.userReprices.push(orderId); },
+        markLocked: (broker, orderId, price) => { const o = w.orders.find((x) => x.broker === broker && x.orderId === orderId); if (o) o.lockPrice = price; },
         notCovered: async (brokers) => { w.notCoveredAsked.push(brokers); return { positions: [{ broker: 'kite', tsym: 'MANUAL', quantity: 3510 }], errors: [] }; },
     };
     return w;
@@ -86,7 +88,9 @@ async function main() {
         const rows = [row('S1', 'kite', 'A', 65), row('S2', 'kite', 'A', 65), row('S1', 'ant', 'B', 65), row('S1', 'breeze', 'B', 65), row('S1', 'prism', 'C', 65)];
         const orders = [sell('1', 'kite', 'S1', 'A', 65, 110), sell('2', 'kite', 'S2', 'A', 65, 112), sell('3', 'ant', 'S1', 'B', 65, 110), sell('4', 'breeze', 'S1', 'B', 65, 110)];
         const w = world(rows, orders, { A: 90, B: 80, C: 70 });
+        const t0 = Date.now();
         const res = await runLockProfits(w.deps);
+        assert.ok(Date.now() - t0 < T.durationMs, 'returns once every sell is placed, without waiting for fills');
         const first = w.calls.slice(0, 5);
         assert.ok(first.every((c) => c.at < 100 && c.urgent), `first pass at once, urgent: ${JSON.stringify(w.calls)}`);
         assert.strictEqual(first.filter((c) => c.op === 'modify').length, 4);
@@ -112,23 +116,27 @@ async function main() {
         assert.ok(/did not answer/.test(hung.note ?? ''), hung.note);
     }
 
-    // 3. The price falls: the resting sell is re-priced down until it fills; a fill ends the position.
+    // 3. The price falls after the lock: the sell stays at the locked price, filled or not.
     {
         const w = world([row('S1', 'kite', 'A', 65)], [sell('1', 'kite', 'S1', 'A', 65, 110)], { A: 90 });
-        setTimeout(() => w.prices.set('A', 85), 40);
-        setTimeout(() => { w.rows.length = 0; w.orders.length = 0; }, 100);
+        setTimeout(() => w.prices.set('A', 85), 20);
         const res = await runLockProfits(w.deps);
-        assert.deepStrictEqual(w.calls.map((c) => c.price), [90, 85]);
-        assert.strictEqual(res.positions[0].status, 'filled');
-        assert.strictEqual(res.positions[0].limitPrice, 85);
+        await sleep(100);
+        assert.deepStrictEqual(w.calls.map((c) => c.price), [90]);
+        assert.deepStrictEqual([res.positions[0].status, res.positions[0].limitPrice], ['resting', 90]);
     }
 
-    // 4. A price that rises does not move the resting sell up (it is marketable already).
+    // 4. Every resting sell is brought to the locked price, a lower one too (it could fill below it); a retry uses the locked price although
+    // the market has moved; one contract has one locked price on every broker.
     {
-        const w = world([row('S1', 'kite', 'A', 65)], [sell('1', 'kite', 'S1', 'A', 65, 110)], { A: 90 });
-        setTimeout(() => w.prices.set('A', 95), 40);
-        await runLockProfits(w.deps);
-        assert.strictEqual(w.calls.length, 1);
+        const w = world([row('S1', 'kite', 'A', 130), row('S1', 'ant', 'A', 65)], [sell('1', 'kite', 'S1', 'A', 65, 80), sell('2', 'ant', 'S1', 'A', 65, 90)], { A: 90 });
+        let failures = 1;
+        const original = w.deps.executor;
+        w.deps.executor = (u, b) => { const e = original(u, b); return { ...e, squareOffLimit: async (...args) => { if (failures-- > 0) { w.prices.set('A', 70); throw new Error('network'); } return e.squareOffLimit(...args); } }; };
+        const res = await runLockProfits(w.deps);
+        assert.deepStrictEqual(w.calls.map((c) => [c.broker, c.op, c.price]), [['kite', 'modify', 90], ['kite', 'place', 90]]);
+        assert.ok(res.positions.every((p) => p.status === 'resting' && p.limitPrice === 90), JSON.stringify(res.positions));
+        assert.ok(w.orders.every((o) => o.price === 90 && o.lockPrice === 90), JSON.stringify(w.orders));
     }
 
     // 5. A refused modify: cancel, then place the unrested quantity.
@@ -176,16 +184,13 @@ async function main() {
         assert.strictEqual(w.userSells.length, 0);
     }
 
-    // 9b. A user's position only partly resting at an already marketable price: the whole open quantity goes through their sell path (which
-    // cancels what rests first and keeps their product / GTT handling); a marketable resting sell is reported at its own price.
+    // 9b. A user's position only partly resting: that sell is brought to the locked price and the whole open quantity goes through their sell
+    // path (which cancels what rests first and keeps their product / GTT handling).
     {
         const part = world([row('me@x.com', 'kite', 'A', 130)], [sell('7', 'kite', 'me@x.com', 'A', 65, 80)], { A: 90 });
         await runLockProfits(part.deps);
-        assert.strictEqual(part.userSells[0].qty, 130);
-        const low = world([row('S1', 'kite', 'A', 65)], [sell('1', 'kite', 'S1', 'A', 65, 80)], { A: 90 });
-        const res = await runLockProfits(low.deps);
-        assert.strictEqual(low.calls.length, 0);
-        assert.deepStrictEqual([res.positions[0].status, res.positions[0].limitPrice, res.positions[0].lockedPnl], ['resting', 80, (80 - 100) * 65]);
+        assert.deepStrictEqual(part.calls.map((c) => [c.op, c.price]), [['modify', 90]]);
+        assert.deepStrictEqual(part.userSells.map((u) => [u.qty, u.price]), [[130, 90]]);
     }
 
     // 10. No live price: it waits and sells when the first tick arrives; with none at all it reports failed and sends nothing.
@@ -202,13 +207,21 @@ async function main() {
         assert.notStrictEqual(res.positions[0].status, 'filled');
     }
 
-    // 11. A repeat call re-prices what is still open at the current price.
+    // 11. A repeat call never lowers a lock: the resting lock sell stays, and quantity bought since is sold at the same locked price.
     {
         const w = world([row('S1', 'kite', 'A', 65)], [], { A: 90 });
         await runLockProfits(w.deps);
         w.prices.set('A', 80);
+        const again = await runLockProfits(w.deps);
+        assert.deepStrictEqual(w.calls.map((c) => [c.op, c.price]), [['place', 90]]);
+        assert.strictEqual(again.positions[0].limitPrice, 90);
+        w.rows[0].quantity = 130;
         await runLockProfits(w.deps);
-        assert.deepStrictEqual(w.calls.map((c) => [c.op, c.price]), [['place', 90], ['modify', 80]]);
+        assert.deepStrictEqual(w.calls.map((c) => [c.op, c.price, c.qty]), [['place', 90, 65], ['place', 90, 65]]);
+        // The lock sell is gone (cancelled by hand): the next call locks at the price of that moment.
+        w.orders.length = 0;
+        await runLockProfits(w.deps);
+        assert.deepStrictEqual(w.calls.slice(2).map((c) => [c.op, c.price, c.qty]), [['place', 80, 130]]);
     }
 
     // 12. One broker only, an unknown broker, an ANT bracket position.
@@ -223,18 +236,17 @@ async function main() {
         await assert.rejects(runLockProfits(w.deps, 'nope'), /unsupported broker/);
     }
 
-    // 13. The price book: the lower of a fresh LTP and a fresh bid, rounded down; stale values are not used.
+    // 13. The price book: the last price, rounded UP to the tick (never below what was seen); a stale one is not used.
     {
         const book = new PriceBook();
         const now = 1_000_000;
-        book.record('ant', '1', 83.52, 83.37, now);
-        assert.strictEqual(book.sellPrice('1', now), 83.35);
-        assert.strictEqual(book.sellPrice('1', now + 6_000), 83.5, 'bid older than 5 s: LTP alone');
-        book.record('ant', '1', 82.0, undefined, now + 1_000);
-        assert.strictEqual(book.sellPrice('1', now + 2_000), 82, 'LTP below the bid');
+        book.record('ant', '1', 83.52, now);
+        assert.strictEqual(book.sellPrice('1', now), 83.55);
+        book.record('ant', '1', 82.0, now + 1_000);
+        assert.strictEqual(book.sellPrice('1', now + 2_000), 82);
         assert.strictEqual(book.sellPrice('1', now + 40_000), undefined, 'older than 30 s: no price');
         assert.strictEqual(book.sellPrice('2', now), undefined);
-        book.record('breeze', '3', 50, undefined, now);
+        book.record('breeze', '3', 50, now);
         assert.strictEqual(book.sellPrice('3', now), undefined, 'only the ANT feed prices (books hold ANT tokens)');
     }
 

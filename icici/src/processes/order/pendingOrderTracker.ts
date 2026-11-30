@@ -22,6 +22,8 @@ export interface PendingOrder {
     /** Limit price of a resting limit sell, stored from placement (2026-11-26): the max-profit totals value the quantity it covers at no more than this,
      *  and the status script shows it. Absent on orders tracked without a limit price or before the field existed. Persisted. */
     price?: number;
+    /** Set on a resting sell placed or moved by lock profits: its locked price. While `price` still equals it, a repeat lock keeps it. Persisted. */
+    lockPrice?: number;
     /** An entry buy put on the poller because the entry call could not establish its outcome: its fill is booked and an explicit cancel finds it,
      *  but a cancel / reject seen by the poll is not told to the cancelled listeners (no strategy placed a resting order). Persisted. */
     quiet?: boolean;
@@ -105,6 +107,7 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
     // Orders whose executor is waiting for the fill right now (awaitBuy): the poll leaves them to it, so one place books the fill, with its target / stop.
     private readonly held = new Set<string>();
     private notReadyAlertedAt = 0;
+    private readonly written = new Map<string, Promise<unknown>>(); // per order: its latest Mongo write
 
     constructor(private readonly adapter: BrokerOrderAdapter<T, Snapshot, B>) {}
 
@@ -142,9 +145,10 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
         this.pending.set(order.orderId, order);
         // `token` is the canonical name of the position's token (REFACTOR_PLAN.md section 3); the broker-specific field (instrumentId /
         // instrumentToken / antToken) is still stored too, for builds that read it, and either is accepted on load (fromDoc).
-        Mongo.getInstance()?.db.collection(this.adapter.collection)
+        const written = Mongo.getInstance()?.db.collection(this.adapter.collection)
             .replaceOne({ orderId: order.orderId }, { ...order, token: this.adapter.tokenOf(order) }, { upsert: true })
             .catch((e) => Log.log(`[order] ${this.adapter.collection}: Mongo persist failed for`, order.orderId, e));
+        if (written) this.written.set(order.orderId, written);
     };
 
     isHeld = (orderId: string): boolean => this.held.has(orderId);
@@ -169,18 +173,26 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
     };
 
     // A resting order whose limit price was changed at the broker (lock profits): the books and the status script show the new price.
-    setPrice = (orderId: string, price: number): void => {
+    setPrice = (orderId: string, price: number): void => this.change(orderId, { price });
+    // Marks a resting sell as lock profits' own, at its locked price.
+    setLocked = (orderId: string, price: number): void => this.change(orderId, { price, lockPrice: price });
+
+    private change(orderId: string, set: { price: number; lockPrice?: number }): void {
         const order = this.pending.get(orderId);
         if (!order) return;
-        order.price = price;
-        Mongo.getInstance()?.db.collection(this.adapter.collection).updateOne({ orderId }, { $set: { price } })
+        Object.assign(order, set);
+        // After the order's earlier write (a change right after placement must not be overwritten by the placement's own write).
+        const written = (this.written.get(orderId) ?? Promise.resolve())
+            .then(() => Mongo.getInstance()?.db.collection(this.adapter.collection).updateOne({ orderId }, { $set: set }))
             .catch((e) => Log.log(`[order] ${this.adapter.collection}: Mongo price update failed for`, orderId, e));
-    };
+        this.written.set(orderId, written);
+    }
 
     untrack = (orderId: string): void => {
         // Cancelled/rejected resting buys never fill, so nothing else would free the reservation they took (no-op after a fill).
         bookkeeping.releaseReservationForOrder(orderId, this.adapter.broker);
         this.pending.delete(orderId);
+        this.written.delete(orderId);
         this.noPriceAlerted.delete(orderId);
         this.silenced.delete(orderId);
         Mongo.getInstance()?.db.collection(this.adapter.collection).deleteOne({ orderId })
@@ -196,6 +208,7 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
             const order = this.adapter.fromDoc(row);
             if (row.cancelAfter > 0) order.cancelAfter = row.cancelAfter;
             if (row.quiet) order.quiet = true;
+            if (row.lockPrice > 0) order.lockPrice = row.lockPrice;
             this.pending.set(row.orderId, order);
         }
         if (rows.length > 0) {

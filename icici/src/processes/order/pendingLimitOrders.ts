@@ -95,6 +95,7 @@ export const allPendingOrders = tracker.all;
 export const isTrackedPendingOrder = (orderId: string): boolean => tracker.get(orderId) !== undefined;
 export const trackPendingLimitOrder = tracker.track;
 export const setPendingLimitOrderPrice = tracker.setPrice;
+export const setPendingLimitOrderLock = tracker.setLocked;
 // Called after an explicit cancel (cancelOrderOnKite) so the poll doesn't keep polling an order we just told the broker to drop.
 export const untrackPendingLimitOrder = tracker.untrack;
 export const beginCancelOfPendingLimitOrders = tracker.beginCancel;

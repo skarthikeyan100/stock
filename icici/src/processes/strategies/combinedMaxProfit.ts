@@ -14,7 +14,7 @@ import type { RestingSell } from '../../strategy/restingCover';
 
 // settings.combinedMaxProfit (rupees, optional, absent = off): when the COMBINED day P&L of every strategy on every real broker (realized + open positions at
 // the last tick price, markPrice.ts, trades opened today; the paper broker is not counted) reaches it, the lock-profits action runs once - every strategy is disabled in
-// config.yml and every open long of a strategy is sold at its live price (disableAllAndLockProfits, the same code as POST /order/lock-profits).
+// config.yml and every open long of a strategy is limit-sold at its locked price (disableAllAndLockProfits, the same code as POST /order/lock-profits).
 // The frontend users listed on the FrontendStrategy block count as a strategy: their realized and open P&L is counted (the admin's mirrored
 // shares are booked under the admin's email, so a listed admin's include them) and the lock sells their positions. Every other real user's
 // trades (util/realUser.ts) are no part of it: not counted, not sold, their resting orders not cancelled.
