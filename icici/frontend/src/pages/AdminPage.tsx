@@ -8,6 +8,7 @@ import TradeTables from '../components/TradeTables';
 import { periodEndShown } from '../utils/period';
 import ThemeToggle from '../components/ThemeToggle';
 import LevelRequestsPanel from '../components/LevelRequestsPanel';
+import AdminStatus from '../components/AdminStatus';
 
 interface UserRow extends AuthUser {
   sessionPnL: number;
@@ -1945,6 +1946,10 @@ export default function AdminPage() {
                 )}
               </Card.Body>
             </Card>
+          </Tab>
+
+          <Tab eventKey="status" title="Status" mountOnEnter unmountOnExit>
+            <AdminStatus />
           </Tab>
 
           <Tab eventKey="levels" title="Level Requests" mountOnEnter>

@@ -11,7 +11,6 @@ import NotificationBell from '../components/NotificationBell';
 import ThemeToggle from '../components/ThemeToggle';
 import OrderNotices from '../components/OrderNotices';
 import PendingBuyCard from '../components/PendingBuyCard';
-import AdminStatus from '../components/AdminStatus';
 import { useMarketHours } from '../utils/marketHours';
 import { orderErrorText } from '../utils/orderErrorText';
 
@@ -172,11 +171,6 @@ export default function TradingPage() {
                 </div>
               )}
             </Tab>
-            {isAdmin && (
-              <Tab eventKey="status" title="Status" mountOnEnter unmountOnExit>
-                <AdminStatus />
-              </Tab>
-            )}
           </Tabs>
         </div>
 

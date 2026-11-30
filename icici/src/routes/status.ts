@@ -5,7 +5,7 @@ import Log from '../util/Log';
 import { asyncRouter } from './asyncRouter';
 import { requireAdmin } from './session';
 
-// The console's `status` and `status net` for the admin's trading page: the server runs scripts/strategy-status.sh (the one definition of
+// The console's `status` and `status net` for the admin page's Status tab: the server runs scripts/strategy-status.sh (the one definition of
 // both reports, which reads this server's own routes over loopback) and returns its text unchanged. The arguments are fixed here - nothing
 // from the request reaches the command line.
 const SCRIPT = path.join(__dirname, '../../scripts/strategy-status.sh');

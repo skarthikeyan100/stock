@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Spinner } from 'react-bootstrap';
 import { apiFetch } from '../utils/api';
+import LockProfitsButton from './LockProfitsButton';
 
 // The console's `status net` and `status` (GET /admin/status/net, /admin/status): the server returns the console text, shown here as it is,
 // in a fixed-width block that scrolls sideways on a narrow screen. Read when the tab is opened and on Refresh; no polling.
@@ -41,6 +42,7 @@ export default function AdminStatus() {
 
   return (
     <div>
+      <LockProfitsButton onDone={() => void refresh()} />
       <div className="d-flex justify-content-between align-items-center mb-2">
         <small className="text-muted">{readAt ? `Read at ${readAt.toLocaleTimeString('en-GB')}` : ''}</small>
         <Button variant="outline-primary" size="sm" onClick={() => void refresh()} disabled={loading}>
