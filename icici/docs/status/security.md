@@ -1,5 +1,7 @@
 # Security hardening — deferred auth/authorization fix
 
+> Route names below are as of the audit. Since 2026-11-30 the payout, role-change, entity-type and company-profile routes no longer exist (current list: `docs/architecture/API.md`).
+
 **Status: not yet implemented.** Investigated and designed 2026-09-03 while adding the
 Cloudflare-only IP allowlist (see `CLAUDE.md`/git history for that change, which *is*
 live). This document captures a real, unimplemented set of vulnerabilities and the

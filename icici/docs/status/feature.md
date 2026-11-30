@@ -25,7 +25,7 @@ Basis: `docs/guides/strategies.md`, `docs/architecture/Architecture.md`, `docs/a
 - Security log (bounded, CR/LF-sanitised), request auth middlewares (`requireAuth/Admin/SelfOrAdmin`)
 - Global CSRF guard (`X-Requested-With` on state-changing requests, loopback exempt), NoSQL-operator guard on `user/email/status/userId`, async-handler wrapping, process-level uncaughtException/unhandledRejection keep-alive
 - SSE heartbeat (Cloudflare idle timeout), notification-stream Mongo poll
-- Frontend-process jobs: forecast scoring every 30 s, hourly invoice check, hourly contractor jobs
+- Frontend-process jobs: forecast scoring every 30 s, hourly contractor jobs
 
 ## 2. Market data (`data` process)
 - ANT WebSocket tick stream (NIFTY, SENSEX, option tokens, depth mode tbq/tsq) with backoff reconnect
@@ -140,20 +140,18 @@ Basis: `docs/guides/strategies.md`, `docs/architecture/Architecture.md`, `docs/a
 - Public demo endpoints replaying ticks (`/demo/*`, `makeDemoTicks`)
 
 ## 8. Users, levels and accounts
-- Google login (owner/admin only; invite-only otherwise), signed session cookie, 30-day expiry, `sessionsValidAfter` revocation, CSRF POST-only rule
-- User CRUD, roles, settings, profile, KYC verify flags, documents upload (GridFS), bank details, entity type, company profile (GSTIN → Advanced)
+- Google login (admin only), employee username/password sign-in (rate limited), change and admin reset of passwords, analyst invite links, signed session cookie, 30-day expiry, `sessionsValidAfter` revocation, CSRF POST-only rule
+- Employee create/delete (no role change), settings, profile, KYC verify flags, PAN/Aadhaar documents (GridFS), bank details, offer letter upload/download
 - Beginner/Advanced levels from `settings.levelRules`; level table single source; public rules endpoint
-- Upgrade requests with accepted Advanced terms; capital-increase requests (successful-weeks rule); admin decisions
+- Upgrade requests; capital-increase requests (successful-weeks rule); admin decisions
 - Notifications (bell, mark read), approval popup
-- Account deletion (DPDP erasure with pseudonymised records)
-- Welcome, upgrade, EOD, payout-paid emails (Gmail API, signed PDFs, storage markers, test-recipient redirect); legal PDFs; agreements v1.1
+- Account deletion by an admin (DPDP erasure with pseudonymised records); no self-delete
+- EOD (never to employees) and analyst emails (Gmail API, signed PDFs, test-recipient redirect); agreements v1.1
 
-## 9. Payouts, tax, invoices
-- Weekly (Wed–Tue) payout computation from closed trades, profit split by level, drawdown forfeiture, zero/negative block
-- TDS for individuals, gross for verified GST company
-- Admin payouts: compute, create, pay, resend email, decision log, invoice/proof download, estimate
-- Invoice rule: due paid+2 days, hourly check, account close, reopen on receipt
-- Admin trade/P&L summaries (open, closed, pnl-summary)
+## 9. Salaries and trade summaries
+- Monthly salary structure and records per employee; mark paid; own records only
+- Salary slip PDF by script (`npm run salary-slips`), letterhead only until the layout is decided
+- Admin trade views (open, closed; realized P&L)
 - EOD email + signed PDF report (tool-run only)
 
 ## 10. Research (contractor) portal
@@ -169,7 +167,7 @@ Basis: `docs/guides/strategies.md`, `docs/architecture/Architecture.md`, `docs/a
 - Daily contractor email (tool-run only); `check-contractor-bundle.js`
 
 ## 11. Frontend (React/Vite)
-- Pages: landing, owner login, join (invite), trading, profile, admin (users, config, payments, levels, trades tabs), payout payment, owner console (participants, recommendations, pilot forecasts, fees, KYC changes, agreements tabs), contractor home/forecast/recommend/profile, privacy notice (`/privacy-policy`); `/rules`, `/levels`, `/demo`, `/terms-and-conditions` redirect to `/`
+- Pages: landing, employee sign-in (`/login`), owner login, join (invite), trading, profile, admin (employees, config, salaries, status, levels, trades tabs), owner console (participants, recommendations, pilot forecasts, fees, KYC changes, agreements tabs), contractor home/forecast/recommend/profile, privacy notice (`/privacy-policy`); `/rules`, `/levels`, `/demo`, `/terms-and-conditions` redirect to `/`
 - Components: order entry, position card, trade tables, date-range filter, level table/card/requests, NIFTY ticker, notification bell, theme toggle, FAQ, Flash settings
 - Contexts: auth, trading, theme, demo; SSE hook; server-reachable check; market-hours util
 - Build/deploy: `npm run build`, `scripts/deploy-frontend.sh`
@@ -177,14 +175,14 @@ Basis: `docs/guides/strategies.md`, `docs/architecture/Architecture.md`, `docs/a
 ## 12. Operations and tooling
 - Scripts: login (`login.sh/js`), `check-broker-sessions.sh`, `download-all-masters.sh`, `ant-master-to-json.js`, `sync.sh`, `syncQuotes.sh`, `strategy-status.sh`, `strategy-db.js`, `continuous-strategy-trades.sh`, `trades-summary-dump.js` + `trades-summary.py`, `repair-closed-trades.js`, one-off migrations (`migrate-broker-names.js`, `migrate-profit-split.js`), `orchestrator-log.sh`, `kill-stale-orchestrator.sh`, `deploy.sh`, `deploy-frontend.sh`, gap-screener morning/eod runs, `check-contractor-bundle.js`
 - Monitor feeds for the Monitor tool: `monitor-bulkpcr(-events).sh`, `monitor-continuous-events.sh`, `monitor-gap.sh`, `monitor-limitentry-events.sh`, `monitor-sentiment-events.sh`, `monitor-strategies-alerts.sh`
-- npm scripts: `server`, `processes`, `processes:once`, `server:mock(:run)`, `sync`, `eod-email`, `welcome-email`, `contractor-email`, `check-invoices`, `momentum:*`, `gapscreener:*`, `orderTree*`, `tradeTree`, `logs`, `logs:errors`, `monitor:bulkPcr`
+- npm scripts: `server`, `processes`, `processes:once`, `server:mock(:run)`, `sync`, `eod-email`, `contractor-email`, `salary-slips`, `momentum:*`, `gapscreener:*`, `orderTree*`, `tradeTree`, `logs`, `logs:errors`, `monitor:bulkPcr`
 - Repo-root `tools/` (`pcr-chart`, `returns.html`, `support_resistance.html`)
-- Tools: gap screener generate/quote/cover-order, order-tree printers, email senders, `buildAgreements`, `extractLegal`, `makeLevelTerms`, `makeDemoTicks`, `migrateTestUserToContractor`, quote date range, ANT batch quote, sentiment analyzer, shared `emitter`
+- Tools: gap screener generate/quote/cover-order, order-tree printers, email senders, `buildAgreements`, `makeSalarySlips`, `makeDemoTicks`, `migrateTestUserToContractor`, quote date range, ANT batch quote, sentiment analyzer, shared `emitter`
 - Skills: check-broker-sessions, monitor-strategies, recommend, trades-summary
 - Config API: `GET/POST /config` with validation and diff-based write
 - Global price/exit settings: `minPrice`, `maxPrice`, `targetPoints`, `stopLossPoints`, `targetPriceDiff`, `stopLossPriceDiff`, `cooldownSeconds` (also seed per-user defaults and the level table). `trailingDistance` is accepted and validated but no code reads it (setting it has no effect). `minPrice`/`maxPrice` have almost no live consumer: the order-list filter only runs for a Prism-broker RoC/RuleBased strategy and the Breeze push fill-price sanity band reads them
 - Per-broker OAuth routes `/:broker/login|callback`, `POST /breeze/callback`, `GET /shoonya/callback`, `POST /ant/connect`
-- Per-user routes: `/users/:email/notifications`, `/trades/open|closed|pnl-summary`, `/payouts/estimate`, `delete-account`; `GET /admin/erasure-log`; `/contractor/trades`, `/contractor/positionstream`; `/demo/health|subscribe|resolve|symbols`
+- Per-user routes: `/users/:email/notifications`, `/trades/open|closed`, `/salaries`, `/offer-letter`; `GET /admin/erasure-log`; `/contractor/trades`, `/contractor/positionstream`; `/demo/health|subscribe|resolve|symbols`
 
 ## 13. Known dead/legacy (for review awareness)
 - Retired Breeze-direct paths, legacy Prism password/OTP login (`prism.ts` legacy flows), legacy `minPrice`/`maxPrice` price filter (`orderList.ts`), and docs that still mention removed strategies (`docs/guides/strategies.md`, `HighLowStrategy.ts` header says `[paper]`, config says `[kite]`)
