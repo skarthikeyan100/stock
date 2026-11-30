@@ -126,7 +126,7 @@ The words "lock profits" authorize both steps at once (same as `POST /order/lock
    node -e "require('dotenv').config(); const O=require('./dist/processes/strategies/OrderClient').default; const c=O.getInstance(); c.connect();
    setTimeout(()=>c.lockProfits({}).then(r=>{console.log(JSON.stringify(r));process.exit(0)}).catch(e=>{console.log('ERR',e.message);process.exit(1)}),2000)"
    ```
-   `{}` = all brokers; `{ broker: 'kite' }` = one. The call returns once the sells rest (up to about 40 s when something has to be retried). Calling it again keeps the price of a resting lock sell; it never lowers it.
+   `{}` = all brokers; `{ broker: 'kite' }` = one. The call returns once the sells rest; a failed send is retried once only (it takes up to about 40 s only when a contract has no live price). Calling it again keeps the price of a resting lock sell; it never lowers it.
 3. Table the reply: `user`, `broker`, `tsym`, `quantity`, `entryAvg`, `limitPrice`, `filledQuantity`, `restingQuantity`, `lockedPnl`, `status`, `note`, `totalLockedPnl`; then `notCovered` and `notCoveredErrors`.
 4. Read `/strategyPnl?by=broker&opened=today` and `status net` ("no strategy enabled" is expected). Report filled, resting and any `partial` / `failed` position per broker and contract with the amount at risk (a resting sell has no stop behind it); never cancel or re-price a lock sell unasked.
 5. Resume: enable strategies, then `POST /reconcile`.

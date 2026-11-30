@@ -3,7 +3,7 @@ import { Trade } from '../../model/model';
 import { normalizeBrokerName } from '../../util/brokerName';
 import { exchangeForTsym } from '../../util/underlyings';
 import { isRealUser } from '../../util/realUser';
-import { runUrgentOrderWrites } from '../../util/brokerOrderQueue';
+import { runUrgentOrderWrites, isRateLimited } from '../../util/brokerOrderQueue';
 import { sleep } from '../../util/sleep';
 import { BrokerExecutor, OrderAlreadyFilledError, OptionExchange } from './BrokerExecutor';
 import { squareOffLimitChunked } from './chunkedOrder';
@@ -19,14 +19,16 @@ import { isLockedBroker } from './lockedOrders';
 //  - A resting sell at another price, higher or lower, is MODIFIED to the locked price (one write). Refused: it is cancelled (with the fill
 //    re-check) and the quantity that no longer rests is placed. Quantity with no resting sell is placed. What is placed is always open
 //    quantity minus what the pending tracker still holds as resting, so nothing is ever sold twice.
-//  - The call returns as soon as every position rests at its locked price (or is sold). What could not be sent is retried at the same price
-//    every roundMs until durationMs. A position with no live price waits for one and sells nothing until then.
+//  - The call returns as soon as every position rests at its locked price (or is sold). What could not be sent is retried ONCE, at the same
+//    price, after roundMs - never more, so a rate limit (429) is not hit harder (user's rule 2026-11-30). A rate-limited modify is not
+//    followed by a cancel. A position with no live price waits for one (no broker call) up to durationMs and sells nothing until then.
 //  - A resting lock sell keeps its price on a repeat call (the mark is stored on the pending order, so across a restart too): quantity that
 //    does not rest is sold at that same price. Only when no lock sell rests does a call lock at the price of that moment.
 //  - A position not resting at its locked price at the end is reported (partial / failed) and ALERTed.
 // Before this (2026-11-30): one price read for all brokers, then 13 positions one after another over 40 s; three limits were behind the market
 // when they reached the broker and rested unfilled.
 export const LOCK_TIMINGS = { roundMs: 2000, durationMs: 30_000, graceMs: 5000 };
+const MAX_SENDS = 2; // the first send and one retry
 
 export interface LockOrder { orderId: string; userId: string; tradingSymbol: string; quantity: number; action: 'Buy' | 'Sell'; exchange: OptionExchange; price?: number; lockPrice?: number }
 export type LockExecutor = Pick<BrokerExecutor, 'brokerName' | 'findPendingOrders' | 'modifyLimitSell' | 'cancelOrder' | 'squareOffLimit'>;
@@ -182,6 +184,7 @@ async function lockPosition(deps: LockDeps, timings: typeof LOCK_TIMINGS, inTurn
             if (isRealUser(user)) await deps.noteUserReprice(user, broker, tsym, o.orderId, locked!).catch((e) => Log.log(`[order] lockProfits: could not record the new price of ${tsym} (${user}):`, e));
         } catch (e) {
             if (!sells().some((s) => s.orderId === o.orderId)) return; // filled and booked meanwhile
+            if (isRateLimited(e)) { note = `rate limited by the broker, resting sell ${o.orderId} was not moved: ${message(e)}`; return; } // a cancel now would only add to it
             Log.log(`[order] lockProfits: could not move ${o.orderId} ${tsym} (${user}, ${broker}) to ${locked}, cancelling it:`, message(e));
             try {
                 await ex!.cancelOrder(o.orderId, o.exchange); // untracks it: its quantity is placed below
@@ -219,6 +222,7 @@ async function lockPosition(deps: LockDeps, timings: typeof LOCK_TIMINGS, inTurn
         ex = deps.executor(user, broker);
         if (broker === 'ant' && rows.some((t) => t.antOrderNo)) { note = 'ANT bracket position: its exit lives at the broker, so it is not covered'; return; }
         const started = Date.now();
+        let sends = 0;
         // An earlier lock whose sell still rests keeps its price: a repeat call never lowers it.
         const earlier = sells().filter((o) => o.lockPrice !== undefined && o.price === o.lockPrice).map((o) => o.lockPrice!);
         if (earlier.length) locked = Math.max(...earlier);
@@ -226,11 +230,12 @@ async function lockPosition(deps: LockDeps, timings: typeof LOCK_TIMINGS, inTurn
             locked = locked ?? deps.sellPrice(rows.find((t) => t.quantity > 0) ?? rows[0]);
             if (locked === undefined) note = 'no live price for this contract - nothing sent';
             else {
+                sends++;
                 try { await round(); }
-                catch (e) { note = message(e); Log.log(`[order] lockProfits: ${tsym} (${user}, ${broker}) failed, retried at ${locked} until the lock's time is up:`, e); }
-                if (settled()) return;
+                catch (e) { note = message(e); Log.log(`[order] lockProfits: ${tsym} (${user}, ${broker}) at ${locked} failed${sends < MAX_SENDS ? ', retried once' : ''}:`, e); }
+                if (settled() || sends >= MAX_SENDS) return;
             }
-            if (Date.now() - started >= timings.durationMs) return;
+            if (sends === 0 && Date.now() - started >= timings.durationMs) return; // no price came
             await sleep(timings.roundMs);
         }
     };

@@ -1,6 +1,6 @@
 /**
  * Order write pacing: the chunk throttle is per broker, and the urgent lane (lock profits) sends a broker's writes concurrently up to its
- * per-second limit, retrying a 429, without waiting behind the normal 1 s queue.
+ * per-second limit, without waiting behind the normal 1 s queue. The queue itself never retries.
  * Run: npx tsc, then: node ./dist/test/orderThrottle.test.js
  */
 import assert from 'assert';
@@ -45,18 +45,12 @@ async function main() {
         assert.ok(prism[0] < 100, 'prism did not wait for ant');
     }
 
-    // 4. A 429 is retried after a second; another error is not retried.
+    // 4. The urgent lane sends each write once, a 429 too (the caller decides about its one retry).
     {
         setOrderQueueTimingsForTest();
         let calls = 0;
-        const t0 = Date.now();
-        const res = await runUrgentOrderWrites(() => runOrderWrite('breeze', 'r', async () => { if (++calls === 1) throw new Error('429 Too Many Requests'); return 'ok'; }));
-        assert.strictEqual(res, 'ok');
-        assert.strictEqual(calls, 2);
-        assert.ok(Date.now() - t0 >= 950, 'waited before the retry');
-        let others = 0;
-        await assert.rejects(runUrgentOrderWrites(() => runOrderWrite('breeze', 'x', async () => { others++; throw new Error('margin'); })), /margin/);
-        assert.strictEqual(others, 1);
+        await assert.rejects(runUrgentOrderWrites(() => runOrderWrite('breeze', 'r', async () => { calls++; throw new Error('429 Too Many Requests'); })), /429/);
+        assert.strictEqual(calls, 1);
     }
 
     // 5. A hung normal write does not hold up an urgent one; the urgent context ends with its call.

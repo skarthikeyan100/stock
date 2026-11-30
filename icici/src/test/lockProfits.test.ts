@@ -224,6 +224,44 @@ async function main() {
         assert.deepStrictEqual(w.calls.slice(2).map((c) => [c.op, c.price, c.qty]), [['place', 80, 130]]);
     }
 
+    // 11b. One retry and no more: a placement that keeps failing is sent twice, then reported.
+    {
+        const w = world([row('S1', 'kite', 'A', 65)], [], { A: 90 });
+        let sent = 0;
+        const original = w.deps.executor;
+        w.deps.executor = (u, b) => ({ ...original(u, b), squareOffLimit: async () => { sent++; throw new Error('429 Too Many Requests'); } });
+        const t0 = Date.now();
+        const res = await runLockProfits(w.deps);
+        assert.strictEqual(sent, 2, 'the first send and one retry');
+        assert.ok(Date.now() - t0 < T.durationMs, 'it does not keep going until the time is up');
+        assert.strictEqual(res.positions[0].status, 'failed');
+        assert.ok(/429/.test(res.positions[0].note ?? ''), res.positions[0].note);
+    }
+
+    // 11c. A rate-limited modify is not followed by a cancel (more calls into the limit): it is retried once, and the sell stays as it was.
+    {
+        const w = world([row('S1', 'kite', 'A', 65)], [sell('1', 'kite', 'S1', 'A', 65, 110)], { A: 90 });
+        let modifies = 0;
+        const original = w.deps.executor;
+        w.deps.executor = (u, b) => ({ ...original(u, b), modifyLimitSell: async () => { modifies++; throw new Error('Too many requests'); } });
+        const res = await runLockProfits(w.deps);
+        assert.strictEqual(modifies, 2);
+        assert.strictEqual(w.calls.length, 0, 'no cancel, no placement');
+        assert.strictEqual(res.positions[0].status, 'failed');
+        assert.ok(/rate limit/i.test(res.positions[0].note ?? ''), res.positions[0].note);
+    }
+
+    // 11d. A refused modify whose cancel also fails: tried twice, then reported.
+    {
+        const w = world([row('S1', 'ant', 'A', 65)], [sell('1', 'ant', 'S1', 'A', 65, 110)], { A: 90 });
+        w.refuseModify.add('1');
+        let cancels = 0;
+        const original = w.deps.executor;
+        w.deps.executor = (u, b) => ({ ...original(u, b), cancelOrder: async () => { cancels++; throw new Error('cancel failed'); } });
+        await runLockProfits(w.deps);
+        assert.deepStrictEqual([w.calls.filter((c) => c.op === 'modify').length, cancels], [2, 2]);
+    }
+
     // 12. One broker only, an unknown broker, an ANT bracket position.
     {
         const w = world([row('S1', 'kite', 'A', 65), row('S1', 'ant', 'B', 65, 100, { antOrderNo: 'BR1' })], [], { A: 90, B: 80 });
