@@ -5,6 +5,8 @@ import { isIndexTsym } from '../../util/underlyings';
 import Log from '../../util/Log';
 import { sleep } from '../../util/sleep';
 import { markNotPlaced, isNotPlaced } from '../../util/notPlaced';
+import { inUrgentOrderContext } from '../../util/brokerOrderQueue';
+import type { BrokerName } from '../../util/brokerName';
 import type { ChunkedFillResult } from '../../ipc/orderProtocol';
 import { Trade } from '../../model/model';
 
@@ -17,29 +19,32 @@ import { Trade } from '../../model/model';
 // nothing to space out the boundary BETWEEN two separate chunked calls -
 // exactly the sequence that triggered the 429 above (squareOffChunked's
 // last chunk immediately followed by a fresh buyChunked's first chunk).
-// Tracked here at module scope instead, shared across all three helpers
-// below and across separate calls to any of them, so it throttles actual
-// order-placement rate rather than just intra-call spacing.
+// Tracked here at module scope instead, shared across all the helpers
+// below and across separate calls to any of them, ONE LINE PER BROKER
+// (a rate limit belongs to a broker account: a Kite chunk must not hold up
+// a Breeze one). Skipped inside the urgent lane (lock profits), which has
+// its own per-broker limit (util/brokerOrderQueue.ts).
 const INTER_CHUNK_DELAY_MS = 1000;
-let lastOrderPlacedAt = 0;
+const lastOrderPlacedAt = new Map<string, number>();
 
 // Loops (rather than a single check-then-sleep-then-write) so two calls
-// racing under BulkPcrStrategy's concurrent multi-broker entry
-// (Promise.allSettled over enterOnBroker) can't both compute "no sleep
-// needed" against the same stale lastOrderPlacedAt and then both write
+// racing under BulkPcrStrategy's concurrent entry
+// can't both compute "no sleep
+// needed" against the same stale timestamp and then both write
 // almost simultaneously after waking from unrelated sleeps - confirmed live
 // 2026-09-23 that a single check-then-write version let exactly that happen,
 // reproducing the 429 this throttle exists to prevent. Each iteration
-// re-reads lastOrderPlacedAt fresh; since there's no await between the final
+// re-reads the broker's timestamp fresh; since there's no await between the final
 // passing check and the write, no other concurrent caller can observe a
 // stale value in between (single-threaded JS - that stretch runs atomically).
-export async function throttleOrderPlacement(): Promise<void> {
+export async function throttleOrderPlacement(broker: string): Promise<void> {
+    if (inUrgentOrderContext()) return;
     while (true) {
-        const elapsed = Date.now() - lastOrderPlacedAt;
+        const elapsed = Date.now() - (lastOrderPlacedAt.get(broker) ?? 0);
         if (elapsed >= INTER_CHUNK_DELAY_MS) break;
         await sleep(INTER_CHUNK_DELAY_MS - elapsed);
     }
-    lastOrderPlacedAt = Date.now();
+    lastOrderPlacedAt.set(broker, Date.now());
 }
 
 // Broker-agnostic freeze-quantity chunking, built directly on the existing
@@ -95,7 +100,7 @@ export async function buyChunked(
     let filledQty = 0;
     let filledValue = 0;
     for (let i = 0; i < chunks.length; i++) {
-        await throttleOrderPlacement();
+        await throttleOrderPlacement(executor.brokerName);
         try {
             const trade = await executor.buy({ ...request, quantity: chunks[i] });
             filledQty += trade.quantity;
@@ -155,7 +160,7 @@ export async function marketBuyBareChunked(
     let filledValue = 0;
     let last: Trade | undefined;
     for (let i = 0; i < chunks.length; i++) {
-        if (chunks.length > 1) await throttleOrderPlacement();
+        if (chunks.length > 1) await throttleOrderPlacement(executor.brokerName);
         try {
             const trade = await executor.marketBuy(userId, tradingSymbol, instrumentToken, chunks[i], exchange);
             filledQty += trade.quantity;
@@ -176,7 +181,7 @@ export async function marketBuyBareChunked(
 }
 
 export async function squareOffChunked(
-    executor: Pick<BrokerExecutor, 'squareOff'>,
+    executor: Pick<BrokerExecutor, 'squareOff' | 'brokerName'>,
     userId: string,
     tradingSymbol: string,
     quantity: number,
@@ -188,7 +193,7 @@ export async function squareOffChunked(
     let filledQty = 0;
     let filledValue = 0;
     for (let i = 0; i < chunks.length; i++) {
-        await throttleOrderPlacement();
+        await throttleOrderPlacement(executor.brokerName);
         try {
             const trade = await executor.squareOff(userId, tradingSymbol, chunks[i], exchange);
             if (trade.status === 'PENDING') {
@@ -229,6 +234,7 @@ export async function squareOffChunked(
 // an error carrying {partial, filledQuantity, averagePrice} (a clean failure of the first chunk stays a clean failure). A single-chunk
 // request is passed straight to `placeOne` unchanged. Non-index (stock option) symbols are never split (see defaultFreezeQty).
 export async function manualBuyChunked(opts: {
+    broker: BrokerName; // whose chunk throttle the orders pace on
     label: string;
     userId: string;
     tradingSymbol: string;
@@ -252,7 +258,7 @@ export async function manualBuyChunked(opts: {
     let last: Trade | undefined;
     try {
         for (let i = 0; i < chunks.length; i++) {
-            await throttleOrderPlacement();
+            await throttleOrderPlacement(opts.broker);
             let trade: Trade;
             try {
                 trade = await placeOne(chunks[i], true);
@@ -297,7 +303,7 @@ export async function manualBuyChunked(opts: {
 // monitor, manual squareoff, force-close, mirror) goes through here. Returns ONE Trade for what was confirmed sold; a failing chunk throws
 // (earlier chunks are booked, so a retry sizes itself from what is left).
 export async function squareOffAutoChunked(
-    executor: Pick<BrokerExecutor, 'squareOff'>,
+    executor: Pick<BrokerExecutor, 'squareOff' | 'brokerName'>,
     userId: string,
     tradingSymbol: string,
     quantity: number,
@@ -323,7 +329,7 @@ export async function squareOffAutoChunked(
 // via the normal bookkeeping.recordFill -> onFill -> strategy.updateTrade
 // path, not via this function's return value.
 export async function squareOffLimitChunked(
-    executor: BrokerExecutor,
+    executor: Pick<BrokerExecutor, 'brokerName' | 'squareOffLimit'>,
     userId: string,
     tradingSymbol: string,
     instrumentId: string,
@@ -337,7 +343,7 @@ export async function squareOffLimitChunked(
     const orderIds: string[] = [];
     let placedQty = 0;
     for (let i = 0; i < chunks.length; i++) {
-        await throttleOrderPlacement();
+        await throttleOrderPlacement(executor.brokerName);
         try {
             const placed = await executor.squareOffLimit(userId, tradingSymbol, instrumentId, chunks[i], exchange, limitPrice);
             // The quantity actually placed (Kite's never-short guard may clamp it), not the requested chunk size.

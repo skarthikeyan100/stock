@@ -211,6 +211,7 @@ export const findPendingOrdersForSymbol = tracker.find;
 export const antRestingSells = tracker.restingSells;
 export const allPendingOrders = tracker.all;
 export const trackPendingAntLimitOrder = tracker.track;
+export const setPendingAntLimitOrderPrice = tracker.setPrice;
 export const untrackPendingAntLimitOrder = tracker.untrack;
 export const beginCancelOfPendingAntLimitOrders = tracker.beginCancel;
 export const endCancelOfPendingAntLimitOrders = tracker.endCancel;

@@ -168,6 +168,15 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
         }
     };
 
+    // A resting order whose limit price was changed at the broker (lock profits): the books and the status script show the new price.
+    setPrice = (orderId: string, price: number): void => {
+        const order = this.pending.get(orderId);
+        if (!order) return;
+        order.price = price;
+        Mongo.getInstance()?.db.collection(this.adapter.collection).updateOne({ orderId }, { $set: { price } })
+            .catch((e) => Log.log(`[order] ${this.adapter.collection}: Mongo price update failed for`, orderId, e));
+    };
+
     untrack = (orderId: string): void => {
         // Cancelled/rejected resting buys never fill, so nothing else would free the reservation they took (no-op after a fill).
         bookkeeping.releaseReservationForOrder(orderId, this.adapter.broker);

@@ -50,6 +50,7 @@ import ownerContractorsRoutes from './routes/ownerContractors';
 import recommendationsRoutes from './routes/recommendations';
 import forecastRoutes from './routes/forecast';
 import statementsRoutes from './routes/statements';
+import statusRoutes from './routes/status';
 import { ForecastEngine } from './forecast/engine';
 import { contractorGuard } from './contractors/guard';
 import { runContractorHourlyJobs } from './contractors/jobs';
@@ -146,6 +147,7 @@ app.use(ownerContractorsRoutes);
 app.use(recommendationsRoutes);
 app.use(forecastRoutes);
 app.use(statementsRoutes);
+app.use(statusRoutes);
 
 // ============================== Static UI ==============================
 

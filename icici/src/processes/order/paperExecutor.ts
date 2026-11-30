@@ -271,6 +271,14 @@ export const PaperExecutor: BrokerExecutor = {
     squareOffLimit: (userId, tsym, instrumentId, quantity, exchange, limitPrice) =>
         placeLimit('Sell', userId, tsym, instrumentId, quantity, limitPrice, exchange as OptionExchange),
 
+    modifyLimitSell: async (_userId, _tsym, orderId, _quantity, price) => {
+        const o = orders.get(orderId);
+        if (!o) throw new Error(`paper: unknown order ${orderId}`);
+        o.price = price;
+        const seen = lastLtp.get(o.token);
+        if (seen !== undefined && seen >= price) setTimeout(() => { void fillOrder(o.orderId, price); }, 0);
+    },
+
     cancelOrder: async (orderId) => {
         const o = orders.get(orderId);
         if (!o) {

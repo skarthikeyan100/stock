@@ -701,6 +701,15 @@ class Kite {
         await runOrderWrite('kite', `cancelOrder ${orderId}`, () => this.kc.cancelOrder('regular', orderId));
     }
 
+    // Changes the limit price of a resting regular order (lock profits).
+    async modifyOrderPrice(orderId: string, price: number): Promise<void> {
+        if (!this.accessToken) {
+            throw new Error('No active session. Please login first.');
+        }
+        Log.log(`[Kite] Modifying order ${orderId} to price ${price}`);
+        await runOrderWrite('kite', `modifyOrder ${orderId}`, () => this.kc.modifyOrder('regular', orderId, { order_type: 'LIMIT', price }));
+    }
+
     // NARROW EXCEPTION TO THE NEVER-SHORT GUARD (see getSellableQuantity/placeLimitSellOption
     // above): ButterflyStrategy's own 2 sell legs are allowed to open a short position, ONLY
     // after its own 2 buy legs for the same entry cycle are confirmed filled - that sequencing

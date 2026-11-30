@@ -394,6 +394,7 @@ class NorenRestApi {
     values["qty"] = modifyparams.quantity.toString();
     values["prctyp"] = modifyparams.prctyp ?? 'LMT';
     values["prc"] = modifyparams.price.toString();
+    values["ret"] = modifyparams.retention ?? 'DAY';
 
     // if ((modifyparams.newprice_type == 'SL-LMT') || (modifyparams.newprice_type == 'SL-MKT')) {
     //   values["trgprc"] = modifyparams.newtrigger_price.toString();

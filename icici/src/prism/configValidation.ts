@@ -3,6 +3,7 @@
 // for the full investigation behind the field lists and the grandfathering
 // behavior in validateFlatConfig.
 
+import { FRONTEND_STRATEGY_TYPE } from '../util/frontendUsers';
 import { PERCENT_KEYS, toPercentNumber } from './percentConfig';
 import { isBrokerName } from '../util/brokerName';
 import { exitValueError, timeoutValueError } from '../strategy/exitRules';
@@ -325,9 +326,15 @@ export function validateConfigFile(parsed: any): string[] {
     }
 
     const errors = validateNumericRanges('settings', parsed.settings);
+    if ((parsed.strategies || []).filter((s: any) => s?.type === FRONTEND_STRATEGY_TYPE).length > 1) errors.push('FrontendStrategy: only one block is allowed (list every user in its users)');
     for (const s of parsed.strategies || []) {
         if (!s || typeof s !== 'object' || typeof s.type !== 'string') {
             errors.push('every strategies entry needs a string type');
+            continue;
+        }
+        // Only `users` is read from this block (util/frontendUsers.ts), whatever else it carries, enabled included.
+        if (s.type === FRONTEND_STRATEGY_TYPE) {
+            if (!Array.isArray(s.users) || s.users.length === 0 || s.users.some((u: any) => typeof u !== 'string' || !/^[^@\s]+@[^@\s]+$/.test(u.trim()))) errors.push(`FrontendStrategy.users must be a non-empty list of user emails (got ${JSON.stringify(s.users)})`);
             continue;
         }
         if (s.enabled === false) continue;

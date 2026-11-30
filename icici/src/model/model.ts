@@ -252,6 +252,8 @@ export class OptionQuote {
     // Touchline ('tk'/'tf') ticks never carry these - stay undefined then.
     tbq?: number
     tsq?: number
+    // Best bid price, when the tick carries it (lock profits prices its sells from it, processes/order/priceBook.ts).
+    bid?: number
 
 
     // Confirmed live 2026-09-18 against a real NFO exchange-quotes tick (via
@@ -268,6 +270,7 @@ export class OptionQuote {
         quote.ltp = parseFloat(tick.last);
         quote.ltt = tick.ltt;
         quote.token = typeof tick.symbol === 'string' && tick.symbol.includes('!') ? tick.symbol.split('!')[1] : tick.symbol;
+        if (parseFloat(tick.bPrice) > 0) quote.bid = parseFloat(tick.bPrice)
         return quote;
     }
 
@@ -296,6 +299,7 @@ export class OptionQuote {
         quote.token = response.tk
         if (response.tbq !== undefined) quote.tbq = parseInt(response.tbq)
         if (response.tsq !== undefined) quote.tsq = parseInt(response.tsq)
+        if (parseFloat(response.bp1) > 0) quote.bid = parseFloat(response.bp1)
         return quote;
     }
 

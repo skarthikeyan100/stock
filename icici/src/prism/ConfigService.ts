@@ -1,3 +1,4 @@
+import { FRONTEND_STRATEGY_TYPE } from '../util/frontendUsers';
 import Log from '../util/Log';
 import fs, { readFileSync } from 'fs';
 import path from 'path';
@@ -205,7 +206,7 @@ class ConfigService {
     }
     this.config = parsed as AppConfig;
     this.loadedSnapshot = JSON.parse(JSON.stringify(this.config));
-    Log.log(`Config Updated: ${(this.config.strategies || []).length} strategies (${(this.config.strategies || []).map((s: any) => `${s.type}${s.userId ? ':' + s.userId : ''}${s.enabled ? '' : '(off)'}`).join(', ')})`);
+    Log.log(`Config Updated: ${(this.config.strategies || []).length} strategies (${(this.config.strategies || []).map((s: any) => `${s.type}${s.userId ? ':' + s.userId : ''}${s.enabled || s.type === FRONTEND_STRATEGY_TYPE ? '' : '(off)'}`).join(', ')})`);
     for (const cb of this.listeners) {
       try { cb(); } catch (e) { Log.log(`[ConfigService] onChange listener failed: ${(e as Error).message}`); }
     }

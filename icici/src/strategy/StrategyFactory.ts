@@ -25,6 +25,7 @@ import GammaBurstStrategy from './GammaBurstStrategy';
 import BreakoutStrategy from './BreakoutStrategy';
 import ExpiryStrategy from './ExpiryStrategy';
 import HighLowStrategy from './HighLowStrategy';
+import FrontendStrategy from './FrontendStrategy';
 import { StrategyInstanceConfig } from '../prism/AppConfig';
 import { expandRuleBasedConfig, expandStrategyInstances } from '../util/strategyInstances';
 
@@ -54,6 +55,7 @@ STRATEGY_REGISTRY.set('HighLowStrategy', HighLowStrategy);
 STRATEGY_REGISTRY.set('SimpleContinuousStrategy', SimpleContinuousStrategy);
 STRATEGY_REGISTRY.set('ScaledHedgedStrategy', ScaledHedgedStrategy);
 STRATEGY_REGISTRY.set('ExperimentalScaledStrategy', ExperimentalScaledStrategy);
+STRATEGY_REGISTRY.set('FrontendStrategy', FrontendStrategy);
 
 export function createStrategy(config: StrategyInstanceConfig): Strategy | null {
     const StrategyClass = STRATEGY_REGISTRY.get(config.type);

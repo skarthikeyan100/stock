@@ -516,6 +516,9 @@ strategies:
     maxInvestment: 200000
     maxProfit: 5000
     priceDiff: 10
+  - type: FrontendStrategy
+    users:
+      - skarthikeyan100@gmail.com
 forecast:
   company:
     name: Karthikeyan S

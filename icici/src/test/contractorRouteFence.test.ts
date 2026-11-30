@@ -17,6 +17,7 @@ import ownerRoutes from '../routes/ownerContractors';
 import recommendationRoutes from '../routes/recommendations';
 import forecastRouter from '../routes/forecast';
 import statementsRouter from '../routes/statements';
+import statusRouter from '../routes/status';
 
 let failed = 0;
 function assert(condition: boolean, message: string) {
@@ -24,7 +25,7 @@ function assert(condition: boolean, message: string) {
     if (!condition) { failed++; process.exitCode = 1; }
 }
 
-const routers: Record<string, any> = { auth: authRoutes, users: usersRoutes, payouts: payoutsRoutes, brokers: brokersRoutes, trading: tradingRoutes, streams: streamsRoutes, admin: adminRoutes, levels: levelsRoutes, invite: inviteRoutes, owner: ownerRoutes, recommendations: recommendationRoutes, forecast: forecastRouter, statements: statementsRouter };
+const routers: Record<string, any> = { auth: authRoutes, users: usersRoutes, payouts: payoutsRoutes, brokers: brokersRoutes, trading: tradingRoutes, streams: streamsRoutes, admin: adminRoutes, levels: levelsRoutes, invite: inviteRoutes, owner: ownerRoutes, recommendations: recommendationRoutes, forecast: forecastRouter, statements: statementsRouter, status: statusRouter };
 
 function routesOf(router: any): { method: string; path: string }[] {
     const out: { method: string; path: string }[] = [];

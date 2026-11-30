@@ -487,8 +487,8 @@ class OrderClient {
         return this.call('getPendingBuys', userId, { broker, tradingSymbol });
     }
 
-    // Limit-sells every open long on `broker` (all brokers when omitted) at its current price to lock the open P&L; see orderProcess.ts's lockProfits.
-    async lockProfits(payload: { broker?: string; reprice?: boolean; strategiesOnly?: boolean } = {}): Promise<any> {
+    // Sells every open long of a strategy or listed frontend user on `broker` (all brokers when omitted) at the live price; see order/lockProfits.ts.
+    async lockProfits(payload: { broker?: string } = {}): Promise<any> {
         return this.call('lockProfits', 'lock-profits', payload, OrderClient.CHUNKED_ORDER_TIMEOUT_MS);
     }
 

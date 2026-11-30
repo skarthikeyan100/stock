@@ -17,7 +17,7 @@ import { manualBuyChunked } from './chunkedOrder';
 import { exchangeForTsym } from '../../util/underlyings';
 import { BuyRequest, OptionExchange, cancelOrderWithFillRecheck, cancelRestingSellsAheadOfExit, neverShortSellable, OrderAlreadyFilledError, emptyExitTrade } from './BrokerExecutor';
 import { estimateOptionPricesBatch } from './antExecutor';
-import { trackPendingBreezeLimitOrder, untrackPendingBreezeLimitOrder, pendingBreezeOrderExchange, findPendingOrdersForSymbol as findPendingBreezeOrdersForSymbol, beginCancelOfBreezePendingLimitOrders, endCancelOfBreezePendingLimitOrders, silenceListenersOfBreezePendingLimitOrders, breezeRestingSells, awaitBreezeBuy } from './breezePendingLimitOrders';
+import { setPendingBreezeLimitOrderPrice, trackPendingBreezeLimitOrder, untrackPendingBreezeLimitOrder, pendingBreezeOrderExchange, findPendingOrdersForSymbol as findPendingBreezeOrdersForSymbol, beginCancelOfBreezePendingLimitOrders, endCancelOfBreezePendingLimitOrders, silenceListenersOfBreezePendingLimitOrders, breezeRestingSells, awaitBreezeBuy } from './breezePendingLimitOrders';
 import { roundToTick } from '../../util/tick';
 import { orderPriceOf } from './orderPrice';
 import { fillWaitPlan, pushOrPause, BUY_FILL_WAIT } from '../../util/fillWait';
@@ -730,6 +730,12 @@ export function classifyBreezeOrderRecord(record: any): { filledQuantity: number
 // the generic executor.cancelOrder dispatch) and depends on that throw to
 // run its own independent fill-check + recordSellFill instead of looping
 // into a fresh sell for a quantity that already closed.
+export async function modifyLimitOrderOnBreeze(orderId: string, quantity: number, price: number, exchange?: OptionExchange): Promise<void> {
+    const orderExchange = exchange ?? pendingBreezeOrderExchange(orderId) ?? (await probeOrderExchange(orderId));
+    await Breeze.getInstance().modifyOrder(orderExchange, orderId, quantity, price);
+    setPendingBreezeLimitOrderPrice(orderId, price);
+}
+
 export async function cancelOrderOnBreeze(orderId: string, exchange?: OptionExchange): Promise<void> {
     const orderExchange = exchange ?? pendingBreezeOrderExchange(orderId) ?? (await probeOrderExchange(orderId));
     const breeze = Breeze.getInstance();
@@ -1172,7 +1178,7 @@ async function enterManualBreezeBuy(userId: string, contract: FnoRecord, request
         }
     };
     return manualBuyChunked({
-        label: 'manualBuyChunked', userId, tradingSymbol: tsym, exchange: contract.exchange, quantity, placeOne,
+        broker: 'breeze', label: 'manualBuyChunked', userId, tradingSymbol: tsym, exchange: contract.exchange, quantity, placeOne,
         onBooked: () => exitMonitor.watchAggregate(userId, tsym, contract.token, contract.exchange, 'breeze'),
         afterBook: () => { bookkeeping.tightenStopToLossBudget(userId, 'breeze', tsym); },
     });

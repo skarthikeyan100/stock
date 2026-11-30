@@ -520,6 +520,26 @@ class Breeze {
         return { orderId };
     }
 
+    // Changes the limit price of a resting day order (lock profits). Sent here, not through breezeconnect: its modifyOrder reads an undefined
+    // variable (`order_id`), so every call fails. `quantity` is the order's total quantity.
+    async modifyOrder(exchangeCode: string, orderId: string, quantity: number, price: number): Promise<void> {
+        await this.requireSession();
+        Log.log(`[Breeze] Modifying order ${orderId} to price ${price}`);
+        await runOrderWrite('breeze', `modifyOrder ${orderId}`, () => this.callSdk('modifyOrder', async () => {
+            const body = { order_id: orderId, exchange_code: exchangeCode, order_type: 'limit', quantity: String(quantity), price: String(price), validity: 'day' };
+            const headers = this.breeze.generateHeaders(body);
+            const res = await axios.create().put(`${BREEZE_API_URL}order`, body, { headers, validateStatus: () => true });
+            if (res.status < 200 || res.status >= 300) {
+                const detail = typeof res.data === 'string' ? res.data.slice(0, 200) : JSON.stringify(res.data);
+                throw new Error(`HTTP ${res.status}: ${detail}`);
+            }
+            if (!res.data || typeof res.data !== 'object') {
+                throw new Error(`unexpected modify response: ${String(res.data).slice(0, 200)}`);
+            }
+            return res.data;
+        }));
+    }
+
     async cancelOrder(exchangeCode: string, orderId: string): Promise<void> {
         await this.requireSession();
         Log.log(`[Breeze] Cancelling order ${orderId}`);

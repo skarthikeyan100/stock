@@ -126,15 +126,14 @@ router.post('/order/buy', requireAuth, async function (req: express.Request, res
 
 // Lock profits: (1) writes enabled: false on every enabled strategy to config.yml (one atomic write, hot-reloaded by every
 // process). A disabled strategy takes no action at all - no entries, hedges, refills, stops or exits - so nothing can buy
-// behind the lock. (2) The order process then cancels resting buys and limit-sells every open long at its broker live price
-// (orderProcess.ts's lockProfits), so realized P&L ends >= the open P&L at the call. Query: ?broker=kite|breeze|ant (omitted
-// = every broker with an open position), ?reprice=true to re-price a lock that is still resting. To trade again, set
-// enabled: true on the strategies you want in config.yml and POST /reconcile.
+// behind the lock. (2) The order process then cancels resting buys and sells every open long of a strategy or a listed frontend
+// user (FrontendStrategy block) at the live price, re-pricing what does not fill for 30 s (order/lockProfits.ts). Query:
+// ?broker=kite|breeze|ant|prism (omitted = every broker with an open position). A repeat call re-prices what is still open. To
+// trade again, set enabled: true on the strategies you want in config.yml and POST /reconcile.
 router.post('/order/lock-profits', requireAdmin, async function (req, res) {
     try {
         const broker = typeof req.query.broker === 'string' && req.query.broker.trim() ? req.query.broker.trim() : undefined;
-        const reprice = req.query.reprice === 'true';
-        const { disabledStrategies, lock } = await disableAllAndLockProfits(orderClient, { broker, reprice });
+        const { disabledStrategies, lock } = await disableAllAndLockProfits(orderClient, { broker });
         res.json({ disabledStrategies, lock });
     } catch (e: any) {
         Log.log('lock-profits failed:', e);

@@ -15,7 +15,7 @@ import bookkeeping from './bookkeeping';
 import { pickContractByPremium } from './priceRangeContract';
 import * as exitMonitor from './exitMonitor';
 import { estimateOptionPrice, estimateOptionPricesBatch } from './antExecutor';
-import { trackPendingLimitOrder, untrackPendingLimitOrder, findPendingOrdersForSymbol, isTrackedPendingOrder, beginCancelOfPendingLimitOrders, endCancelOfPendingLimitOrders, silenceListenersOfPendingLimitOrders, awaitKiteBuy } from './pendingLimitOrders';
+import { setPendingLimitOrderPrice, trackPendingLimitOrder, untrackPendingLimitOrder, findPendingOrdersForSymbol, isTrackedPendingOrder, beginCancelOfPendingLimitOrders, endCancelOfPendingLimitOrders, silenceListenersOfPendingLimitOrders, awaitKiteBuy } from './pendingLimitOrders';
 import { BUY_FILL_WAIT } from '../../util/fillWait';
 import { BuyRequest, cancelOrderWithFillRecheck, OrderAlreadyFilledError, emptyExitTrade } from './BrokerExecutor';
 import { exchangeForTsym } from '../../util/underlyings';
@@ -373,7 +373,7 @@ async function buyContractOnKite(userId: string, tradingSymbol: string, commonTo
             targetPoints ?? bookkeeping.getUserTargetPoints(userId) ?? configService.getConfig().settings.targetPoints,
             stopLossPoints ?? bookkeeping.getUserStopLossPoints(userId) ?? configService.getConfig().settings.stopLossPoints) });
     return manualBuyChunked({
-        label: 'manualBuyChunked', userId, tradingSymbol, exchange, quantity,
+        broker: 'kite', label: 'manualBuyChunked', userId, tradingSymbol, exchange, quantity,
         placeOne: (qty, inAppExit) => buyOneContractOnKite(userId, tradingSymbol, commonToken, qty, exchange, targetPoints, stopLossPoints, inAppExit),
         onBooked: () => exitMonitor.watchAggregate(userId, tradingSymbol, commonToken, exchange, 'kite'),
         afterBook: () => { bookkeeping.tightenStopToLossBudget(userId, 'kite', tradingSymbol); void reprotectAfterBuy(userId, tradingSymbol); },
@@ -846,6 +846,11 @@ export async function placeLimitSellBareOnKite(userId: string, tradingSymbol: st
     });
 }
 
+export async function modifyLimitOrderOnKite(orderId: string, price: number): Promise<void> {
+    await Kite.getInstance().modifyOrderPrice(orderId, price);
+    setPendingLimitOrderPrice(orderId, price);
+}
+
 // Cancels a resting limit order (e.g. ContinuousStrategy's root-refill drift-cancel
 // check) and stops pollPendingLimitOrders from continuing to poll it.
 //
@@ -924,7 +929,7 @@ export async function getContractByPriceRangeOnKite(
 // avoid a circular import between the two modules.
 exitMonitor.onExit('kite', async (trade: Trade, exchange: 'NFO' | 'BFO') => {
     // A position above one freeze order (a split frontend buy) is sold in freeze-sized chunks.
-    await squareOffAutoChunked({ squareOff: (u, t, q, e) => squareOffOnKite(u, t, q, e as 'NFO' | 'BFO') }, trade.user, trade.tsym, trade.quantity, exchange);
+    await squareOffAutoChunked({ brokerName: 'kite', squareOff: (u, t, q, e) => squareOffOnKite(u, t, q, e as 'NFO' | 'BFO') }, trade.user, trade.tsym, trade.quantity, exchange);
 });
 
 // exitMonitor calls this ONCE when its squareoff was refused because Kite holds nothing sellable (the broker's GTT already sold the

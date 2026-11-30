@@ -432,6 +432,11 @@ export interface BrokerExecutor {
     // `quantity` (when present) is what was actually placed: Kite's never-short guard can clamp a sell below the request.
     squareOffLimit(userId: string, tradingSymbol: string, instrumentId: string, quantity: number, exchange: Exchange, limitPrice: number): Promise<{ orderId: string; quantity?: number }>;
 
+    // Changes the limit price of a resting sell in place (one broker write: lock profits re-prices instead of cancelling and placing again).
+    // `quantity` is the order's own total quantity, which some brokers require on a modify. Throws when the broker refuses (the order is
+    // then unchanged or already over: the caller cancels it with the fill re-check). The pending tracker's price follows a successful call.
+    modifyLimitSell(userId: string, tradingSymbol: string, orderId: string, quantity: number, price: number, exchange: OptionExchange): Promise<void>;
+
     // Each broker's cancelOrderOnX implementation throws OrderAlreadyFilledError
     // (not a plain Error) specifically when its post-cancel status recheck
     // confirms the order actually filled, regardless of whether the broker's

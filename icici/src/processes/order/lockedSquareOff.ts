@@ -13,7 +13,7 @@ import { defaultFreezeQty, squareOffLimitChunked } from './chunkedOrder';
 import { gttIdsOf, persistGttTriggerId, isReprotecting } from './kiteExecutor';
 import { removeGtts, saveExitRecord, userExitsCol as col, today, ExitRow, withGttSellLock, kiteSellOpen } from './gttRelease';
 import { placeLimitSellBareOnAnt } from './antExecutor';
-import { LockedBroker, isLockedBroker, registerLockedOrder, kickPoll, notifyUser } from './lockedOrders';
+import { LockedBroker, isLockedBroker, registerLockedOrder, allLockedOrders, kickPoll, notifyUser } from './lockedOrders';
 
 // A frontend user's square-off at the price they clicked: a resting LIMIT sell of the position at that price (rounded UP to the tick, so it never
 // sells below what was shown). Never short, never sold twice:
@@ -120,6 +120,15 @@ async function sellRowAtPrice(userId: string, row: Trade, price: number, request
         bookkeeping.pendingSquareOffs.delete(key);
         kickPoll(broker);
     }
+}
+
+/** A user's resting sell was re-priced (lock profits): the trading page and the stored record show the new price. */
+export async function noteSellRepriced(userId: string, broker: string, tsym: string, orderId: string, price: number): Promise<void> {
+    if (isLockedBroker(broker)) {
+        const listed = allLockedOrders().find((o) => o.broker === broker && o.orderId === orderId);
+        if (listed) registerLockedOrder({ ...listed, price });
+    }
+    await col()?.updateOne({ userId, broker, tsym, 'orders.orderId': orderId }, { $set: { 'orders.$.price': price } });
 }
 
 /** Places the limit sell(s) for the user's open row(s) of `token` (one per broker; `broker` limits it to that one). A failing row does not stop the others. */

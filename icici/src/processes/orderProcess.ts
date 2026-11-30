@@ -14,7 +14,11 @@ import { installIpv4OnlyHostOverride } from './order/kiteDns';
 installIpv4OnlyHostOverride();
 
 import { TRACKERS, TRACKER_BROKERS } from './order/pendingTrackers';
-import { BROKER_TO_FEED_SOURCE } from '../ipc/feedSource';
+import { BROKER_TO_FEED_SOURCE, DEFAULT_FEED_SOURCE } from '../ipc/feedSource';
+import { runLockProfits, LockProfitsResult } from './order/lockProfits';
+import { liveLockDeps } from './order/lockProfitsWiring';
+import { priceBook, syncPositionSubscriptions } from './order/priceBook';
+import { FRONTEND_STRATEGY_TYPE } from '../util/frontendUsers';
 import { ownSocketTracker } from '../ipc/ownSocket';
 import { verifyMasterFiles } from '../util/masterFiles';
 import { DataLink } from '../ipc/DataLink';
@@ -574,28 +578,12 @@ async function forceCloseTrade(trade: Trade): Promise<boolean> {
     }
 }
 
-// Lock-profits (POST /order/lock-profits): freezes each broker's current open P&L by selling every open long at its current
-// price as a resting LIMIT sell, so a fill can only be at that price or better and realized P&L ends >= the open P&L read
-// now. Sells go out under the position's OWNING user (the strategy's pseudo-user), so each fill books through the normal
-// recordFill -> onFill -> strategy.updateTrade path and the respective strategy's orders/state update with it.
-// Order of work per broker: (1) cancel every resting BUY (a refill/re-buy that fills after the lock would reopen exposure),
-// (2) per (user, tsym), cancel the resting sells ONCE and then place one chunked limit sell for the whole remaining
-// quantity (rows of a chunked position share a tsym - cancelling per row would cancel the sell just placed for the row
-// before it), (3) price = the broker's live last price for the contract (read from its positions at call time) rounded UP to the tick, never down, so the lock cannot be worse
-// than the P&L it was computed from. A repeat call for a still-open lock is skipped (re-pricing at a lower LTP would give
-// back locked profit) unless `reprice` is set. `strategiesOnly` (the combinedMaxProfit lock): a real user's (util/realUser.ts) resting buys, resting
-// sells and positions are not touched; without it (POST /order/lock-profits, the trader's socket call) every owner is locked.
-const LOCK_PROFITS_TICK = 0.05;
-const LOCK_PROFITS_COOLDOWN_MS = 10 * 60_000;
-const lockProfitsPlaced = new Map<string, { limitPrice: number; at: number }>();
-
-// Last traded price per contract, read from the broker's own positions at call time. Not trade.lastTradePrice: that is only
-// refreshed by live ticks for watched trades, and a row restored by reconcile (or any unwatched row) still holds its COST
-// there - a lock priced off it would rest sells at the entry price, above the market, and never fill. Keyed by the tsym
-// bookkeeping uses for that broker. Throws when the broker's positions cannot be read.
+// Last traded price per contract, read from the broker's own positions at call time (the daily-drawdown's fallback price). Not
+// trade.lastTradePrice: that is only refreshed by live ticks for watched trades, and a row restored by reconcile (or any unwatched row)
+// still holds its COST there. Keyed by the tsym bookkeeping uses for that broker. Throws when the broker's positions cannot be read.
 async function brokerLastPrices(broker: string): Promise<Map<string, number>> {
     const client = brokerClientFor(broker);
-    if (!client) throw new Error(`lockProfits: no client for broker '${broker}'`);
+    if (!client) throw new Error(`brokerLastPrices: no client for broker '${broker}'`);
     const raw: any = await client.getPositions();
     const prices = new Map<string, number>();
     const add = (tsym: unknown, price: unknown) => {
@@ -616,139 +604,17 @@ async function brokerLastPrices(broker: string): Promise<Map<string, number>> {
     return prices;
 }
 
-interface LockProfitsEntry {
-    user: string;
-    broker: string;
-    tsym: string;
-    quantity: number;
-    entryAvg: number;
-    ltp: number | null;
-    limitPrice: number | null;
-    lockedPnl: number | null;
-    orderIds: string[];
-    status: 'locked' | 'partial' | 'skipped' | 'filled-during-cancel' | 'failed';
-    note?: string;
-}
-interface LockProfitsResult {
-    brokers: string[];
-    positions: LockProfitsEntry[];
-    cancelledBuys: { broker: string; user: string; tsym: string; orderId: string; filledQty?: number; error?: string }[];
-    totalLockedPnl: number;
-}
-
-// One lock at a time: a call made while another is still placing waits for it, then runs its own - by then the first call's
-// positions are recorded as locked and are reported as skipped, instead of being sold twice (the already-locked mark is only
-// written after a sell is placed).
-let lockProfitsInFlight: Promise<LockProfitsResult> | null = null;
-async function lockProfits(brokerArg: string | undefined, reprice: boolean, strategiesOnly: boolean): Promise<LockProfitsResult> {
-    while (lockProfitsInFlight) await lockProfitsInFlight.catch(() => undefined);
-    const run = lockProfitsOnce(brokerArg, reprice, strategiesOnly).finally(() => { if (lockProfitsInFlight === run) lockProfitsInFlight = null; });
-    lockProfitsInFlight = run;
-    return run;
-}
-
-async function lockProfitsOnce(brokerArg: string | undefined, reprice: boolean, strategiesOnly: boolean): Promise<LockProfitsResult> {
-    // Before anything is cancelled or sold: a disabled strategy takes no action at all, so with every strategy disabled nothing
-    // can buy behind the lock. The caller disables them in config.yml first; re-read it here so the lock never runs on a stale copy.
+// Lock-profits (POST /order/lock-profits and the combinedMaxProfit monitor): order/lockProfits.ts sells every open long of a strategy or a
+// listed frontend user at the live tick price. Before anything is cancelled or sold: a disabled strategy takes no action at all, so with every
+// strategy disabled nothing can buy behind the lock. The caller disables them in config.yml first; re-read it here so the lock never runs on a
+// stale copy.
+async function lockProfits(brokerArg: string | undefined): Promise<LockProfitsResult> {
     configService.reloadNow();
-    const stillEnabled = (configService.getConfig().strategies || []).filter((st: any) => st.enabled).map((st: any) => st.userId || st.type);
+    const stillEnabled = (configService.getConfig().strategies || []).filter((st: any) => st.enabled && st.type !== FRONTEND_STRATEGY_TYPE).map((st: any) => st.userId || st.type);
     if (stillEnabled.length > 0) throw new Error(`lockProfits: strategies still enabled in config.yml (${stillEnabled.join(', ')}) - refusing to sell while they can buy (use POST /order/lock-profits, which disables them)`);
     await waitForReconcile();
-    const requested = brokerArg ? [normalizeBrokerName(brokerArg)] : null;
-    const brokersWithRows = Array.from(new Set(bookkeeping.trades.filter((t) => t.broker).map((t) => normalizeBrokerName(t.broker))));
-    const brokers = requested ?? brokersWithRows;
-    for (const b of brokers) {
-        if (!TRACKER_BROKERS.includes(b as any)) throw new Error(`lockProfits: unsupported broker '${b}'`);
-    }
-    const result: LockProfitsResult = { brokers, positions: [], cancelledBuys: [], totalLockedPnl: 0 };
-    const leftAlone = (user: string) => strategiesOnly && isRealUser(user);
-
-    // (1) Resting buys first. A buy that filled before its cancel landed is a new position: its fill is booked by the poller,
-    // so it is reported and a repeat call locks it.
-    for (const b of brokers) {
-        for (const order of TRACKERS[b as keyof typeof TRACKERS].all().filter((o) => o.action === 'Buy' && !leftAlone(o.userId))) {
-            const entry: LockProfitsResult['cancelledBuys'][number] = { broker: b, user: order.userId, tsym: order.tradingSymbol, orderId: order.orderId };
-            try {
-                await getBrokerExecutor(order.userId, b).cancelOrder(order.orderId, order.exchange);
-            } catch (e: any) {
-                if (e instanceof OrderAlreadyFilledError) entry.filledQty = e.filledQuantity;
-                else entry.error = e?.message ?? String(e);
-            }
-            result.cancelledBuys.push(entry);
-        }
-    }
-
-    // (2)+(3) Group by owning user + broker + contract. Rows are read AFTER the buy cancels (a fill booked meanwhile is included).
-    const groups = new Map<string, Trade[]>();
-    for (const t of bookkeeping.trades) {
-        if (!(t.quantity > 0) || leftAlone(t.user)) continue;
-        const b = normalizeBrokerName(t.broker || 'kite'); // a row with no broker is a Kite row everywhere else
-        if (!brokers.includes(b)) continue;
-        const key = `${t.user}|${b}|${t.tsym}`;
-        groups.set(key, [...(groups.get(key) ?? []), t]);
-    }
-    const pricesByBroker = new Map<string, Map<string, number> | Error>();
-    for (const b of new Set(Array.from(groups.keys()).map((k) => k.split('|')[1]))) {
-        pricesByBroker.set(b, await brokerLastPrices(b).catch((e: any) => (e instanceof Error ? e : new Error(String(e)))));
-    }
-    for (const [key, rows] of Array.from(groups.entries())) {
-        const [user, broker, tsym] = key.split('|');
-        const quantityBefore = rows.reduce((sum, t) => sum + t.quantity, 0);
-        const entryAvg = rows.reduce((sum, t) => sum + t.price * t.quantity, 0) / quantityBefore;
-        const entry: LockProfitsEntry = { user, broker, tsym, quantity: quantityBefore, entryAvg, ltp: null, limitPrice: null, lockedPnl: null, orderIds: [], status: 'failed' };
-        result.positions.push(entry);
-        try {
-            const prior = lockProfitsPlaced.get(key);
-            // "Still locked" means the prior lock sell is still tracked as resting, not that it is younger than N minutes: a repeat call must not
-            // cancel a lock and re-rest it at a LOWER price just because the cooldown passed (it gives back locked profit).
-            const stillResting = !!prior && getBrokerExecutor(user, broker).findPendingOrders(user, tsym).some((o) => o.action === 'Sell');
-            if (!reprice && prior && (stillResting || Date.now() - prior.at < LOCK_PROFITS_COOLDOWN_MS)) {
-                entry.limitPrice = prior.limitPrice;
-                entry.status = 'skipped';
-                entry.note = `already locked at ${prior.limitPrice} ${Math.round((Date.now() - prior.at) / 1000)}s ago and still open - pass reprice=true to re-price`;
-                continue;
-            }
-            const brokerPrices = pricesByBroker.get(broker);
-            if (brokerPrices instanceof Error) {
-                entry.note = `broker positions could not be read for a live price - not sold: ${brokerPrices.message}`;
-                continue;
-            }
-            const ltp = brokerPrices?.get(tsym);
-            if (ltp === undefined) {
-                entry.note = 'no live price for this contract in the broker positions - not sold';
-                continue;
-            }
-            const limitPrice = Math.round(Math.ceil(ltp / LOCK_PROFITS_TICK - 1e-9) * LOCK_PROFITS_TICK * 100) / 100;
-            entry.ltp = ltp;
-            entry.limitPrice = limitPrice;
-
-            const executor = getBrokerExecutor(user, broker);
-            const { filledQty } = await cancelAnyRestingLimitSell(executor, user, tsym);
-            // Same two-view minimum as forceCloseTrade: a fill booked mid-cancel shrinks the rows, and filledQty would count it twice.
-            const quantityNow = rows.filter((t) => bookkeeping.trades.includes(t)).reduce((sum, t) => sum + t.quantity, 0);
-            const remaining = Math.min(quantityNow, quantityBefore - filledQty);
-            if (remaining <= 0) {
-                entry.status = 'filled-during-cancel';
-                entry.note = 'a resting sell filled while being cancelled - nothing left to sell';
-                continue;
-            }
-            const placed = await squareOffLimitChunked(executor, user, tsym, rows[0].token, remaining, exchangeForTsym(tsym), limitPrice);
-            entry.orderIds = placed.orderIds;
-            entry.quantity = placed.placedQuantity;
-            entry.lockedPnl = Math.round((limitPrice - entryAvg) * placed.placedQuantity * 100) / 100;
-            entry.status = placed.placedQuantity >= remaining ? 'locked' : 'partial';
-            if (entry.status === 'partial') entry.note = `only ${placed.placedQuantity}/${remaining} placed (never-short guard clamped it)`;
-            result.totalLockedPnl += entry.lockedPnl;
-            lockProfitsPlaced.set(key, { limitPrice, at: Date.now() });
-        } catch (e: any) {
-            entry.status = 'failed';
-            entry.note = e?.message ?? String(e);
-            Log.log(`[order] lockProfits: ${tsym} (${user}, ${broker}) failed:`, e);
-        }
-    }
-    result.totalLockedPnl = Math.round(result.totalLockedPnl * 100) / 100;
-    Log.log(`[order] lockProfits: ${result.positions.filter((p) => p.status === 'locked').length}/${result.positions.length} position(s) locked on ${brokers.join(',') || 'no broker'}, total locked P&L ${result.totalLockedPnl}${strategiesOnly ? ' (strategies only: users\' positions and orders left alone)' : ''}`);
-    return result;
+    syncPositionSubscriptions(bookkeeping.trades);
+    return runLockProfits(liveLockDeps(), brokerArg);
 }
 
 // Read-only strike+right -> contract lookup, dispatched per-broker to each broker's own
@@ -1026,8 +892,8 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
             }
 
             case 'lockProfits': {
-                const { broker, reprice, strategiesOnly } = (req.payload ?? {}) as { broker?: string; reprice?: boolean; strategiesOnly?: boolean };
-                const result = await lockProfits(broker, reprice === true, strategiesOnly === true);
+                const { broker } = (req.payload ?? {}) as { broker?: string };
+                const result = await lockProfits(broker);
                 return { kind: 'response', id: req.id, ok: true, result };
             }
 
@@ -1733,6 +1599,7 @@ async function runBrokerReconcileNow(logContext: string): Promise<Record<Reconci
 async function onTick(tick: any) {
     if (tick.type === 'option') {
         const quote = Object.assign(new OptionQuote(), tick.quote) as OptionQuote;
+        priceBook.record(tick.source ?? DEFAULT_FEED_SOURCE, quote.token, quote.ltp, quote.bid); // the prices lock profits sells at
         await exitMonitor.handleOptionTick(quote);
         await onPaperTick(quote); // resting paper-broker sells fill on a crossing tick (in-memory book)
     }
@@ -1741,6 +1608,9 @@ async function onTick(tick: any) {
 const ownSocket = ownSocketTracker(); // see ipc/ownSocket.ts
 
 const cancelWaitedBuy: WaitedBuyCanceller = (broker, userId, orderId, exchange) => getBrokerExecutor(userId, broker).cancelOrder(orderId, exchange);
+
+const POSITION_SUBSCRIPTION_SYNC_MS = 5000;
+let positionSubscriptionTimer: NodeJS.Timeout | undefined;
 
 export async function startOrderProcess() {
     // Warm every broker's contract master before the IPC socket accepts requests, so the first
@@ -1918,6 +1788,11 @@ export async function startOrderProcess() {
         onTick(tick).catch((e) => Log.log('[order] Failed to handle a tick:', e));
     });
     DataLink.getInstance().connect();
+    // Every open position's contract ticks (lock profits prices from the ticks): synced on each fill and every few seconds.
+    bookkeeping.onFill(() => syncPositionSubscriptions(bookkeeping.trades));
+    positionSubscriptionTimer = setInterval(() => {
+        try { syncPositionSubscriptions(bookkeeping.trades); } catch (e) { Log.log('[order] position tick subscriptions failed:', e); }
+    }, POSITION_SUBSCRIPTION_SYNC_MS);
 
     if (fs.existsSync(ORDER_SOCKET_PATH)) fs.unlinkSync(ORDER_SOCKET_PATH);
 
@@ -1950,6 +1825,7 @@ export async function startOrderProcess() {
 }
 
 export function stopOrderProcess(): void {
+    if (positionSubscriptionTimer) clearInterval(positionSubscriptionTimer);
     ownSocket.unlink(ORDER_SOCKET_PATH);
 }
 

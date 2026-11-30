@@ -825,6 +825,23 @@ class ANT {
         }
     }
 
+    // Changes the limit price of a resting regular day order (lock profits). Body as in ANT's Modify Order documentation; `quantity` is the
+    // order's total quantity.
+    async modifyOrder(orderNo: string, quantity: number, price: number): Promise<void> {
+        const body = { brokerOrderId: orderNo, quantity, orderType: 'LIMIT', price, validity: 'DAY', disclosedQuantity: 0 };
+        const headers = { ...this.authHeader(), 'Content-Type': 'application/json' };
+        Log.log('[ANT] modifyOrder request:', JSON.stringify(body));
+        const resp = await runOrderWrite('ant', `modifyOrder ${orderNo}`, () => axios.post(
+            'https://a3.aliceblueonline.com/open-api/od/v1/orders/modify',
+            body,
+            { headers }
+        ));
+        Log.log('[ANT] modifyOrder response:', JSON.stringify(resp.data));
+        if (resp.data?.status !== 'Ok') {
+            throw new Error(`ANT modifyOrder failed: ${JSON.stringify(resp.data)}`);
+        }
+    }
+
     async cancelOrder(orderNo: string): Promise<void> {
         const body = { brokerOrderId: orderNo };
         const headers = { ...this.authHeader(), 'Content-Type': 'application/json' };

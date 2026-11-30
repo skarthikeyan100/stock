@@ -16,7 +16,7 @@ import bookkeeping from './bookkeeping';
 import * as exitMonitor from './exitMonitor';
 import { manualBuyChunked, squareOffAutoChunked } from './chunkedOrder';
 import { neverShortSellable } from './BrokerExecutor';
-import { trackPendingAntLimitOrder, untrackPendingAntLimitOrder, pendingAntSellsFor, isPendingAntOrder, PendingAntLimitOrder, beginCancelOfPendingAntLimitOrders, endCancelOfPendingAntLimitOrders, silenceListenersOfPendingAntLimitOrders, antRestingSells, awaitAntBuy } from './pendingAntLimitOrders';
+import { setPendingAntLimitOrderPrice, trackPendingAntLimitOrder, untrackPendingAntLimitOrder, pendingAntSellsFor, isPendingAntOrder, PendingAntLimitOrder, beginCancelOfPendingAntLimitOrders, endCancelOfPendingAntLimitOrders, silenceListenersOfPendingAntLimitOrders, antRestingSells, awaitAntBuy } from './pendingAntLimitOrders';
 import { sleep } from '../../util/sleep';
 import { fillWaitPlan, pushOrPause, BUY_FILL_WAIT } from '../../util/fillWait';
 import { exchangeForIndex } from '../../util/underlyings';
@@ -199,7 +199,7 @@ async function enterManualBuy(req: ManualBuyRequest, tsym: string, token: string
 // (chunkedOrder.manualBuyChunked). Strategy buys call enterPosition themselves and are not affected.
 function enterManualPositionChunked(userId: string, tsym: string, token: string, quantity: number, exch: 'NFO' | 'BFO', targetPoints: number, stopLossPoints: number, sized?: { ltp: number; atMs: number }): Promise<Trade> {
     return manualBuyChunked({
-        label: 'manualBuyChunked', userId, tradingSymbol: tsym, exchange: exch, quantity,
+        broker: 'ant', label: 'manualBuyChunked', userId, tradingSymbol: tsym, exchange: exch, quantity,
         placeOne: async (qty) => {
             const fill = await enterPosition(userId, tsym, token, qty, exch, targetPoints, stopLossPoints, 'bracket', sized, undefined, true);
             holdLatestLevels(userId, tsym, token, exch, fill);
@@ -856,6 +856,11 @@ export async function placeLimitBuyBareOnAnt(userId: string, tradingSymbol: stri
 // quantity the caller just cancelled specifically to avoid double-selling
 // ahead of its own force-close. See cancelOrderWithFillRecheck's own comment
 // (BrokerExecutor.ts) for why untracking isn't unconditional.
+export async function modifyLimitOrderOnAnt(orderId: string, quantity: number, price: number): Promise<void> {
+    await ANT.getInstance().modifyOrder(orderId, quantity, price);
+    setPendingAntLimitOrderPrice(orderId, price);
+}
+
 export async function cancelOrderOnAnt(orderId: string): Promise<void> {
     const ant = ANT.getInstance();
     await cancelOrderWithFillRecheck({
@@ -1305,7 +1310,7 @@ export async function squareOffOnAnt(userId: string, tsym: string, quantity: num
 // exitMonitor calls this when a useGTT=false ANT trade crosses target/SL.
 exitMonitor.onExit('ant', async (trade: Trade, exchange: 'NFO' | 'BFO') => {
     // Above one freeze order (a split manual buy) the position is sold in freeze-sized chunks; the trigger price backs every chunk's quote fallback.
-    await squareOffAutoChunked({ squareOff: (u, t, q, e) => squareOffOnAnt(u, t, q, e as 'NFO' | 'BFO', trade.lastTradePrice) }, trade.user, trade.tsym, trade.quantity, exchange);
+    await squareOffAutoChunked({ brokerName: 'ant', squareOff: (u, t, q, e) => squareOffOnAnt(u, t, q, e as 'NFO' | 'BFO', trade.lastTradePrice) }, trade.user, trade.tsym, trade.quantity, exchange);
 });
 
 // Entry point for the gap-screener cover-order flow (GapScreenerCoverOrder.ts) -

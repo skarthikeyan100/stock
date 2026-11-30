@@ -967,6 +967,15 @@ export default class Prism {
 
     // Cancels a still-resting (unfilled) order - RestAPI.ts's cancel_order
     // was already live, just never exposed above this layer.
+    // Changes the limit price of a resting day order (lock profits). `quantity` is the order's total quantity.
+    modifyOrder = async (orderNo: string, tsym: string, quantity: number, price: number, exchange: 'NFO' | 'BFO' = 'NFO'): Promise<void> => {
+        Log.log(`[Order] Modify Prism order ${orderNo} ${tsym} to price ${price}`);
+        const reply: any = await NorenRestApi.modify_order({ orderno: orderNo, exch: exchange, tsym, quantity, price, prctyp: 'LMT' });
+        if (reply?.stat !== 'Ok') {
+            throw new Error(`Prism modifyOrder failed for ${orderNo}: ${JSON.stringify(reply)}`);
+        }
+    }
+
     cancelOrder = async (orderNo: string): Promise<void> => {
         const reply: any = await NorenRestApi.cancel_order(orderNo);
         if (reply?.stat !== 'Ok') {

@@ -94,6 +94,7 @@ export const allPendingOrders = tracker.all;
 // True while this order is tracked for its owner's fill booking (restored from Mongo after a restart).
 export const isTrackedPendingOrder = (orderId: string): boolean => tracker.get(orderId) !== undefined;
 export const trackPendingLimitOrder = tracker.track;
+export const setPendingLimitOrderPrice = tracker.setPrice;
 // Called after an explicit cancel (cancelOrderOnKite) so the poll doesn't keep polling an order we just told the broker to drop.
 export const untrackPendingLimitOrder = tracker.untrack;
 export const beginCancelOfPendingLimitOrders = tracker.beginCancel;

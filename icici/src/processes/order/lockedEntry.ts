@@ -126,7 +126,7 @@ async function placeLockedOrders(a: PlaceArgs): Promise<{ orderIds: string[]; pl
         const quantity = chunks[i];
         let orderId: string;
         try {
-            if (chunks.length > 1) await throttleOrderPlacement();
+            if (chunks.length > 1) await throttleOrderPlacement(broker);
             orderId = await placeOne(a, quantity);
         } catch (e: any) {
             releaseFrom(i);

@@ -5,6 +5,8 @@
 # Which strategies: ONLY those enabled in config.yml (expanded per broker the way the platform names instances: <userId>, <userId>-ANT,
 # <userId>-Breeze), shown with zeros until they trade, so a newly enabled strategy appears with no change here. Trades of a disabled
 # strategy are left out of every table (user's rule, 2026-11-13); the by-broker table is filtered the same way (?match=).
+# The frontend users listed on the FrontendStrategy block (config.yml) count as one strategy: their trades show as the `FrontendStrategy` row in
+# every table (with a zero row before they trade). Other real users stay out.
 # If config.yml cannot be read, a WARNING says the enabled-strategy filter could not be applied: every strategy with trades is listed, disabled
 # ones included, still without real users (emails) or paper trades, and no zero rows.
 # RESTING SELL is what rests NOW for that row's user + broker + contract: the order side's pending sell orders in Mongo (pendingLimitOrders,
@@ -40,7 +42,7 @@ for a in "$@"; do if [ "$a" = "all" ]; then OPENED=all; elif [ "$a" = "reconcile
 PORT="${ARGS[0]:-3000}"
 for a in "$@"; do if [ "$a" = "list" ]; then
   cat <<'LIST'
-status             3 tables (BY STRATEGY, BY BROKER, UNREALIZED BY BROKER AND STRATEGY): trades opened today, enabled strategies only
+status             3 tables (BY STRATEGY, BY BROKER, UNREALIZED BY BROKER AND STRATEGY): trades opened today, enabled strategies and FrontendStrategy (its listed users) only
 status all         the same 3 tables, also trades opened on an earlier day and closed today or still open; includes disabled strategies
 status users       the real users (emails) who trade from the frontend: BY USER, BY BROKER, OPEN POSITIONS, closed TRADES (opened today)
 status users all   the same, also earlier-day trades
@@ -250,7 +252,16 @@ ROOT="$(dirname "$(readlink -f "$0")")/.."
 LOG="$(dirname "$(readlink -f "$0")")/../logs/orchestrator-$(TZ=Asia/Kolkata date +%F).log"
 OPENED="$OPENED" PORT="$PORT" BY_STRATEGY="$BY_STRATEGY" DETAIL="$DETAIL" CLOSED_ALL="$CLOSED_ALL" LOG="$LOG" ROOT="$ROOT" node -e '
 const f=n=>(n>=0?"+":"")+n.toFixed(2);
-const parse=(s)=>{try{const r=JSON.parse(s);return Array.isArray(r)?r:null}catch{return null}};
+// config.yml: the enabled strategy blocks, and the frontend users listed on the FrontendStrategy block, whose trades are shown as ONE strategy.
+const FRONTEND="FrontendStrategy";
+let cfgBlocks=null,cfgError=null,listed=new Set();
+try{
+  cfgBlocks=require(process.env.ROOT+"/node_modules/js-yaml").load(require("fs").readFileSync(process.env.CONFIG_PATH||process.env.ROOT+"/config.yml","utf8")).strategies||[];
+  listed=require(process.env.ROOT+"/dist/util/frontendUsers.js").frontendUsers(cfgBlocks);
+}catch(e){cfgError=e}
+const isListed=n=>listed.has(String(n||"").toLowerCase());
+// Every list from the server names a listed user\u0027s rows after the strategy.
+const parse=(s)=>{try{const r=JSON.parse(s);if(!Array.isArray(r))return null;for(const x of r)if(x&&(isListed(x.user)||isListed(x.strategy)))x.strategy=FRONTEND;return r}catch{return null}};
 const table=(title,rows)=>{
   console.log(title);
   let R=0,U=0;
@@ -260,6 +271,14 @@ const table=(title,rows)=>{
 };
 const byStrategy=parse(process.env.BY_STRATEGY);
 if(!byStrategy){console.log("order process not reachable");process.exit(1)}
+// Several listed users: their grouped rows are one row.
+for(let i=byStrategy.length-1,first;i>=0;i--){
+  if(byStrategy[i].strategy!==FRONTEND)continue;
+  first=byStrategy.findIndex(r=>r.strategy===FRONTEND);
+  if(first===i)continue;
+  for(const k of ["realized","unrealized","open","closed"])byStrategy[first][k]+=byStrategy[i][k];
+  byStrategy.splice(i,1);
+}
 // The three endpoint calls each re-price open legs at the tick of their own moment, so their unrealized totals drift apart by a few hundred.
 // Realized and counts do not move with ticks; unrealized is overwritten below from the single ?detail=1 snapshot so every table agrees.
 // Paper is excluded by the BROKER of each trade / position (never by the strategy'"'"'s current config: a strategy switched from kite to paper
@@ -287,13 +306,14 @@ snapUnreal(byStrategy,r=>r.strategy);
 let enabledNames=null;
 let zeroNames=new Set();
 try{
+  if(cfgError)throw cfgError;
   const {expandStrategyInstances}=require(process.env.ROOT+"/dist/util/strategyInstances.js");
-  const cfg=require(process.env.ROOT+"/node_modules/js-yaml").load(require("fs").readFileSync(process.env.CONFIG_PATH||process.env.ROOT+"/config.yml","utf8"));
   // enabledNames: every enabled strategy (its REAL trades are listed even when its block is paper-only now). zeroNames: the ones shown with a
   // zero row before they trade; a paper-only block (brokers: [paper], in memory, nothing in Mongo) is not, since `paper` is reported only by "status paper".
   const isPaperOnly=c=>Array.isArray(c.brokers)&&c.brokers.length>0&&c.brokers.every(b=>b==="paper");
-  enabledNames=new Set(expandStrategyInstances((cfg.strategies||[]).filter(c=>c&&c.enabled===true)).map(c=>c.userId||c.type));
-  zeroNames=new Set(expandStrategyInstances((cfg.strategies||[]).filter(c=>c&&c.enabled===true&&!isPaperOnly(c))).map(c=>c.userId||c.type));
+  enabledNames=new Set(expandStrategyInstances(cfgBlocks.filter(c=>c&&c.enabled===true&&c.type!==FRONTEND)).map(c=>c.userId||c.type));
+  zeroNames=new Set(expandStrategyInstances(cfgBlocks.filter(c=>c&&c.enabled===true&&c.type!==FRONTEND&&!isPaperOnly(c))).map(c=>c.userId||c.type));
+  if(listed.size){enabledNames.add(FRONTEND);zeroNames.add(FRONTEND)} // the block has no enabled key: listing users is enough
 }catch(e){
   enabledNames=null;zeroNames=new Set();
   console.log("WARNING: the enabled-strategy filter could not be applied (config.yml not read: "+e.message.split("\n")[0]+"): disabled strategies with trades are not filtered out, and enabled strategies without trades are not shown");
@@ -323,7 +343,9 @@ if(!byStrategy.length){
 console.log(process.env.OPENED==="all"?"(all trades: also those opened on an earlier day)":"(trades opened today only; `all` adds earlier-day trades closed or still open today)");
 table("BY STRATEGY",byStrategy);
 const esc=n=>n.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
-const matchQ="&match="+encodeURIComponent(everyStrategy?"^[^@]+$":"^("+[...enabledNames].map(esc).join("|")+")$");
+// The server matches a trade by its own name (a listed user\u0027s email), so the emails go into the filter beside the strategy names.
+const emails=[...listed].map(esc);
+const matchQ="&match="+encodeURIComponent(everyStrategy?"^("+["[^@]+",...emails].join("|")+")$":"^("+[...[...enabledNames].map(esc),...emails].join("|")+")$");
 const byBroker=parse(require("child_process").execFileSync("curl",["-s","-m10","localhost:"+process.env.PORT+"/strategyPnl?by=broker&opened="+process.env.OPENED+matchQ]).toString());
 if(byBroker){for(let i=byBroker.length-1;i>=0;i--)if(byBroker[i].strategy==="paper"||byBroker[i].broker==="paper")byBroker.splice(i,1)} // paper is its own broker row on a server that predates the real-only route
 if(byBroker)snapUnreal(byBroker,r=>r.broker??r.strategy,tableDetail);

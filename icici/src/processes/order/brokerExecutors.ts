@@ -42,6 +42,9 @@ export const KiteExecutor: BrokerExecutor = {
     squareOffLimit: (userId, tradingSymbol, instrumentId, quantity, exchange, limitPrice) =>
         withSellLock('kite', userId, tradingSymbol, () => kiteExecutor.placeLimitSellBareOnKite(userId, tradingSymbol, instrumentId, quantity, limitPrice, exchange as Exch)),
 
+    modifyLimitSell: (userId, tradingSymbol, orderId, quantity, price, exchange) =>
+        withSellLock('kite', userId, tradingSymbol, () => kiteExecutor.modifyLimitOrderOnKite(orderId, price)),
+
     cancelOrder: (orderId) => kiteExecutor.cancelOrderOnKite(orderId),
 
     enterShort: kiteExecutor.enterShortOnKite,
@@ -76,6 +79,9 @@ export const AntExecutor: BrokerExecutor = {
 
     squareOffLimit: (userId, tradingSymbol, instrumentId, quantity, exchange, limitPrice) =>
         withSellLock('ant', userId, tradingSymbol, () => antExecutor.placeLimitSellBareOnAnt(userId, tradingSymbol, instrumentId, quantity, limitPrice, exchange as Exch)),
+
+    modifyLimitSell: (userId, tradingSymbol, orderId, quantity, price, exchange) =>
+        withSellLock('ant', userId, tradingSymbol, () => antExecutor.modifyLimitOrderOnAnt(orderId, quantity, price)),
 
     cancelOrder: (orderId) => antExecutor.cancelOrderOnAnt(orderId),
 
@@ -112,6 +118,9 @@ export const PrismExecutor: BrokerExecutor = {
     squareOffLimit: (userId, tradingSymbol, instrumentId, quantity, exchange, limitPrice) =>
         withSellLock('prism', userId, tradingSymbol, () => prismExecutor.placeLimitSellBareOnPrism(userId, tradingSymbol, instrumentId, quantity, limitPrice, exchange as Exch)),
 
+    modifyLimitSell: (userId, tradingSymbol, orderId, quantity, price, exchange) =>
+        withSellLock('prism', userId, tradingSymbol, () => prismExecutor.modifyLimitOrderOnPrism(orderId, tradingSymbol, quantity, price, exchange)),
+
     cancelOrder: (orderId, exchange) => prismExecutor.cancelOrderOnPrism(orderId, exchange),
 
     enterShort: prismExecutor.enterShortOnPrism,
@@ -144,6 +153,9 @@ export const BreezeExecutor: BrokerExecutor = {
 
     squareOffLimit: (userId, tradingSymbol, instrumentId, quantity, exchange, limitPrice) =>
         withSellLock('breeze', userId, tradingSymbol, () => breezeExecutor.placeLimitSellBareOnBreeze(userId, tradingSymbol, instrumentId, quantity, limitPrice, exchange as Exch)),
+
+    modifyLimitSell: (userId, tradingSymbol, orderId, quantity, price, exchange) =>
+        withSellLock('breeze', userId, tradingSymbol, () => breezeExecutor.modifyLimitOrderOnBreeze(orderId, quantity, price, exchange)),
 
     cancelOrder: (orderId, exchange) => breezeExecutor.cancelOrderOnBreeze(orderId, exchange),
 

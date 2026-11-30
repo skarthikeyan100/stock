@@ -9,7 +9,7 @@ import PrismContractMaster from '../../prism/PrismContractMaster';
 import AntContractMaster from '../../ant/AntContractMaster';
 import * as exitMonitor from './exitMonitor';
 import { BuyRequest, BrokerPosition, cancelOrderWithFillRecheck, cancelRestingSellsAheadOfExit, neverShortSellable, emptyExitTrade } from './BrokerExecutor';
-import { trackPendingPrismLimitOrder, untrackPendingPrismLimitOrder, findPendingOrdersForSymbol, beginCancelOfPendingPrismLimitOrders, endCancelOfPendingPrismLimitOrders, silenceListenersOfPendingPrismLimitOrders, prismRestingSells, awaitPrismBuy } from './pendingPrismLimitOrders';
+import { setPendingPrismLimitOrderPrice, trackPendingPrismLimitOrder, untrackPendingPrismLimitOrder, findPendingOrdersForSymbol, beginCancelOfPendingPrismLimitOrders, endCancelOfPendingPrismLimitOrders, silenceListenersOfPendingPrismLimitOrders, prismRestingSells, awaitPrismBuy } from './pendingPrismLimitOrders';
 import { sleep } from '../../util/sleep';
 import { roundToTick } from '../../util/tick';
 import { orderPriceOf } from './orderPrice';
@@ -474,6 +474,12 @@ export async function getContractByPriceRangeOnPrism(
 // (e.g. cancelAnyRestingLimitSell ahead of a force-close). See
 // cancelOrderWithFillRecheck's own comment (BrokerExecutor.ts) for why
 // untracking isn't unconditional.
+export async function modifyLimitOrderOnPrism(orderId: string, tradingSymbol: string, quantity: number, price: number, exchange?: string): Promise<void> {
+    assertPrismExchange('modifyLimitOrderOnPrism', exchange);
+    await Prism.getInstance().modifyOrder(orderId, tradingSymbol, quantity, price, (exchange as 'NFO' | 'BFO') ?? 'NFO');
+    setPendingPrismLimitOrderPrice(orderId, price);
+}
+
 export async function cancelOrderOnPrism(orderId: string, exchange?: string): Promise<void> {
     assertPrismExchange('cancelOrderOnPrism', exchange);
     const prism = Prism.getInstance();

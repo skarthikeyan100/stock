@@ -22,7 +22,9 @@ function assert(condition: boolean, message: string) {
         { user: 'someone@example.com', broker: 'kite', tsym: 'A', token: '1', price: 100, quantity: 10, realizedPnL: 777 }, // a user: not counted
     ];
     const closed = [{ user: 'S1', broker: 'kite', tsym: 'C', realizedPnL: 300 }, { user: 'S3', broker: 'paper', tsym: 'C', realizedPnL: 999 }, { user: 'someone@example.com', broker: 'ant', tsym: 'C', realizedPnL: 888 }];
-    assert(Math.round(await combinedPnl({ trades: open, closedTrades: closed })) === 450, 'combined = 50 + 200 - 100 + 300, paper and the user left out');
+    assert(Math.round(await combinedPnl({ trades: open, closedTrades: closed }, undefined, new Set())) === 450, 'combined = 50 + 200 - 100 + 300, paper and the unlisted user left out');
+    // The listed user counts as a strategy: + 200 open, + 777 + 888 realized.
+    assert(Math.round(await combinedPnl({ trades: open, closedTrades: closed }, undefined, new Set(['someone@example.com']))) === 2315, 'a listed frontend user is counted');
     assert(combinedMaxProfit({ combinedMaxProfit: 20000 }) === 20000, 'reads a positive number');
     assert(combinedMaxProfit({}) === 0 && combinedMaxProfit({ combinedMaxProfit: 0 }) === 0 && combinedMaxProfit({ combinedMaxProfit: '5%' }) === 0, 'absent / 0 / non-number = off');
     assert(validateNumericRanges('settings', { combinedMaxProfit: 20000 }).length === 0, 'valid value accepted');

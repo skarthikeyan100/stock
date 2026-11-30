@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import Log from './Log';
 import { markNotPlaced } from './notPlaced';
 import { sleep } from './sleep';
@@ -29,11 +30,57 @@ export function setOrderQueueTimingsForTest(t: { gapMs?: number; maxQueueWaitMs?
     maxQueueWaitMs = t.maxQueueWaitMs ?? MAX_QUEUE_WAIT_MS;
     maxSlotHoldMs = t.maxSlotHoldMs ?? MAX_SLOT_HOLD_MS;
     lines.clear();
+    urgentSent.clear();
+}
+
+// URGENT LANE (lock profits only): writes made inside runUrgentOrderWrites skip the one-second line and are sent concurrently, each broker
+// limited to its own number of writes in any one second. Kite 10 (Kite Connect forum), Breeze 10 (Breeze SDK repository, placement,
+// cancel, modify and square-off together) and ANT 10 (ANT's rate-limit documentation, Order API); Prism's limit is not verified, so it gets 5. A 429 is retried after a second: a
+// rate-limited request never reached the order system. The context travels with the async call (AsyncLocalStorage), so the broker clients
+// need no extra parameter; a normal write made at the same moment by anything else still queues as before.
+export const URGENT_WRITES_PER_SECOND: Record<string, number> = { kite: 10, breeze: 10, ant: 10, prism: 5 };
+const URGENT_DEFAULT_PER_SECOND = 5;
+const URGENT_WINDOW_MS = 1000;
+const URGENT_429_RETRIES = 3;
+const urgentContext = new AsyncLocalStorage<true>();
+const urgentSent = new Map<string, number[]>(); // per broker: the send times of the urgent writes inside the current window
+
+export const runUrgentOrderWrites = <T>(fn: () => Promise<T>): Promise<T> => urgentContext.run(true, fn);
+export const inUrgentOrderContext = (): boolean => urgentContext.getStore() === true;
+
+const isRateLimited = (e: any): boolean => Number(e?.response?.status) === 429 || /\b429\b|too many requests|rate.?limit/i.test(String(e?.message ?? e));
+
+async function urgentSlot(broker: string): Promise<void> {
+    const limit = URGENT_WRITES_PER_SECOND[broker] ?? URGENT_DEFAULT_PER_SECOND;
+    for (;;) {
+        const now = Date.now();
+        const sent = (urgentSent.get(broker) ?? []).filter((t) => now - t < URGENT_WINDOW_MS);
+        if (sent.length < limit) { sent.push(now); urgentSent.set(broker, sent); return; } // no await between the check and the claim
+        urgentSent.set(broker, sent);
+        await sleep(sent[0] + URGENT_WINDOW_MS - now);
+    }
+}
+
+async function runUrgent<T>(broker: string, label: string, fn: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+        await urgentSlot(broker);
+        try {
+            return await fn();
+        } catch (e) {
+            if (attempt > URGENT_429_RETRIES || !isRateLimited(e)) throw e;
+            Log.log(`[orderQueue] ${broker} ${label} was rate limited (429) - retry ${attempt}/${URGENT_429_RETRIES} in ${URGENT_WINDOW_MS} ms`);
+            await sleep(URGENT_WINDOW_MS);
+        } finally {
+            const line = lines.get(broker);
+            if (line) line.lastDoneAt = Date.now(); // the normal line keeps its gap after an urgent write
+        }
+    }
 }
 
 const lines = new Map<string, { tail: Promise<void>; lastDoneAt: number }>();
 
 export async function runOrderWrite<T>(broker: string, label: string, fn: () => Promise<T>): Promise<T> {
+    if (inUrgentOrderContext()) return runUrgent(broker, label, fn);
     let line = lines.get(broker);
     if (!line) { line = { tail: Promise.resolve(), lastDoneAt: 0 }; lines.set(broker, line); }
     const myLine = line;
