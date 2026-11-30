@@ -1028,11 +1028,11 @@ class ANT {
     // resolved for ANT). Returned alongside status rather than folded into
     // the boolean callers used to derive from status alone.
     async getOrderStatus(orderNo: string): Promise<{ status: string; fillPrice?: number; filledQuantity?: number; rejectReason?: string }> {
-        // Up to 3 attempts for transient transport errors - this feeds the cancel
-        // recheck, where a single reset would leave the caller unable to tell whether
-        // the resting order filled.
+        // One retry for a transient error (user's rule 2026-11-30: more draw 429s) - this
+        // feeds the cancel recheck, where a single reset would leave the caller unable to
+        // tell whether the resting order filled.
         const headers = this.orderHistoryHeaders();
-        const maxAttempts = 3;
+        const maxAttempts = 2; // the call and one retry
         let records: any[] = [];
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
             try {
