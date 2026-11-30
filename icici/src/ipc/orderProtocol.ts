@@ -13,6 +13,9 @@ export type OrderRequestType =
     | 'squareOff'
     | 'canPlaceOrder'
     | 'stats'
+    // The price each open position is valued at: the last tick, a live ANT quote only when there is none (strategies/markPrice.ts). Read-only;
+    // { rows: MarkRow[] } -> Mark[] in the same order.
+    | 'markPrices'
     // The platform's own Sell fills of one contract for the caller's user today (read-only; a strategy's reconcile uses it, see bookkeeping.platformSells).
     | 'platformSells'
     | 'getContractByPriceRange'

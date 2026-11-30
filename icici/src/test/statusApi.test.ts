@@ -76,6 +76,7 @@ async function script() {
     const byStrategy = section('BY STRATEGY');
     assert.ok(/FrontendStrategy\s+realized\s+\+1005\.00\s+unrealized\s+\+650\.00\s+\(open 1, closed 3\)/.test(byStrategy), out.output);
     assert.ok(/TOTAL\s+realized\s+\+1205\.00\s+unrealized\s+\+650\.00/.test(byStrategy), out.output);
+    assert.ok(/^  NET \(realized \+ unrealized\)\s+\+1855\.00$/m.test(byStrategy), out.output); // 1205 realized + 650 unrealized
     assert.ok(!/@x\.com|NIFTYOTHER|7777/.test(out.output), 'unlisted users and emails never show');
     assert.ok(/kite\s+realized\s+\+1205\.00\s+unrealized\s+\+650\.00/.test(section('BY BROKER')), out.output);
     assert.ok(/kite\s+FrontendStrategy\s+NIFTYFE\s+65\s+100\.00\s+110\.00/.test(out.output), out.output);

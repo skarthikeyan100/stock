@@ -386,25 +386,24 @@ router.get('/strategyPnl', requireAdmin, async function (req: express.Request, r
         const openTrades = (stats.trades as Trade[]).filter((t) => !isPaper(t) && (!re || re.test(t.strategy || t.user || '')) && wanted(t));
         // The order process never fills Trade.unrealizedPnL (only the legacy in-process Monitor does) and keeps lastTradePrice
         // fresh only for trades whose exits it monitors itself (resting-sell and reconcile-restored legs stay at their entry price),
-        // so price each open trade from a live quote, falling back to lastTradePrice when the quote call fails.
-        const liveLtp = new Map<Trade, number>();
-        await Promise.all(openTrades.map(async (t) => {
-            try {
-                if (!t.token) return;
-                const exchange = /^(SENSEX|BANKEX)/i.test(t.tsym || '') ? 'BFO' : 'NFO';
-                const q = await ANT.getInstance().getLiveQuote(exchange, String(t.token));
-                if (q.ltp > 0) liveLtp.set(t, q.ltp);
-            } catch (e) { /* fall back to lastTradePrice below */ }
-        }));
+        // so the trading process prices each open trade: its last tick, a live quote only when it has none (markPrice.ts), falling
+        // back to lastTradePrice when neither is available.
+        const marked = new Map<Trade, { price: number; live: boolean }>();
+        try {
+            const marks = openTrades.length ? await orderClient.markPrices(openTrades.map((t) => ({ user: t.user, tsym: t.tsym, token: t.token, price: t.price, lastTradePrice: t.lastTradePrice }))) : [];
+            marks.forEach((m, i) => marked.set(openTrades[i], m));
+        } catch (e) {
+            Log.log('[strategyPnl] no marks, open positions valued at their last stored price:', e);
+        }
         // ?detail=1: one row per open position (strategy, broker, contract, quantity, bought price, live price, unrealized) instead of the
         // grouped totals - the status script's unrealized table (by broker and strategy) is built from it.
         if (req.query.detail === '1') {
             res.json(openTrades.map((t) => {
-                const ltp = liveLtp.get(t) ?? Number(t.lastTradePrice);
+                const ltp = marked.get(t)?.price ?? Number(t.lastTradePrice);
                 const mark = (ltp - Number(t.price)) * Number(t.quantity);
                 return {
                     strategy: t.strategy || t.user || '(none)', user: t.user, broker: String(t.broker || 'kite'), tsym: t.tsym,
-                    quantity: Number(t.quantity), price: Number(t.price), ltp: Number.isFinite(ltp) ? ltp : null, liveQuote: liveLtp.has(t),
+                    quantity: Number(t.quantity), price: Number(t.price), ltp: Number.isFinite(ltp) ? ltp : null, liveQuote: marked.get(t)?.live === true,
                     unrealized: Number.isFinite(mark) ? +mark.toFixed(2) : 0,
                     targetPrice: Number(t.targetPrice) > 0 ? Number(t.targetPrice) : null, stopLossPrice: Number(t.stopLossPrice) > 0 ? Number(t.stopLossPrice) : null,
                 };
@@ -412,7 +411,7 @@ router.get('/strategyPnl', requireAdmin, async function (req: express.Request, r
             return;
         }
         for (const t of openTrades) {
-            const mark = ((liveLtp.get(t) ?? Number(t.lastTradePrice)) - Number(t.price)) * Number(t.quantity);
+            const mark = ((marked.get(t)?.price ?? Number(t.lastTradePrice)) - Number(t.price)) * Number(t.quantity);
             const r = row(t); r.open++; r.unrealized += Number.isFinite(mark) ? mark : 0;
             r.realized += Number(t.realizedPnL) || 0; // partial exits on a still-open trade
         }

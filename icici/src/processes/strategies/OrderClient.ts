@@ -7,6 +7,7 @@ import { writeJsonLine, readJsonLines } from '../../ipc/jsonLines';
 import { ORDER_SOCKET_PATH, NOT_PLACED_TAG, OrderRequest, OrderRequestType, OrderResponse, FillNotification, OrderCancelledNotification } from '../../ipc/orderProtocol';
 import { Trade } from '../../model/model';
 import { buyRequestTimeoutMs } from '../../util/fillWait';
+import type { Mark, MarkRow } from './markPrice';
 
 // The strategies process's only path to broker execution - no Prism/Kite
 // dependency lives here at all, by design (see plan). Connects to `order`'s
@@ -32,7 +33,7 @@ export type ChunkedBuyIndexResult = ChunkedFillResult & {
 // type is blocked inside a reconcile until someone decides it is a read.
 const READ_ONLY_REQUESTS: ReadonlySet<OrderRequestType> = new Set<OrderRequestType>([
     'openTrades', 'getPendingSells', 'getPendingBuys', 'getLiveQuantity', 'contractHolders', 'stats', 'platformSells', 'canPlaceOrder', 'brokerSessions', 'getToken',
-    'getContractByPriceRange', 'getContractByPriceRangeBare', 'getPCR', 'getATMTokens', 'resolveOptionContract', 'getOptionLtp', 'getOrderPrice', 'paperBook',
+    'getContractByPriceRange', 'getContractByPriceRangeBare', 'getPCR', 'getATMTokens', 'resolveOptionContract', 'getOptionLtp', 'getOrderPrice', 'markPrices', 'paperBook',
     // Not orders: they restore a runtime cap / setting that a latched strategy re-applies when it reloads.
     'setBrokerInvestmentCap', 'updateUserSettings', 'reloadUserLimits', 'restoreFromMongo',
     'userOrderState',
@@ -417,6 +418,11 @@ class OrderClient {
 
     async getOptionLtp(userId: string, payload: { tradingSymbol: string; token: string; exchange: 'NFO' | 'BFO' }): Promise<number> {
         return this.call('getOptionLtp', userId, payload);
+    }
+
+    // Open positions valued from the trading process's ticks (see orderProtocol 'markPrices').
+    async markPrices(rows: MarkRow[]): Promise<Mark[]> {
+        return this.call('markPrices', 'Default', { rows });
     }
 
     // The central order price (see orderProtocol 'getOrderPrice'); strategies never compute an LTP-derived order price themselves.

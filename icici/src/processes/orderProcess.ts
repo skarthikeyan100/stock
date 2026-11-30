@@ -61,6 +61,7 @@ import { onPaperTick, paperBookSnapshot } from './order/paperExecutor';
 import { BrokerExecutor, withSellLock, OrderAlreadyFilledError, waitUntilNotResting } from './order/BrokerExecutor';
 import Kite from '../kite/Kite';
 import ANT from '../ant/ANT';
+import { markPrices } from './strategies/markPrice';
 import NorenRestApi from '../prism/RestAPI';
 import { USER_LOSS_LIMIT, DEFAULT_LOT_LIMIT, CALL } from '../constants';
 import { resolveMaxInvestment, investmentForBroker } from '../prism/configVocabulary';
@@ -1066,6 +1067,9 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
             }
 
             // ANT ScripDetails quote; the token is the ANT common token every broker's Trade.token carries.
+            case 'markPrices':
+                return { kind: 'response', id: req.id, ok: true, result: await markPrices(req.payload.rows) };
+
             case 'getOptionLtp': {
                 const result = await ANT.getInstance().getScripQuote(req.payload.exchange, req.payload.token);
                 return { kind: 'response', id: req.id, ok: true, result };

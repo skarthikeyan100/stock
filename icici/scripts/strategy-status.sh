@@ -2,6 +2,8 @@
 # Realized / unrealized P&L for EVERY strategy, not a fixed list (from the running `order` process): one table per strategy, one per broker
 # (kite / ant / breeze / prism), then UNREALIZED BY BROKER AND STRATEGY: one row per open position with the contract, bought price,
 # live price, resting sell price and unrealized P&L.
+# Live price: the trading process's last tick for the contract; a live ANT quote only when it has no tick from the last 5 minutes, else the stored
+# price (marked `*`). Under BY STRATEGY, `NET (realized + unrealized)` adds the two totals: platform trades only, never the brokers' books.
 # Which strategies: ONLY those enabled in config.yml (expanded per broker the way the platform names instances: <userId>, <userId>-ANT,
 # <userId>-Breeze), shown with zeros until they trade, so a newly enabled strategy appears with no change here. Trades of a disabled
 # strategy are left out of every table (user's rule, 2026-11-13); the by-broker table is filtered the same way (?match=).
@@ -302,6 +304,7 @@ if(detailSnap)for(let i=detailSnap.length-1;i>=0;i--)if(isPaperRow(detailSnap[i]
 // also counted real users and disabled strategies that the other tables leave out (2026-11-18: Breeze showed the user position on top).
 const snapUnreal=(rows,key,src=detailSnap)=>{if(!src)return;for(const r of rows){const k=key(r);r.unrealized=src.filter(d=>key(d)===k).reduce((a,d)=>a+d.unrealized,0)}};
 snapUnreal(byStrategy,r=>r.strategy);
+const netLine=rows=>console.log(`  ${"NET (realized + unrealized)".padEnd(30)}          ${f(rows.reduce((a,r)=>a+r.realized+r.unrealized,0)).padStart(11)}`);
 // Strategies enabled in config.yml, named as the platform names its instances (src/util/strategyInstances.ts, compiled in dist/).
 let enabledNames=null;
 let zeroNames=new Set();
@@ -342,6 +345,7 @@ if(!byStrategy.length){
 }
 console.log(process.env.OPENED==="all"?"(all trades: also those opened on an earlier day)":"(trades opened today only; `all` adds earlier-day trades closed or still open today)");
 table("BY STRATEGY",byStrategy);
+netLine(byStrategy);
 const esc=n=>n.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
 // The server matches a trade by its own name (a listed user\u0027s email), so the emails go into the filter beside the strategy names.
 const emails=[...listed].map(esc);

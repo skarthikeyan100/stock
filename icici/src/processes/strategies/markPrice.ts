@@ -2,7 +2,7 @@ import Log from '../../util/Log';
 import { exchangeForTsym } from '../../util/underlyings';
 import OrderClient from './OrderClient';
 
-// The price an open position is valued at by the profit monitors (globalMaxProfit.ts, combinedMaxProfit.ts). Order of preference (user's rule 2026-11-25:
+// The price an open position is valued at by the profit monitors (globalMaxProfit.ts, combinedMaxProfit.ts) and by /strategyPnl (`status`). Order of preference (user's rule 2026-11-25:
 // tick price wherever possible, a live ANT call only when no tick exists, and never a 429):
 //   1. the last option TICK this process received for the token (recordTick, fed by the tick handler in strategiesProcess.ts: every token a strategy
 //      holds or watches ticks here), no network call;
@@ -64,12 +64,36 @@ async function liveQuote(user: string, tsym: string, token: string): Promise<num
     return run;
 }
 
-export async function markPrice(t: { user: string; tsym: string; token: unknown; price: unknown; lastTradePrice?: unknown }): Promise<number> {
+export interface MarkRow { user: string; tsym: string; token: unknown; price: unknown; lastTradePrice?: unknown }
+// live: the price is a tick or a quote fetched within LIVE_CACHE_MS, not a stored / older one.
+export interface Mark { price: number; live: boolean }
+
+const storedMark = (t: MarkRow): Mark => ({ price: num(t.lastTradePrice) > 0 ? num(t.lastTradePrice) : num(t.price), live: false });
+
+async function mark(t: MarkRow): Promise<Mark> {
     const tick = tickPrice(t.token);
-    if (tick > 0) return tick;
+    if (tick > 0) return { price: tick, live: true };
+    if (!t.token) return storedMark(t);
     const q = await liveQuote(t.user, t.tsym, String(t.token));
-    if (q > 0) return q;
-    return num(t.lastTradePrice) > 0 ? num(t.lastTradePrice) : num(t.price);
+    if (q <= 0) return storedMark(t);
+    const cached = live.get(key('ant', t.token));
+    return { price: q, live: !!cached && Date.now() - cached.at < LIVE_CACHE_MS };
+}
+
+export async function markPrice(t: MarkRow): Promise<number> {
+    return (await mark(t)).price;
+}
+
+// One mark per row, answered within `budgetMs`: live calls are spaced, so many rows with no tick could outlast the caller's timeout.
+// A row still waiting then takes its stored price; its call carries on and fills the cache for the next read.
+export async function markPrices(rows: MarkRow[], budgetMs = 5_000): Promise<Mark[]> {
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), budgetMs); });
+    try {
+        return await Promise.all(rows.map(async (t) => (await Promise.race([mark(t), deadline])) ?? storedMark(t)));
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 // Test hooks.
