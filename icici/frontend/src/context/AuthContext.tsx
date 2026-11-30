@@ -9,6 +9,7 @@ export interface AuthUser {
   /** Employees: the sign-in name (their `email` is a placeholder built from it - show userLabel(email)). */
   username?: string;
   salaryStructure?: SalaryStructure;
+  employeeId?: string;
   offerLetterId?: string;
   offerLetterAt?: string;
   lossLimit: number;

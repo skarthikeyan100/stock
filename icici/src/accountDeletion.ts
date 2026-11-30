@@ -48,10 +48,6 @@ async function eraseUserInner(emailIn: string, openPositionUsers: Set<string>, r
     if (!user) return { ok: false, status: 404, error: 'User not found' };
     if (user.role === 'admin') return { ok: false, status: 400, error: 'An admin account cannot be deleted here' };
     if (openPositionUsers.has(user.email)) return { ok: false, status: 409, error: 'You have open positions - square them off before deleting the account' };
-    if (await db.collection('salaries').countDocuments({ user: user.email, status: 'pending' }) > 0) {
-        return { ok: false, status: 409, error: 'There is an unpaid salary record - pay or delete it before the account can be deleted' };
-    }
-
     const log = db.collection('erasureLog');
     const pseudonym = `deleted-${crypto.randomBytes(6).toString('hex')}`;
     const startedAt = new Date();
@@ -66,7 +62,7 @@ async function eraseUserInner(emailIn: string, openPositionUsers: Set<string>, r
 
     const slips = await db.collection('salaries').find({ user: user.email }).toArray();
     for (const s of slips as any[]) if (await deleteFile(SALARY_SLIP_BUCKET, s.slipFileId)) documentsDeleted.push('salarySlip');
-    await db.collection('salaries').updateMany({ user: user.email }, { $unset: { slipFileId: '', slipGeneratedAt: '' } });
+    await db.collection('salaries').updateMany({ user: user.email }, { $unset: { slipFileId: '', slipGeneratedAt: '', details: '' } });
     if (await deleteFile(OFFER_LETTER_BUCKET, user.offerLetterId)) documentsDeleted.push('offerLetter');
 
     const renamed: Record<string, number> = {}, deleted: Record<string, number> = {};

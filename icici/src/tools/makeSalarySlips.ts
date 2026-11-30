@@ -1,6 +1,5 @@
 /**
- * Makes the salary slip PDFs of one month, for every salary marked paid; running it again replaces them. Employees download them from their
- * profile.
+ * Remakes the payslip PDFs of one month from the released records (Admin's "Release salaries" makes them first); each run replaces them.
  *
  *   npm run salary-slips -- --month=2026-11 [--user=<username>]
  */

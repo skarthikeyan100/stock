@@ -18,7 +18,18 @@ export interface User {
     username?: string;
     /** Never sent to a browser (toClientUser). */
     passwordHash?: string;
-    salaryStructure?: { basic: number; hra: number; otherAllowance: number; pf: number; professionalTax: number; tds: number };
+    salaryStructure?: { basic: number; vda: number; internetAllowance: number };
+    // Employment details entered when Admin creates the employee: they fill the offer letter and payslips (`phone` is their mobile).
+    employeeId?: string;
+    designation?: string;
+    address?: string;
+    city?: string;
+    pincode?: string;
+    /** The employee's own email, printed on the offer letter. Never mailed. */
+    contactEmail?: string;
+    dateOfJoining?: string; // YYYY-MM-DD
+    managerName?: string;
+    offerRef?: string;
     offerLetterId?: string;
     offerLetterAt?: Date;
     lossLimit: number;

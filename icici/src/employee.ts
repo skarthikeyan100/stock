@@ -1,5 +1,6 @@
 /**
- * Employee accounts. Admin creates them with a username and a password; they sign in with those (there is no email). The account key stays
+ * Employee accounts. Admin creates them with a username, a password and their employment details, which generate the offer letter
+ * (src/offerLetter.ts); they sign in with username and password (there is no email). The account key stays
  * `users.email`, filled with `<username>@employee.invalid` (never mailed, never shown): trades, sessions and notifications are keyed by it, and
  * an id without '@' would be taken for a strategy (src/util/realUser.ts). Passwords are stored as `scrypt$<salt>$<hash>`.
  */
@@ -7,6 +8,11 @@ import * as crypto from 'crypto';
 import Mongo from './tools/mongo';
 import Log from './util/Log';
 import { User, getUser, levelDefaultsFor, withCanonicalFields } from './user';
+import { DEFAULT_DESIGNATION } from './employer';
+import { SalaryError, parseStructure } from './salaryAmounts';
+import { buildOfferLetterPdf } from './offerLetter';
+import { OFFER_LETTER_BUCKET, savePdf } from './employeeFiles';
+import { nextSequence } from './util/sequence';
 
 export const EMPLOYEE_ROLE = 'employee';
 export const EMPLOYEE_EMAIL_DOMAIN = 'employee.invalid';
@@ -17,6 +23,11 @@ export const normalizeUsername = (v: unknown): string => (typeof v === 'string' 
 export const validUsername = (v: unknown): boolean => typeof v === 'string' && /^[a-z0-9][a-z0-9._-]{2,31}$/.test(v);
 export const validPassword = (v: unknown): boolean => typeof v === 'string' && v.length >= 8 && v.length <= 128;
 export const employeeEmail = (username: string): string => `${username}@${EMPLOYEE_EMAIL_DOMAIN}`;
+
+/** A refused request about an account; routes answer it with this status. */
+export class EmployeeError extends Error {
+    constructor(message: string, public readonly status = 400) { super(message); }
+}
 
 const KEY_BYTES = 64;
 const scrypt = (password: string, salt: Buffer) => new Promise<Buffer>((resolve, reject) =>
@@ -47,19 +58,56 @@ async function ensureIndexes(): Promise<void> {
     } catch (e) { Log.log('[employee] could not create the unique user indexes (continuing):', e); }
 }
 
-export async function createEmployee(a: { username: unknown; name: unknown; password: unknown; lossLimit?: number; lotLimit?: number }): Promise<User> {
+export interface NewEmployee {
+    username: unknown; name: unknown; password: unknown; lossLimit?: number; lotLimit?: number;
+    address: unknown; city: unknown; pincode: unknown; mobile: unknown; contactEmail?: unknown;
+    designation?: unknown; dateOfJoining: unknown; managerName?: unknown; salary: unknown;
+}
+
+const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ').slice(0, max) : '');
+const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v);
+const need = (ok: boolean, message: string) => { if (!ok) throw new EmployeeError(message); };
+const todayIst = () => new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+
+/** The employment details an offer letter needs, checked. */
+function employmentDetails(a: NewEmployee) {
+    const address = text(a.address, 200), city = text(a.city, 60), pincode = text(a.pincode, 6), mobile = text(a.mobile, 20);
+    const contactEmail = text(a.contactEmail, 120).toLowerCase(), managerName = text(a.managerName, 80);
+    const designation = text(a.designation, 80) || DEFAULT_DESIGNATION, dateOfJoining = text(a.dateOfJoining, 10);
+    need(!!address, 'Address is required');
+    need(!!city, 'City is required');
+    need(/^\d{6}$/.test(pincode), 'PIN code must be 6 digits');
+    need(/^(\+91)?\d{10}$/.test(mobile.replace(/[\s-]/g, '')), 'Mobile must be a 10 digit number (+91 optional)');
+    need(!contactEmail || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail), 'Email is not valid');
+    need(isDate(dateOfJoining), 'Date of joining is required (YYYY-MM-DD)');
+    let salaryStructure;
+    try { salaryStructure = parseStructure(a.salary); } catch (e) { if (e instanceof SalaryError) throw new EmployeeError(`Salary: ${e.message}`); throw e; }
+    return { address, city, pincode, phone: mobile, designation, dateOfJoining, salaryStructure, ...(contactEmail ? { contactEmail } : {}), ...(managerName ? { managerName } : {}) };
+}
+
+export async function createEmployee(a: NewEmployee): Promise<User> {
     const username = normalizeUsername(a.username);
-    const name = typeof a.name === 'string' ? a.name.trim().slice(0, 100) : '';
-    if (!validUsername(username)) throw new Error(USERNAME_RULE);
-    if (!name) throw new Error('Name is required');
-    if (!validPassword(a.password)) throw new Error(PASSWORD_RULE);
+    const name = text(a.name, 100);
+    need(validUsername(username), USERNAME_RULE);
+    need(!!name, 'Name is required');
+    need(validPassword(a.password), PASSWORD_RULE);
+    const details = employmentDetails(a);
     await ensureIndexes();
     const email = employeeEmail(username);
-    if (await users().findOne({ $or: [{ email }, { username }] })) throw new Error('That username is taken');
+    const taken = new EmployeeError('That username is taken', 409);
+    if (await users().findOne({ $or: [{ email }, { username }] })) throw taken;
     const defaults = levelDefaultsFor('beginner');
     const lotLimit = a.lotLimit ?? 10;
+    const today = todayIst(), year = today.slice(0, 4);
+    const employeeId = `EMP-${String(await nextSequence('employeeId')).padStart(3, '0')}`;
+    const offerRef = `OFFER/${year}/${String(await nextSequence(`offerRef-${year}`)).padStart(3, '0')}`;
+    // The letter is made before the account: if it cannot be built and signed, nothing is created.
+    const letter = await buildOfferLetterPdf({
+        ref: offerRef, date: today, name, address: details.address, city: details.city, pincode: details.pincode, mobile: details.phone, contactEmail: details.contactEmail,
+        designation: details.designation, dateOfJoining: details.dateOfJoining, managerName: details.managerName, salary: details.salaryStructure,
+    });
     const user: User = {
-        email, username, name, picture: '', passwordHash: await hashPassword(a.password as string),
+        email, username, name, picture: '', passwordHash: await hashPassword(a.password as string), employeeId, offerRef, ...details,
         lossLimit: a.lossLimit ?? 15000, lotLimit, lotCount: lotLimit, investmentMode: 'investmentAmount',
         accountCapital: defaults.accountCapital, investmentAmount: defaults.accountCapital, useGTT: true, role: EMPLOYEE_ROLE, createdAt: new Date(), enabled: true,
         emailVerified: false, phoneVerified: false, addressVerified: false, dobVerified: false, panVerified: false, aadharVerified: false,
@@ -68,10 +116,18 @@ export async function createEmployee(a: { username: unknown; name: unknown; pass
     try {
         await users().insertOne({ ...user });
     } catch (e: any) {
-        if (e?.code === 11000) throw new Error('That username is taken');
+        if (e?.code === 11000) throw taken;
         throw e;
     }
-    return withCanonicalFields(user);
+    try {
+        const offerLetterId = await savePdf(OFFER_LETTER_BUCKET, `offer-letter-${username}.pdf`, letter);
+        const set = { offerLetterId, offerLetterAt: new Date() };
+        await users().updateOne({ email }, { $set: set });
+        return withCanonicalFields({ ...user, ...set });
+    } catch (e) {
+        await users().deleteOne({ email }).catch(() => undefined); // no employee without their offer letter
+        throw e;
+    }
 }
 
 /** The enabled employee these credentials belong to, else null. A password is always hashed, so an unknown username takes as long as a wrong one. */

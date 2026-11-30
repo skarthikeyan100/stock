@@ -1,4 +1,4 @@
-/** The PDF files kept for an employee in GridFS: the offer letter Admin uploads and the generated salary slips. */
+/** The PDF files kept for an employee in GridFS: the generated offer letter and payslips. */
 import { GridFSBucket, ObjectId } from 'mongodb';
 import type { Response } from 'express';
 import Mongo from './tools/mongo';
@@ -18,13 +18,14 @@ export async function deleteFile(bucketName: string, id: string | undefined): Pr
     return bucket(bucketName).delete(new ObjectId(id)).then(() => true, () => false);
 }
 
-/** Sends a stored PDF as a download; false when there is no such file. */
+/** Shows a stored PDF in the browser (these are made by this system, never uploaded); false when there is no such file. */
 export async function sendPdf(res: Response, bucketName: string, id: string | undefined, filename: string): Promise<boolean> {
     if (!id || !ObjectId.isValid(id)) return false;
     const b = bucket(bucketName);
     if (!(await b.find({ _id: new ObjectId(id) }).toArray()).length) return false;
-    res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${filename.replace(/[^A-Za-z0-9._-]/g, '_')}"`,
-        'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "sandbox; default-src 'none'", 'Cache-Control': 'no-store' });
+    // No `sandbox` policy here: browsers refuse to show a PDF in a sandboxed page.
+    res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${filename.replace(/[^A-Za-z0-9._-]/g, '_')}"`,
+        'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
     b.openDownloadStream(new ObjectId(id)).pipe(res);
     return true;
 }

@@ -27,7 +27,7 @@ Base URL: `http://localhost:3000` (also listens on 80, and 443 when `key.pem`/`c
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /users` | admin | List accounts. |
-| `POST /users` | admin | Create an **employee**: `{ username, name, password, lossLimit?, lotLimit? }` (username 3-32 of `a-z 0-9 . _ -`; 409 if taken). The account key is `<username>@employee.invalid` (`src/employee.ts`); passwords are stored hashed (scrypt). There is no role to choose: admins come from `ADMIN_EMAILS`. |
+| `POST /users` | admin | Create an **employee** and generate their offer letter: `{ username, name, password, address, city, pincode, mobile, contactEmail?, designation?, dateOfJoining, managerName?, salary: { basic, vda, internetAllowance }, lossLimit?, lotLimit? }` (username 3-32 of `a-z 0-9 . _ -`; 409 if taken; 400 names the missing or bad field). Assigns `employeeId` (`EMP-001`) and the letter's reference (`OFFER/<year>/001`). The account key is `<username>@employee.invalid` (`src/employee.ts`); passwords are stored hashed (scrypt). There is no role to choose: admins come from `ADMIN_EMAILS`. |
 | `POST /users/:email/password` | admin | Body `{ password }`: set an employee's new password; their sessions end. |
 | `DELETE /users/:email` | admin | Delete an account. |
 | `PATCH /users/:email/verify` | admin | Body `{ field, verified }`: set one verification flag (email, phone, address, dob, pan, aadhar). |
@@ -58,18 +58,15 @@ A user is **Beginner** (default) or **Advanced**; Advanced is permanent. The num
 
 ## Salaries and offer letters (employees, 2026-11-30)
 
-Code: `src/routes/salaries.ts`, `salary.ts`, `salarySlip.ts`, `employeeFiles.ts`. Collection `salaries` (one per `user` + `month`); files in GridFS (`salary_slips`, `offer_letters`). No email is sent.
+Code: `src/routes/salaries.ts`, `salary.ts`, `salaryAmounts.ts`, `salarySlip.ts`, `offerLetter.ts`, `employeeFiles.ts`; the employer as printed is `src/employer.ts`. Collection `salaries` (one per `user` + `month`); PDFs in GridFS (`salary_slips`, `offer_letters`). No email is sent.
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `POST /users/:email/salary-structure` | admin | `{ basic, hra, otherAllowance, pf, professionalTax, tds }`: the employee's monthly structure. |
-| `GET /admin/salaries?month=&user=` | admin | Records, with the employee's name and username. |
-| `POST /admin/salaries` | admin | `{ user, month: 'YYYY-MM', ...amounts? }`: record a month (amounts default to the structure; totals computed here). 409 if the month exists. |
-| `POST /admin/salaries/:id/pay` | admin | `{ paidOn: 'YYYY-MM-DD', paymentRef? }`: pending -> paid, once. |
-| `DELETE /admin/salaries/:id` | admin | Delete a pending record (a paid one stays: 409). |
-| `GET /users/:email/salaries`, `/salaries/:id/slip` | self/admin | Own records; the slip PDF once `npm run salary-slips -- --month=YYYY-MM [--user=<username>]` has made it (paid records; running again replaces). The slip is a letterhead with name and month until its layout is decided. |
-| `POST /users/:email/offer-letter` | admin | Multipart `file` (PDF, 5 MB): upload or replace the employee's offer letter. |
-| `GET /users/:email/offer-letter` | self/admin | Download it. |
+| `GET /admin/salaries/release?month=YYYY-MM` | admin | The review: `{ month, totalDays, rows }` of every enabled employee who had joined by that month, with structure, default paid days (from the joining date) and what is already released. |
+| `POST /admin/salaries/release` | admin | `{ month, paidOn, rows: [{ user, paidDays?, bonus?, otherDeductions?, professionalTax?, paymentMode?, paymentRef? }] }`: record each as paid and make its payslip. `otherDeductions` defaults to loss of pay pro rata on the structure; `paymentMode` is `Bank Transfer` (default) or `UPI`; EPF and ESIC are 0. One bad row releases nothing (400); an employee already released for the month is returned in `skipped`; a month that has not begun is refused. A release cannot be changed from the page. |
+| `POST /users/:email/salary-structure` | admin | `{ basic, vda, internetAllowance }`: revise the monthly salary (released months and the offer letter keep their amounts). |
+| `GET /users/:email/salaries`, `/salaries/:id/slip` | self/admin | Own released salaries; the payslip PDF (shown in the browser). `npm run salary-slips -- --month=YYYY-MM [--user=<username>]` remakes a month's slips from the stored records. |
+| `GET /users/:email/offer-letter` | self/admin | The generated offer letter (shown in the browser). There is no upload and no regeneration. |
 
 ## Broker login and ops queries
 

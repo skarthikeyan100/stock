@@ -5,8 +5,9 @@ Regulation does not permit an outside individual to access the trading account. 
 
 ## Decisions (owner)
 - Employee keeps: Trade page, own trades, phone, trading mode, PAN / Aadhaar / bank details, account level with "Request Advanced" and capital requests (no terms acceptance, no GSTIN upgrade).
-- Payouts are replaced by itemised monthly salaries; the employee downloads the slip. The slip layout is decided later: for now a letterhead. GST and invoices are removed.
-- Agreement emails are replaced by an offer letter that Admin uploads as a PDF.
+- Payouts are replaced by itemised monthly salaries; GST and invoices are removed. Admin reviews a month on the Users tab ("Release salaries"), may add a bonus per employee, and releases it; each employee sees their payslips under Profile > Salaries. This replaces the earlier Salaries tab and letterhead-only slip.
+- Agreement emails are replaced by an offer letter generated when Admin creates the employee (no upload).
+- Both PDFs follow the owner's templates. Printed employer: Nivedha Tech, admin@nivedhatech.com, +91 9840479447, proprietor Karthikeyan S; no registered address or Udyam line.
 - No self-delete. No end-of-day email for employees. Admin picks the username.
 - Daily and weekly loss limits keep blocking trading.
 - Invitation links are for Analysts only.

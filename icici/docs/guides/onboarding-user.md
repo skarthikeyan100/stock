@@ -1,6 +1,6 @@
 # User onboarding: open items and numbers to finalize
 
-Status as of 2026-11-30. Individual traders are now **employees**: Admin creates each one (username and password) on the Admin page, uploads the offer letter, and records salaries (`docs/superpowers/specs/2026-11-30-employees-design.md`). Every number below is a placeholder until the owner confirms it.
+Status as of 2026-11-30. Individual traders are now **employees**: Admin creates each one on the Admin page (username, password and employment details, which generate the offer letter) and releases salaries there (`docs/superpowers/specs/2026-11-30-employees-design.md`). Every number below is a placeholder until the owner confirms it.
 
 ## 1. Rules per proficiency level (`config.yml` -> `settings.levelRules`)
 
@@ -19,7 +19,6 @@ Status as of 2026-11-30. Individual traders are now **employees**: Admin creates
 ## 3. Decisions pending
 
 - Final daily and weekly percentages per level.
-- Salary slip layout (for now a letterhead with name and month).
 - Privacy Policy and Privacy Notice wording for employees (sign-in by password, salary records, offer letter).
 - Remove `settings.eodEmailTestRecipient` from `config.yml` only when the email content is approved; until then every customer email goes to the test recipient.
 

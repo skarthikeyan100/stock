@@ -8,7 +8,9 @@ import TradeTables from '../components/TradeTables';
 import ThemeToggle from '../components/ThemeToggle';
 import LevelRequestsPanel from '../components/LevelRequestsPanel';
 import AdminStatus from '../components/AdminStatus';
-import AdminSalaries from '../components/AdminSalaries';
+import NewEmployeeForm from '../components/NewEmployeeForm';
+import ReleaseSalaries from '../components/ReleaseSalaries';
+import SalaryStructureModal from '../components/SalaryStructureModal';
 import { userLabel } from '../utils/userLabel';
 
 interface UserRow extends AuthUser {
@@ -137,7 +139,8 @@ export default function AdminPage() {
   const [antResult, setAntResult] = useState<{ success: boolean; message: string } | null>(null);
   const [activeTab, setActiveTab] = useState('users');
   const [showAddUser, setShowAddUser] = useState(false);
-  const [newUser, setNewUser] = useState({ username: '', name: '', password: '', lossLimit: '15000', lotLimit: '10' });
+  const [showRelease, setShowRelease] = useState(false);
+  const [salaryFor, setSalaryFor] = useState<UserRow | null>(null);
   const [userError, setUserError] = useState<string | null>(null);
 
   // Trades tab
@@ -483,29 +486,6 @@ export default function AdminPage() {
     });
   };
 
-  const handleAddUser = async () => {
-    setUserError(null);
-    if (!newUser.username || !newUser.name || !newUser.password) {
-      setUserError('Username, name and password are required');
-      return;
-    }
-    try {
-      const res = await apiPost('/users', {
-        username: newUser.username,
-        name: newUser.name,
-        password: newUser.password,
-        lossLimit: Number(newUser.lossLimit),
-        lotLimit: Number(newUser.lotLimit),
-      });
-      if (!res.ok) throw new Error(await readError(res));
-      setNewUser({ username: '', name: '', password: '', lossLimit: '15000', lotLimit: '10' });
-      setShowAddUser(false);
-      fetchUsers();
-    } catch (err: any) {
-      setUserError(err.message);
-    }
-  };
-
   // Admin sets a new password for an employee (there is no email reset): their sessions end.
   const [passwordFor, setPasswordFor] = useState<UserRow | null>(null);
   const [adminPassword, setAdminPassword] = useState('');
@@ -522,19 +502,6 @@ export default function AdminPage() {
       setAdminPasswordError(e.message || 'Could not set the password');
     } finally {
       setAdminPasswordBusy(false);
-    }
-  };
-
-  const uploadOfferLetter = async (u: UserRow, file: File) => {
-    setUserError(null);
-    const form = new FormData();
-    form.append('file', file);
-    try {
-      const res = await apiFetch(`/users/${encodeURIComponent(u.email)}/offer-letter`, { method: 'POST', body: form });
-      if (!res.ok) throw new Error(await readError(res));
-      fetchUsers();
-    } catch (e: any) {
-      setUserError(`Offer letter of ${u.name}: ${e.message || 'upload failed'}`);
     }
   };
 
@@ -826,81 +793,17 @@ export default function AdminPage() {
           <Tab eventKey="users" title="User Management">
             <div className="d-flex justify-content-between align-items-center mb-3">
               <h5 className="mb-0">Employees</h5>
-              <Button variant="primary" size="sm" onClick={() => setShowAddUser(!showAddUser)}>
-                {showAddUser ? 'Cancel' : 'Add Employee'}
-              </Button>
+              <div className="d-flex gap-2">
+                <Button variant="success" size="sm" onClick={() => setShowRelease(true)}>Release salaries</Button>
+                <Button variant="primary" size="sm" onClick={() => setShowAddUser(!showAddUser)}>
+                  {showAddUser ? 'Cancel' : 'Add Employee'}
+                </Button>
+              </div>
             </div>
 
-            {!showAddUser && userError && <Alert variant="danger" dismissible onClose={() => setUserError(null)}>{userError}</Alert>}
+            {userError && <Alert variant="danger" dismissible onClose={() => setUserError(null)}>{userError}</Alert>}
 
-            {showAddUser && (
-              <Card className="mb-3">
-                <Card.Body>
-                  <h6>Create New Employee</h6>
-                  {userError && <Alert variant="danger" dismissible onClose={() => setUserError(null)}>{userError}</Alert>}
-                  <Row>
-                    <Col md={4}>
-                      <Form.Group className="mb-3">
-                        <Form.Label>Username *</Form.Label>
-                        <Form.Control
-                          type="text"
-                          autoComplete="off"
-                          autoCapitalize="none"
-                          placeholder="ramesh01"
-                          value={newUser.username}
-                          onChange={e => setNewUser(prev => ({ ...prev, username: e.target.value.toLowerCase() }))}
-                        />
-                        <Form.Text className="text-muted">3 to 32: letters, digits, . _ -</Form.Text>
-                      </Form.Group>
-                    </Col>
-                    <Col md={4}>
-                      <Form.Group className="mb-3">
-                        <Form.Label>Name *</Form.Label>
-                        <Form.Control
-                          type="text"
-                          placeholder="Full Name"
-                          value={newUser.name}
-                          onChange={e => setNewUser(prev => ({ ...prev, name: e.target.value }))}
-                        />
-                      </Form.Group>
-                    </Col>
-                    <Col md={4}>
-                      <Form.Group className="mb-3">
-                        <Form.Label>Password *</Form.Label>
-                        <Form.Control
-                          type="password"
-                          autoComplete="new-password"
-                          value={newUser.password}
-                          onChange={e => setNewUser(prev => ({ ...prev, password: e.target.value }))}
-                        />
-                        <Form.Text className="text-muted">At least 8 characters. The employee can change it.</Form.Text>
-                      </Form.Group>
-                    </Col>
-                    <Col md={4}>
-                      <Form.Group className="mb-3">
-                        <Form.Label>Loss Limit (₹)</Form.Label>
-                        <Form.Control
-                          type="number"
-                          value={newUser.lossLimit}
-                          onChange={e => setNewUser(prev => ({ ...prev, lossLimit: e.target.value }))}
-                        />
-                      </Form.Group>
-                    </Col>
-                    <Col md={4}>
-                      <Form.Group className="mb-3">
-                        <Form.Label>Lot Count</Form.Label>
-                        <Form.Control
-                          type="number"
-                          value={newUser.lotLimit}
-                          onChange={e => setNewUser(prev => ({ ...prev, lotLimit: e.target.value }))}
-                        />
-                      </Form.Group>
-                    </Col>
-                  </Row>
-                  <Button variant="success" onClick={handleAddUser}>Create Employee</Button>
-                </Card.Body>
-              </Card>
-            )}
+            {showAddUser && <NewEmployeeForm onCreated={() => { setShowAddUser(false); fetchUsers(); }} />}
 
             <Table striped bordered hover responsive>
               <thead>
@@ -938,7 +841,7 @@ export default function AdminPage() {
                           <span>{u.name}</span>
                         </div>
                       </td>
-                      <td>{u.username ?? u.email}{u.role === 'admin' && <span className="badge bg-danger ms-1">admin</span>}</td>
+                      <td>{u.username ?? u.email}{u.role === 'admin' && <span className="badge bg-danger ms-1">admin</span>}{u.employeeId && <div className="small text-muted">{u.employeeId}</div>}</td>
                       <td>
                         {isEditing ? (
                           <Form.Check
@@ -1159,15 +1062,7 @@ export default function AdminPage() {
                         })}
                       </td>
                       <td className="text-nowrap">
-                        {u.role === 'employee' && (
-                          <div className="d-flex flex-column gap-1">
-                            {u.offerLetterId ? <a className="small" href={`/users/${encodeURIComponent(u.email)}/offer-letter`}>Download</a> : <span className="small text-muted">None</span>}
-                            <label className="btn btn-sm btn-outline-secondary py-0 mb-0">
-                              {u.offerLetterId ? 'Replace' : 'Upload'} PDF
-                              <input type="file" accept="application/pdf" className="d-none" onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) uploadOfferLetter(u, f); }} />
-                            </label>
-                          </div>
-                        )}
+                        {u.offerLetterId && <a className="small" href={`/users/${encodeURIComponent(u.email)}/offer-letter`} target="_blank" rel="noreferrer">View</a>}
                       </td>
                       <td style={stickyActionsStyle}>
                         <div className="d-flex gap-1">
@@ -1190,7 +1085,10 @@ export default function AdminPage() {
                                 <Button size="sm" variant="outline-warning" onClick={() => handleActAs(u)} title="Open the app as this user">Use as</Button>
                               )}
                               {u.role === 'employee' && (
-                                <Button size="sm" variant="outline-secondary" onClick={() => { setAdminPassword(''); setAdminPasswordError(''); setPasswordFor(u); }}>Password</Button>
+                                <>
+                                  <Button size="sm" variant="outline-secondary" onClick={() => setSalaryFor(u)}>Salary</Button>
+                                  <Button size="sm" variant="outline-secondary" onClick={() => { setAdminPassword(''); setAdminPasswordError(''); setPasswordFor(u); }}>Password</Button>
+                                </>
                               )}
                               <Button
                                 size="sm"
@@ -1698,10 +1596,6 @@ export default function AdminPage() {
             )}
           </Tab>
 
-          <Tab eventKey="salaries" title="Salaries" mountOnEnter unmountOnExit>
-            <AdminSalaries users={users} onChanged={fetchUsers} />
-          </Tab>
-
           <Tab eventKey="status" title="Status" mountOnEnter unmountOnExit>
             <AdminStatus />
           </Tab>
@@ -1811,6 +1705,9 @@ export default function AdminPage() {
             </Modal>
           </Tab>
         </Tabs>
+
+        <ReleaseSalaries show={showRelease} onHide={() => setShowRelease(false)} />
+        <SalaryStructureModal employee={salaryFor} onHide={() => setSalaryFor(null)} onSaved={fetchUsers} />
 
         <Modal show={!!passwordFor} onHide={() => setPasswordFor(null)} centered>
           <Modal.Header closeButton><Modal.Title>Set password</Modal.Title></Modal.Header>

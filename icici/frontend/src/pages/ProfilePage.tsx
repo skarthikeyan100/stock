@@ -91,7 +91,7 @@ export default function ProfilePage() {
   const [searchParams, setSearchParams] = useSearchParams();
   // Salary and password belong to employee accounts (an admin has neither).
   const isEmployee = user?.role === 'employee';
-  const tabs = isEmployee ? ['profile', 'trades', 'salary'] : ['profile', 'trades'];
+  const tabs = isEmployee ? ['profile', 'trades', 'salaries'] : ['profile', 'trades'];
   const profileTab = tabs.includes(searchParams.get('tab') ?? '') ? (searchParams.get('tab') as string) : 'profile';
   const setProfileTab = (k: string) => setSearchParams(k === 'profile' ? {} : { tab: k }, { replace: true });
 
@@ -286,6 +286,17 @@ export default function ProfilePage() {
 
         <Tabs activeKey={profileTab} onSelect={(k) => setProfileTab(k || 'profile')} className="mb-3">
           <Tab eventKey="profile" title="Profile">
+        {isEmployee && (
+          <Card className="mb-3">
+            <Card.Header className="fw-bold">Offer letter</Card.Header>
+            <Card.Body>
+              {user?.offerLetterId
+                ? <a className="btn btn-sm btn-outline-primary" href={`/users/${encodeURIComponent(user.email)}/offer-letter`} target="_blank" rel="noreferrer">View offer letter</a>
+                : <p className="text-muted small mb-0">No offer letter on your account.</p>}
+            </Card.Body>
+          </Card>
+        )}
+
         {/* Contact Info */}
         <Card className="mb-3">
           <Card.Header className="fw-bold">Contact Information</Card.Header>
@@ -484,26 +495,13 @@ export default function ProfilePage() {
           </Card.Body>
         </Card>
 
-        {isEmployee && (
-          <>
-            <Card className="mb-3">
-              <Card.Header className="fw-bold">Offer letter</Card.Header>
-              <Card.Body>
-                {user?.offerLetterId
-                  ? <a className="btn btn-sm btn-outline-primary" href={`/users/${encodeURIComponent(user.email)}/offer-letter`}>Download offer letter</a>
-                  : <p className="text-muted small mb-0">Your offer letter has not been uploaded yet.</p>}
-              </Card.Body>
-            </Card>
-            <ChangePasswordCard />
-          </>
-        )}
-
+        {isEmployee && <ChangePasswordCard />}
           </Tab>
           <Tab eventKey="trades" title="Trades" mountOnEnter>
             {user && <MyTrades email={user.email} />}
           </Tab>
           {isEmployee && (
-            <Tab eventKey="salary" title="Salary" mountOnEnter>
+            <Tab eventKey="salaries" title="Salaries" mountOnEnter>
               {user && <MySalary email={user.email} />}
             </Tab>
           )}

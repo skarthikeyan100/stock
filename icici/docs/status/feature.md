@@ -141,7 +141,7 @@ Basis: `docs/guides/strategies.md`, `docs/architecture/Architecture.md`, `docs/a
 
 ## 8. Users, levels and accounts
 - Google login (admin only), employee username/password sign-in (rate limited), change and admin reset of passwords, analyst invite links, signed session cookie, 30-day expiry, `sessionsValidAfter` revocation, CSRF POST-only rule
-- Employee create/delete (no role change), settings, profile, KYC verify flags, PAN/Aadhaar documents (GridFS), bank details, offer letter upload/download
+- Employee create/delete (no role change), settings, profile, KYC verify flags, PAN/Aadhaar documents (GridFS), bank details, offer letter generated at creation
 - Beginner/Advanced levels from `settings.levelRules`; level table single source; public rules endpoint
 - Upgrade requests; capital-increase requests (successful-weeks rule); admin decisions
 - Notifications (bell, mark read), approval popup
@@ -149,8 +149,8 @@ Basis: `docs/guides/strategies.md`, `docs/architecture/Architecture.md`, `docs/a
 - EOD (never to employees) and analyst emails (Gmail API, signed PDFs, test-recipient redirect); agreements v1.1
 
 ## 9. Salaries and trade summaries
-- Monthly salary structure and records per employee; mark paid; own records only
-- Salary slip PDF by script (`npm run salary-slips`), letterhead only until the layout is decided
+- Monthly salary structure per employee; review and release a month (bonus, paid days, loss of pay, tax, payment reference); own records only
+- Payslip PDF made at release (owner's template); `npm run salary-slips` remakes them
 - Admin trade views (open, closed; realized P&L)
 - EOD email + signed PDF report (tool-run only)
 
@@ -167,7 +167,7 @@ Basis: `docs/guides/strategies.md`, `docs/architecture/Architecture.md`, `docs/a
 - Daily contractor email (tool-run only); `check-contractor-bundle.js`
 
 ## 11. Frontend (React/Vite)
-- Pages: landing, employee sign-in (`/login`), owner login, join (invite), trading, profile, admin (employees, config, salaries, status, levels, trades tabs), owner console (participants, recommendations, pilot forecasts, fees, KYC changes, agreements tabs), contractor home/forecast/recommend/profile, privacy notice (`/privacy-policy`); `/rules`, `/levels`, `/demo`, `/terms-and-conditions` redirect to `/`
+- Pages: landing, employee sign-in (`/login`), owner login, join (invite), trading, profile, admin (employees with release-salaries, config, status, levels, trades tabs), owner console (participants, recommendations, pilot forecasts, fees, KYC changes, agreements tabs), contractor home/forecast/recommend/profile, privacy notice (`/privacy-policy`); `/rules`, `/levels`, `/demo`, `/terms-and-conditions` redirect to `/`
 - Components: order entry, position card, trade tables, date-range filter, level table/card/requests, NIFTY ticker, notification bell, theme toggle, FAQ, Flash settings
 - Contexts: auth, trading, theme, demo; SSE hook; server-reachable check; market-hours util
 - Build/deploy: `npm run build`, `scripts/deploy-frontend.sh`

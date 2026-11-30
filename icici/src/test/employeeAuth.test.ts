@@ -15,6 +15,7 @@ const request = require('supertest');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const signature = require('cookie-signature');
 import { openTempMongo, remoteCaller } from './tempMongo';
+import { sampleEmployee } from './sampleEmployee';
 import Mongo from '../tools/mongo';
 import { employeeEmail, hashPassword, validPassword, validUsername, verifyPassword } from '../employee';
 import { sessionCookieValue } from '../routes/session';
@@ -62,16 +63,16 @@ async function main() {
         assert(employeeEmail('ramesh01') === 'ramesh01@employee.invalid', 'the account key keeps an @, so it is never mistaken for a strategy');
 
         console.log('admin creates an employee:');
-        let r = await request(app).post('/users').set('Cookie', admin).send({ username: 'ramesh01', name: 'Ramesh', password: 'first-pass-1', role: 'admin', lossLimit: 5000, lotLimit: 4 });
+        let r = await request(app).post('/users').set('Cookie', admin).send(sampleEmployee({ username: 'ramesh01', name: 'Ramesh', password: 'first-pass-1', role: 'admin', lossLimit: 5000, lotLimit: 4 }));
         assert(r.status === 200 && r.body.role === 'employee' && r.body.username === 'ramesh01' && r.body.email === 'ramesh01@employee.invalid' && r.body.lossLimit === 5000 && r.body.lotLimit === 4, 'created as an employee even when the body asks for admin');
         assert(noHash(r.body), 'the create response carries no password hash');
         const stored: any = await users().findOne({ username: 'ramesh01' });
         assert(!!stored?.passwordHash && !stored.passwordHash.includes('first-pass-1'), 'stored hashed');
-        r = await request(app).post('/users').set('Cookie', admin).send({ username: 'ramesh01', name: 'Other', password: 'first-pass-1' });
+        r = await request(app).post('/users').set('Cookie', admin).send(sampleEmployee({ username: 'ramesh01', name: 'Other', password: 'first-pass-1' }));
         assert(r.status === 409, 'a taken username is refused');
-        r = await request(app).post('/users').set('Cookie', admin).send({ username: 'Bad Name', name: 'X', password: 'first-pass-1' });
+        r = await request(app).post('/users').set('Cookie', admin).send(sampleEmployee({ username: 'Bad Name', name: 'X' }));
         assert(r.status === 400, 'a bad username is refused');
-        r = await request(app).post('/users').set('Cookie', admin).send({ username: 'suresh', name: 'Suresh', password: 'short' });
+        r = await request(app).post('/users').set('Cookie', admin).send(sampleEmployee({ username: 'suresh', name: 'Suresh', password: 'short' }));
         assert(r.status === 400 && !(await users().findOne({ username: 'suresh' })), 'a short password creates nothing');
         r = await request(app).get('/users').set('Cookie', admin);
         assert(r.status === 200 && r.body.length === 2 && noHash(r.body), 'the user list carries no password hash');
@@ -87,7 +88,7 @@ async function main() {
         assert(r.status === 200 && !!emp && r.body.role === 'employee' && noHash(r.body), 'the right password signs in (username is not case-sensitive)');
         r = await request(app).get('/auth/me').set('Cookie', emp);
         assert(r.status === 200 && r.body.username === 'ramesh01' && noHash(r.body), '/auth/me answers the employee without the hash');
-        r = await request(app).post('/users').set('Cookie', emp).send({ username: 'sneaky', name: 'S', password: 'first-pass-1' });
+        r = await request(app).post('/users').set('Cookie', emp).send(sampleEmployee({ username: 'sneaky' }));
         assert(r.status === 403, 'an employee cannot create accounts');
         await users().updateOne({ username: 'ramesh01' }, { $set: { enabled: false } });
         r = await login('ramesh01', 'first-pass-1');
@@ -152,7 +153,7 @@ async function main() {
         assert(r.status === 200 && r.body.type === 'BUSINESS', 'an Analyst invite is created');
 
         console.log('guessing is limited:');
-        await request(app).post('/users').set('Cookie', admin).send({ username: 'guessme', name: 'G', password: 'right-pass-9' });
+        await request(app).post('/users').set('Cookie', admin).send(sampleEmployee({ username: 'guessme', name: 'G', password: 'right-pass-9' }));
         const statuses: number[] = [];
         for (let i = 0; i < 12; i++) statuses.push((await login('guessme', `wrong-${i}-pass`)).status);
         assert(statuses.slice(0, 10).every((s) => s === 401) && statuses.slice(10).every((s) => s === 429), 'ten wrong tries for one username, then 429');

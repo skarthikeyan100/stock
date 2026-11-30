@@ -3,7 +3,7 @@ import { gateSettings, gateLevelChange } from '../levelGate';
 import { normalizeLevel } from '../levelRules';
 import { applyAdvanced } from '../levelUpgrade';
 import { getUser, getAllUsers, updateUserSettings, deleteUser, toClientUser, updateSensitiveField, updateBankDetails, updateProfileFields } from '../user';
-import { createEmployee, setEmployeePassword } from '../employee';
+import { EmployeeError, createEmployee, setEmployeePassword } from '../employee';
 import { eraseUser } from '../accountDeletion';
 import multer from 'multer';
 import { GridFSBucket, ObjectId } from 'mongodb';
@@ -42,20 +42,18 @@ router.get('/users', requireAdmin, async function (req, res) {
     }
 });
 
-// Admin creates an employee: they sign in with this username and password (src/employee.ts). There is no other way to add a user here, and no
-// role to choose: admins come from ADMIN_EMAILS.
+// Admin creates an employee: username and password to sign in with, plus the employment details that generate their offer letter
+// (src/employee.ts). There is no other way to add a user here, and no role to choose: admins come from ADMIN_EMAILS.
 router.post('/users', requireAdmin, async function (req, res) {
-    const { username, name, password, lossLimit } = req.body ?? {};
-    const ll = Number(lossLimit ?? 15000);
-    const lc = Number(req.body?.lotLimit ?? req.body?.lotCount ?? 10);
-    if (!Number.isFinite(ll) || ll < 0 || !Number.isInteger(lc) || lc <= 0) { res.status(400).json({ error: 'Invalid lossLimit (>= 0) or lotLimit (positive integer)' }); return; }
+    const body = req.body ?? {};
+    const lossLimit = Number(body.lossLimit ?? 15000);
+    const lotLimit = Number(body.lotLimit ?? body.lotCount ?? 10);
+    if (!Number.isFinite(lossLimit) || lossLimit < 0 || !Number.isInteger(lotLimit) || lotLimit <= 0) { res.status(400).json({ error: 'Invalid lossLimit (>= 0) or lotLimit (positive integer)' }); return; }
     let user;
     try {
-        user = await createEmployee({ username, name, password, lossLimit: ll, lotLimit: lc });
+        user = await createEmployee({ ...body, lossLimit, lotLimit });
     } catch (e: any) {
-        const message = String(e?.message ?? e);
-        if (message === 'That username is taken') { res.status(409).json({ error: message }); return; }
-        if (/^(Username|Password)|is required$/.test(message)) { res.status(400).json({ error: message }); return; }
+        if (e instanceof EmployeeError) { res.status(e.status).json({ error: e.message }); return; }
         throw e;
     }
     await pushUserToOrderProcess(user, 'create');
