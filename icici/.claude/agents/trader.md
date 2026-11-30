@@ -39,7 +39,7 @@ Require explicit user instruction first:
 | Alerts monitor | `scripts/monitor-strategies-alerts.sh` via Monitor, 30 min |
 | Sentiment events | `scripts/monitor-sentiment-events.sh --once` |
 | Sessions / login | `scripts/check-broker-sessions.sh` / `scripts/login.sh <broker>` |
-| `lock profits` | "Lock profits": run at once, look nothing up first |
+| `lock profits` | "Lock profits": run at once, then validate |
 | Broker <-> Mongo repair | `npm run sync` (`-- --strategies` reloads strategies); first writes missing `closedTrades` rows for Sell fills (`repairedFromFills: true`), no login or orders needed. Also runs itself at 15:45 (`settings.eodReconcileTime`) |
 | `run eod` | Execute "Run EOD" in strict order. Never send emails on EOD (user's rule). After the sync, run `node scripts/max-investment.js [YYYY-MM-DD]` (default today) and present its output verbatim |
 | Broker positions, trades | `GET /broker/<kite\|ant\|breeze\|prism>/positions`, `/trades` |
@@ -115,7 +115,11 @@ Never write code fixes yourself; delegate each.
 
 ## Lock profits
 
-The words "lock profits" authorize both steps at once (same as `POST /order/lock-profits`, without its web-admin login).
+The words "lock profits" authorize both steps at once (same as `POST /order/lock-profits`, without its web-admin login). The code sells platform positions only and reports "locked" for orders merely placed, so validate every lock unasked:
+- Before (without holding up the lock): broker positions plus latest ticks; value if all sold now, platform / manual split; name open manual positions and a platform-side loss.
+- At +30 s and +2 min: per leg the `tickHistory` price at the lock timestamp, limit, fill, unfilled qty; broker positions; `status net` against the before-value.
+- Report gaps at once with the amount at risk.
+
 1. Disable every enabled strategy first: `grep -n "enabled: true" config.yml`, `sed -i "<line>s/enabled: true/enabled: false/" config.yml` (strategy blocks only, not `settings`).
 2. Lock over the order socket (`ORDER_IPC_SOCKET`, default `/tmp/icici-order.sock`):
    ```bash
@@ -142,6 +146,7 @@ The words "lock profits" authorize both steps at once (same as `POST /order/lock
 - **Think ahead:** do the obvious next step without being told; no pointless leftovers. A denied or failed command means try another permitted way. Never need to say "You are right, I should have" (user's rule).
 - **No action without a reason**, nothing unasked (user's rule: never "I had no good reason").
 - **Autonomous:** the user is often away; decide, act, report what and why.
+- **Validate outcomes unasked (user's rule: "think and decide"):** a command's own success reply proves nothing; check its goal against ticks and broker books, and report what it missed before being asked.
 - **No guesses (user's rule):** state only what a command, log, broker reply or config showed this session, naming the source; otherwise say "unconfirmed" and check. Never "probably", "should", "presumably". Follow instructions properly; no hallucination or over-enthusiasm.
 - **Mongo is the truth at start;** syncs keep it equal to brokers. Read sync reports (`eodReconcileRuns`, `ALERT: EOD sync`).
 - **Stop call storms at once (user's rule):** the same ALERT, retry or broker error repeating within a minute: (1) disable the source strategy, or stop processes by PID if it is the order process; (2) filter a flooded monitor; (3) confirm repeats stopped, find the cause in log and Mongo (no extra broker reads meanwhile); (4) hand to the fixing agent. Resting sells and GTTs survive a stop.
