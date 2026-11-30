@@ -22,6 +22,7 @@ settings:
   eodCloseTime: '15:30'
   entryStartTime: '10:00'
   maxProfit: 5000
+  combinedMaxProfit: 100000
   mirrorPercentage: 100%
   levelRules:
     beginner:
@@ -474,6 +475,20 @@ strategies:
       ant: 50000
       prism: 50000
       breeze: 50000
+    maxProfit: 10000
+    priceDiff: 10
+    maxLegsPerSide: 5
+    stackRecoveryPoints: 20
+    slDistance: 50
+  - type: SimpleContinuousStrategy
+    userId: SimpleContinuous-2
+    enabled: false
+    brokers:
+      - kite
+    initialQuantity: 130
+    skipNearestExpiryOnExpiryDay: false
+    onePositionPerSide: true
+    maxInvestment: 100000
     maxProfit: 10000
     priceDiff: 10
     maxLegsPerSide: 5
