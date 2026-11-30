@@ -111,6 +111,12 @@ export function validateNumericRanges(label: string, obj: Record<string, any>): 
         if (!(typeof m === 'number' && Number.isFinite(m) && m > 0)) errors.push(`settings.combinedMaxProfit must be a positive number of rupees, e.g. 20000 (got ${JSON.stringify(m)}); remove the key for no combined cap`);
     }
 
+    // settings.resetTripEnabled: global only; true releases a max-profit latch 10 minutes after its scope is flat (strategy/resetTrip.ts).
+    if (obj.resetTripEnabled !== undefined && obj.resetTripEnabled !== null) {
+        if (label !== 'settings') errors.push(`${label}.resetTripEnabled is a global setting - move it to settings.resetTripEnabled`);
+        else if (typeof obj.resetTripEnabled !== 'boolean') errors.push(`settings.resetTripEnabled must be true or false (got ${JSON.stringify(obj.resetTripEnabled)})`);
+    }
+
     // settings.levelRules: per proficiency level (beginner / advanced) the daily, weekly and per-trade loss limits (percent), the starting capital (rupees) and the profit share (percent).
     if (label === 'settings' && obj.levelRules !== undefined && obj.levelRules !== null) {
         const lr = obj.levelRules;

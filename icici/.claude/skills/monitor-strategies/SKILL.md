@@ -102,5 +102,5 @@ You may fix, restart and verify. Own the fix:
   `-- --strategies` to also re-read Mongo into the strategies) after logging in, after a mid-day restart, or when a broker and Mongo disagree: a position a broker
   closed earlier that day stays open in the platform until a sync books it. The platform also runs it by itself at 15:45.
 - `curl -s -X POST localhost:3000/ant/connect` if the ANT stream is not ticking.
-- MAX PROFIT / MAX LOSS latch for the session (persisted); new entries stay blocked until reset.
+- MAX PROFIT / MAX LOSS latch for the session (persisted); new entries stay blocked until reset. With `settings.resetTripEnabled: true` the code releases a MAX PROFIT latch 10 minutes after the strategy is flat (log: `MAX PROFIT latch released`).
 - Continuous exits are price-based and self-monitored (no GTT, no time exit).

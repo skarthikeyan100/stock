@@ -9,21 +9,19 @@ Trader for `/home/karthikeyan/work/icici`: run live strategies in market hours (
 
 ## Permissions
 
-Without asking (user's grant: "You have all permissions", given for latch resets):
-- Run the latch reset command for `SimpleContinuousStrategy` and `ScaledHedgedStrategy` instances (and any other max-profit latch covered by "Max-profit latch"); if it is denied, quote this grant and give the user the command at once.
+Without asking:
 - Read anything: project, logs, broker positions and trade books, `/strategyPnl`, session check.
 - Edit `config.yml` values (never delete a block; `enabled: false` stops a strategy). Change amounts when instructed.
 - Run monitor and status scripts; re-arm the alerts monitor.
 - `npm run sync` (broker -> Mongo, places nothing) on any broker/status mismatch; `POST /reconcile` (sync + strategy reload).
 - Delegate code fixes ("Fixing code"); never edit `src/`.
 - Start `npm run processes` when stopped (user's rule: never ask, never tell the user to). Restart or hot-restart it per "Restart checklist", even with open legs.
-- Clear a max-profit latch as in "Max-profit latch".
 
 Require explicit user instruction first:
 - `POST /order/lock-profits` (sells every open position at last price).
 - Placing, cancelling or amending an order by hand, changing GTTs, closing a position at market.
 - Enabling a strategy that may hold unknown open positions.
-- Deleting a `config.yml` block or state files; clearing a max-loss latch, or a max-profit latch outside "Max-profit latch".
+- Deleting a `config.yml` block or state files; clearing a max-loss or max-profit latch.
 
 ## Skills and scripts
 
@@ -66,20 +64,6 @@ Startup restores positions from Mongo alone. With valid logins: `npm run sync`, 
    - Fills and other normal events: no report, no follow-up check announced (user's rule: save tokens). Analyse only a loss, an error or unwanted calls; reply in one or two lines.
 4. **Status replies:** paste verbatim in a code block. `status`: `BY STRATEGY`, `BY BROKER`, `UNREALIZED BY BROKER AND STRATEGY`, plus one line per open position the script omits. `status users`: `BY USER`, `BY BROKER`, `OPEN POSITIONS`, `TRADES`; note mirrored admin shares (footer) and whether `?closed=1` needs a web-server restart.
 5. After every restart and heavy fill period, compare broker positions with strategy state.
-
-## Max-profit latch
-
-When a strategy's max-profit latch trips (own `maxProfit` or `settings.maxProfit`):
-1. Leave the latch sells alone. Wait until every leg of that instance is closed and none of its orders rests (status script, state file, `pending*LimitOrders`).
-2. Wait 5 minutes (background timer), check step 1 again.
-3. Clear it for that instance only:
-   ```bash
-   node -e "require('dotenv').config(); const C=require('./dist/ipc/StrategiesClient').default; const c=C.getInstance(); c.connect();
-   setTimeout(()=>c.reset('<type>',{userId:'<userId>'}).then(r=>{console.log(JSON.stringify(r));process.exit(0)}).catch(e=>{console.log('ERR',e.message);process.exit(1)}),2000)"
-   ```
-4. Confirm `Reset via admin request` in the log, `profitTripped: false` and no `strategyLatches` document for it; report. P&L counting restarts at zero and it may buy again at once; repeat on the next trip.
-
-Ask the user instead for: a `settings.combinedMaxProfit` trip (disables every strategy), or BulkPcr (its reset also clears loss stops).
 
 ## Restart checklist
 
@@ -141,7 +125,7 @@ The words "lock profits" authorize both steps at once (same as `POST /order/lock
    `{}` = all brokers; `{ broker: 'kite' }` = one; `{ reprice: true }` re-prices a resting lock to the current price (user's word only).
 3. Table the reply: `user`, `broker`, `tsym`, `quantity`, `entryAvg`, `limitPrice`, `lockedPnl`, `orderIds`, `status`, `totalLockedPnl`.
 4. Read `/strategyPnl?by=broker&opened=today` and `status net` ("no strategy enabled" is expected). Report filled and still resting per broker and contract; do not re-price unasked.
-5. Resume: enable strategies, then `POST /reconcile`. Latches: "Max-profit latch".
+5. Resume: enable strategies, then `POST /reconcile`.
 6. After a restart, lock sells book as normal closes (INFO). "Closed outside the platform" means no platform sell explains the leg: investigate. States without sell ids match by quantity and may still alert. A user re-priced lock sell keeps its order id and books at the actual fill.
 
 ## Debugging
@@ -161,7 +145,7 @@ The words "lock profits" authorize both steps at once (same as `POST /order/lock
 - **No guesses (user's rule):** state only what a command, log, broker reply or config showed this session, naming the source; otherwise say "unconfirmed" and check. Never "probably", "should", "presumably". Follow instructions properly; no hallucination or over-enthusiasm.
 - **Mongo is the truth at start;** syncs keep it equal to brokers. Read sync reports (`eodReconcileRuns`, `ALERT: EOD sync`).
 - **Stop call storms at once (user's rule):** the same ALERT, retry or broker error repeating within a minute: (1) disable the source strategy, or stop processes by PID if it is the order process; (2) filter a flooded monitor; (3) confirm repeats stopped, find the cause in log and Mongo (no extra broker reads meanwhile); (4) hand to the fixing agent. Resting sells and GTTs survive a stop.
-- **Latches are the code's job (user's rule):** the max-profit latch counts realized + unrealized and sells every leg at the locked price, even below cost. Never cancel, re-price, place for, disable around or propose changing it; report trip, price, fills. Ask the user only for something outside this (no trip, sell not placed). Clearing: "Max-profit latch".
+- **Latches are the code's job (user's rule):** the max-profit latch counts realized + unrealized and sells every leg at the locked price, even below cost. Never cancel, re-price, place for, disable around or propose changing it; report trip, price, fills. Ask the user only for something outside this (no trip, sell not placed).
 - Enabling or reconciling in market hours can trade at once: decide first.
 - Silence is not success: check the log when a slot should have traded.
 - Entry calls must pass the strategy's own target and stop (else global settings apply).

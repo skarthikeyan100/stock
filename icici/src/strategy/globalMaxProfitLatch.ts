@@ -6,7 +6,9 @@ import { localDayKey } from './dayKey';
 // Durable day latch of the GLOBAL maxProfit (config.yml settings.maxProfit, one rupee value for every broker) for strategies that have no profit stop of
 // their own. One doc per (strategy userId, broker, day) in strategyLatches with ownerType 'GlobalMaxProfit', so it survives a restart and is
 // readable by the order process, which refuses every new buy of a latched strategy+broker (bookkeeping.canPlaceOrder). The writer is the
-// monitor in processes/strategies/globalMaxProfit.ts; Strategy.reset() (admin reset) clears it.
+// monitor in processes/strategies/globalMaxProfit.ts; Strategy.reset() (admin reset) and the monitor's automatic release (resetTrip.ts) clear it.
+// A cleared doc is kept: `baseline` is the day P&L the next trip is measured from (without it the monitor would trip again on the same profit),
+// `rebase` asks the monitor to take it on its next cycle, `flatSince` is the automatic release's wait.
 export const GLOBAL_MAX_PROFIT_OWNER = 'GlobalMaxProfit';
 
 // The paper broker has no global max-profit latch at all: it is never latched, never written, never read (the monitor skips it).
@@ -33,7 +35,7 @@ export async function latchGlobalMaxProfit(userId: string, broker: string, info:
         try {
             const col = Mongo.getInstance()?.db.collection('strategyLatches');
             if (!col) throw new Error('Mongo not connected');
-            await col.updateOne(key, { $set: { maxProfitTripped: true, pnl: info.pnl, cap: info.cap, updatedAt: new Date() } }, { upsert: true });
+            await col.updateOne(key, { $set: { maxProfitTripped: true, pnl: info.pnl, cap: info.cap, flatSince: null, updatedAt: new Date() } }, { upsert: true });
             cache.set(`${userId}|${broker}`, { at: Date.now(), latched: true });
             return true;
         } catch (e) {
@@ -46,7 +48,8 @@ export async function latchGlobalMaxProfit(userId: string, broker: string, info:
 export async function clearGlobalMaxProfit(userId: string): Promise<void> {
     try {
         const col = Mongo.getInstance()?.db.collection('strategyLatches');
-        if (col) await col.deleteMany({ ownerType: GLOBAL_MAX_PROFIT_OWNER, userId });
+        if (col) await col.updateMany({ ownerType: GLOBAL_MAX_PROFIT_OWNER, userId, day: localDayKey() },
+            { $set: { maxProfitTripped: false, rebase: true, flatSince: null, updatedAt: new Date() } });
     } catch (e) {
         Log.log(`[GlobalMaxProfit] latch clear for ${userId} failed (continuing):`, e);
     }
@@ -78,14 +81,39 @@ export async function isGlobalMaxProfitLatched(userId: string, broker?: string):
     return latched;
 }
 
-export async function globalMaxProfitLatchedBrokers(userId: string): Promise<string[]> {
-    if (isMaxProfitExempt(userId)) return [];
+export interface GlobalProfitState { latched: boolean; baseline: number; flatSince?: number; rebase: boolean }
+
+// Today's latch docs of `userId` by broker. null = unreadable (the monitor then judges nothing for it this cycle: without the baseline it could
+// trip again on profit already released).
+export async function globalMaxProfitStates(userId: string): Promise<Map<string, GlobalProfitState> | null> {
+    if (isMaxProfitExempt(userId)) return new Map();
     try {
         const col = Mongo.getInstance()?.db.collection('strategyLatches');
-        if (!col) return [];
-        const docs = await col.find({ ownerType: GLOBAL_MAX_PROFIT_OWNER, userId, day: localDayKey(), maxProfitTripped: true }).toArray();
-        return docs.map((d: any) => String(d.scope)).filter((b: string) => b !== 'paper');
+        if (!col) return null;
+        const docs = await col.find({ ownerType: GLOBAL_MAX_PROFIT_OWNER, userId, day: localDayKey() }).toArray();
+        return new Map(docs.filter((d: any) => String(d.scope) !== 'paper').map((d: any) => [String(d.scope), {
+            latched: d.maxProfitTripped === true,
+            baseline: Number.isFinite(Number(d.baseline)) ? Number(d.baseline) : 0,
+            flatSince: typeof d.flatSince === 'number' ? d.flatSince : undefined,
+            rebase: d.rebase === true,
+        }]));
     } catch (e) {
-        return [];
+        Log.log(`[GlobalMaxProfit] latch state read for ${userId} failed:`, e);
+        return null;
+    }
+}
+
+// Updates one existing latch doc (baseline, wait, release). False = not written.
+export async function saveGlobalMaxProfitState(userId: string, broker: string, set: { maxProfitTripped?: boolean; baseline?: number; flatSince?: number | null; rebase?: boolean }): Promise<boolean> {
+    try {
+        const col = Mongo.getInstance()?.db.collection('strategyLatches');
+        if (!col) return false;
+        await col.updateOne({ ownerType: GLOBAL_MAX_PROFIT_OWNER, userId, scope: broker, day: localDayKey() }, { $set: { ...set, updatedAt: new Date() } });
+        cache.delete(`${userId}|${broker}`);
+        cache.delete(`${userId}|*`);
+        return true;
+    } catch (e) {
+        Log.log(`[GlobalMaxProfit] ALERT: could not update the latch of ${userId} (${broker}):`, e);
+        return false;
     }
 }

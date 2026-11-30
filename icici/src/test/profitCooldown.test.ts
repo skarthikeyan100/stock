@@ -4,6 +4,7 @@
  * Run: node ./dist/test/profitCooldown.test.js
  */
 import { LegManager } from '../strategy/LegManager';
+import configService from '../prism/ConfigService';
 
 function assert(condition: boolean, message: string) {
     console.log(`  ${condition ? 'PASS' : 'FAIL'}: ${message}`);
@@ -19,6 +20,7 @@ function make(cfg: any) {
 }
 
 async function main() {
+    (configService.getConfig().settings as any).resetTripEnabled = false; // the cooldown rule applies only with the automatic release off
     // maxProfit 4% of 100000 = 4000
     const cfg: any = { maxInvestment: 100000, maxProfit: '4%', profitCooldownSeconds: 60 };
     cfg.maxProfit = 4;

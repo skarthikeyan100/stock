@@ -5,7 +5,9 @@ import { isWithinTradingWindow } from '../../util/marketHours';
 import { isOpenedToday } from '../../util/openedToday';
 import { effectiveMaxProfit } from '../../strategy/effectiveMaxProfit';
 import { clearPrice, LockLeg, tripSellPrice, keepTripSell, TripGuard, isNonTransientRejection, MAX_NON_TRANSIENT } from '../../strategy/maxProfitLock';
-import { latchGlobalMaxProfit, globalMaxProfitLatchedBrokers, NO_MAX_PROFIT_TYPES } from '../../strategy/globalMaxProfitLatch';
+import { latchGlobalMaxProfit, globalMaxProfitStates, saveGlobalMaxProfitState, GlobalProfitState, NO_MAX_PROFIT_TYPES } from '../../strategy/globalMaxProfitLatch';
+import { resetTripEnabled, stepResetTrip, hasRestingOrders, RELEASE_MESSAGE, profitLockoutText } from '../../strategy/resetTrip';
+import { isPastEodClose } from '../../util/eodClose';
 import { NonFiniteAlert } from '../../strategy/finiteGuard';
 import OrderClient from './OrderClient';
 import { markPrice } from './markPrice';
@@ -20,6 +22,8 @@ import type { Strategy } from '../../strategy/strategy';
 // trip LOCKS the cap - every open position of that strategy on that broker gets one limit sell at the price that makes the total equal the cap
 // (never the live bid) - and no new buy of that strategy on that broker is placed for the rest of the day (the latch is durable in Mongo, see
 // globalMaxProfitLatch.ts, and enforced by the order process in bookkeeping.canPlaceOrder). A disabled strategy is never touched.
+// With settings.resetTripEnabled the latch is released once the scope has been flat for 10 minutes (resetTrip.ts); the next trip is measured from
+// the day P&L at that moment (`baseline`).
 const OWN_MAX_PROFIT = new Set([
     'ContinuousStrategy', 'SupportResistanceStrategy', 'BulkPcrStrategy', 'BulkPcrAutoStartStrategy', 'SimpleContinuousStrategy', 'ScaledHedgedStrategy', 'ExperimentalScaledStrategy',
 ]);
@@ -65,23 +69,75 @@ async function valuationOf(userId: string, broker: string, stats: { trades: any[
     return { open, realized, marks, values, total: realized + unrealized };
 }
 
+const todaysRows = (userId: string, broker: string, stats: { trades: any[]; closedTrades: any[] }) => {
+    const mine = (t: any) => t.user === userId && String(t.broker || 'kite') === broker && isOpenedToday(t.entryTime);
+    return { open: stats.trades.filter((t) => mine(t) && num(t.quantity) > 0), all: [...stats.trades, ...stats.closedTrades].filter(mine) };
+};
+
+// Forgets the trip sells of a released scope, so the next trip starts clean.
+function forgetTripSells(userId: string, broker: string, tsyms: string[]): void {
+    for (const key of new Set([...placed.keys(), ...tsyms.map((t) => `${userId}|${broker}|${t}`)])) {
+        if (!key.startsWith(`${userId}|${broker}|`)) continue;
+        placed.delete(key);
+        tripGuard.forget(key);
+    }
+}
+
+// An admin reset cleared the latch: the next trip is measured from the day P&L now.
+export async function rebaseAfterReset(userId: string, broker: string, stats: { trades: any[]; closedTrades: any[] }): Promise<void> {
+    const { total } = await valuationOf(userId, broker, stats);
+    if (!Number.isFinite(total)) return;
+    if (!(await saveGlobalMaxProfitState(userId, broker, { baseline: total, rebase: false }))) return;
+    forgetTripSells(userId, broker, todaysRows(userId, broker, stats).all.map((t) => String(t.tsym)));
+    Log.log(`[GlobalMaxProfit] ${userId} ${broker}: reset - counting restarts at zero (day P&L so far ${Math.round(total)})`);
+}
+
+// settings.resetTripEnabled: releases a latched scope that has been flat (no open position opened today, no resting order on its contracts) for
+// 10 minutes. True on the call that released it; false = still latched.
+export async function releaseWhenFlat(userId: string, broker: string, state: GlobalProfitState, stats: { trades: any[]; closedTrades: any[] },
+    freshStats: () => Promise<{ trades: any[]; closedTrades: any[] }>): Promise<boolean> {
+    if (!resetTripEnabled()) {
+        if (state.flatSince !== undefined) await saveGlobalMaxProfitState(userId, broker, { flatSince: null });
+        return false;
+    }
+    if (isPastEodClose()) return false;
+    const before = todaysRows(userId, broker, stats);
+    const tsyms = before.all.map((t) => String(t.tsym));
+    let flat = before.open.length === 0 && !(await hasRestingOrders(userId, broker, tsyms));
+    let latest = stats;
+    if (flat) { latest = await freshStats(); flat = todaysRows(userId, broker, latest).open.length === 0; } // read after the orders: a fill in between shows here
+    const step = stepResetTrip(flat, state.flatSince);
+    if (!step.due) {
+        if (step.flatSince !== state.flatSince) await saveGlobalMaxProfitState(userId, broker, { flatSince: step.flatSince ?? null });
+        return false;
+    }
+    const { total } = await valuationOf(userId, broker, latest);
+    if (!Number.isFinite(total)) return false;
+    if (!(await saveGlobalMaxProfitState(userId, broker, { maxProfitTripped: false, baseline: total, flatSince: null, rebase: false }))) return false;
+    forgetTripSells(userId, broker, tsyms);
+    Log.log(`[GlobalMaxProfit] ${userId} ${broker}: ${RELEASE_MESSAGE} (day P&L so far ${Math.round(total)})`);
+    return true;
+}
+
 // `freshStats` re-reads the snapshot after the resting sells (see restingByContract); by default the given one is used.
+// `baseline` is the day P&L at the last release / reset: the cap is judged on what was made since.
 export async function checkOne(userId: string, broker: string, cap: number, stats: { trades: any[]; closedTrades: any[] }, latchedBrokers: Set<string>,
-    freshStats: () => Promise<{ trades: any[]; closedTrades: any[] }> = async () => stats): Promise<void> {
+    freshStats: () => Promise<{ trades: any[]; closedTrades: any[] }> = async () => stats, baseline = 0): Promise<void> {
     let view = await valuationOf(userId, broker, stats);
 
     if (!latchedBrokers.has(broker)) {
         if (!Number.isFinite(view.total)) { nonFiniteAlert.report(`${userId}|${broker}:total`, `[GlobalMaxProfit] ${userId} ${broker}: total is ${String(view.total)} - NOT tripping`); return; }
-        if (!(view.total >= cap)) return; // the resting sells can only lower the total
+        if (!(view.total - baseline >= cap)) return; // the resting sells can only lower the total
         // About to trip: judged again with the quantity covered by a resting sell valued at no more than its price (a price above it is a fill not booked yet).
         const resting = await restingByContract(view.open);
         view = await valuationOf(userId, broker, await freshStats(), resting);
-        if (!(Number.isFinite(view.total) && view.total >= cap)) return;
-        if (!(await latchGlobalMaxProfit(userId, broker, { pnl: view.total, cap }))) return; // not durable: retry next cycle rather than act on a latch that would vanish
+        if (!(Number.isFinite(view.total) && view.total - baseline >= cap)) return;
+        if (!(await latchGlobalMaxProfit(userId, broker, { pnl: view.total - baseline, cap }))) return; // not durable: retry next cycle rather than act on a latch that would vanish
         latchedBrokers.add(broker);
-        Log.log(`[GlobalMaxProfit] MAX PROFIT TRIPPED - ${userId} on ${broker}: total=${Math.round(view.total)} threshold=${cap} (realized=${Math.round(view.realized)}) - locking the cap on ${view.open.length} open position(s), no new orders for the rest of the day`);
+        Log.log(`[GlobalMaxProfit] MAX PROFIT TRIPPED - ${userId} on ${broker}: total=${Math.round(view.total - baseline)} threshold=${cap} (realized=${Math.round(view.realized - baseline)}) - locking the cap on ${view.open.length} open position(s), no new orders ${profitLockoutText()}`);
     }
-    const { open, realized, marks, values } = view;
+    const { open, marks, values } = view;
+    const realized = view.realized - baseline;
 
     // Latched: every open position of this strategy on this broker rests ONE limit sell at the price that clears the cap.
     const legs = new Map<any, LockLeg>();
@@ -156,13 +212,21 @@ async function runOnce(list: Strategy[]): Promise<void> {
         if (candidates.length === 0) return;
         const stats = await OrderClient.getInstance().stats();
         for (const c of candidates) {
-            const latched = new Set(await globalMaxProfitLatchedBrokers(c.userId));
+            const states = await globalMaxProfitStates(c.userId);
+            if (!states) continue; // unreadable: nothing judged or released this cycle
+            const latched = new Set([...states].filter(([, s]) => s.latched).map(([b]) => b));
             for (const broker of c.brokers) {
                 // No cap (neither the block's own nor the global one): nothing to judge or lock (a latch set earlier today keeps blocking new buys in the order process).
                 const cap = c.cap;
                 if (!(cap > 0)) continue;
                 if (broker === 'paper') continue; // the paper broker has no global max-profit latch
-                try { await checkOne(c.userId, broker, cap, stats, latched, () => OrderClient.getInstance().stats()); } catch (e) { Log.log(`[GlobalMaxProfit] ${c.userId} ${broker} check failed:`, e); }
+                const state = states.get(broker);
+                const fresh = () => OrderClient.getInstance().stats();
+                try {
+                    if (state?.rebase) { await rebaseAfterReset(c.userId, broker, stats); continue; }
+                    if (state?.latched && await releaseWhenFlat(c.userId, broker, state, stats, fresh)) continue;
+                    await checkOne(c.userId, broker, cap, stats, latched, fresh, state?.baseline ?? 0);
+                } catch (e) { Log.log(`[GlobalMaxProfit] ${c.userId} ${broker} check failed:`, e); }
             }
         }
     } catch (e) {

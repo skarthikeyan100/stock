@@ -3,6 +3,7 @@ import Log from '../util/Log';
 import Mongo from '../tools/mongo';
 import { toPercentNumber } from '../prism/percentConfig';
 import { globalMaxProfit } from './effectiveMaxProfit';
+import { profitLockoutText } from './resetTrip';
 import { NonFiniteAlert } from './finiteGuard';
 
 // Day latch for one owner + scope (e.g. a BulkPcr broker). Tripped by a breach, it stays tripped for the rest of the
@@ -71,7 +72,7 @@ export class PnlStop {
         if (globalCap > 0) {
             if (!(pnl >= globalCap)) return false;
             this.tripped = true;
-            Log.log(`[${this.deps.ownerType}] [${this.deps.scope}] MAX PROFIT TRIPPED - day P&L=${Math.round(pnl)} threshold=+${Math.round(globalCap)} (global settings.maxProfit, rupees) - locked out for the rest of the day`);
+            Log.log(`[${this.deps.ownerType}] [${this.deps.scope}] MAX PROFIT TRIPPED - day P&L=${Math.round(pnl)} threshold=+${Math.round(globalCap)} (global settings.maxProfit, rupees) - locked out ${profitLockoutText()}`);
             return true;
         }
         const raw = this.deps.getCapPct();
@@ -99,7 +100,7 @@ export class PnlStop {
         } else {
             if (!(pnl >= threshold)) return false;
             this.tripped = true;
-            Log.log(`[${this.deps.ownerType}] [${this.deps.scope}] MAX PROFIT TRIPPED - day P&L=${Math.round(pnl)} threshold=+${Math.round(threshold)} (maxProfit=${pct}% of maxInvestment=${maxInvestment}) - locked out for the rest of the day`);
+            Log.log(`[${this.deps.ownerType}] [${this.deps.scope}] MAX PROFIT TRIPPED - day P&L=${Math.round(pnl)} threshold=+${Math.round(threshold)} (maxProfit=${pct}% of maxInvestment=${maxInvestment}) - locked out ${profitLockoutText()}`);
         }
         return true;
     }
