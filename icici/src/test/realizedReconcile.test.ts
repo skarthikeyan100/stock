@@ -37,7 +37,7 @@ const fills = [{ tsym: 'C', action: 'Buy' as const, qty: 195, price: 204.3, orde
 assert(/order-id collision/.test(likelyCause(fills, stored, keyOf, new Set(['B1']), -1950, [])), 'a missing fill whose id exists on another broker: collision');
 assert(/never booked/.test(likelyCause(fills, stored, keyOf, new Set(), -1950, [])) && !/collision/.test(likelyCause(fills, stored, keyOf, new Set(), -1950, [])), 'a missing fill with no other broker: never booked');
 assert(/no closedTrades row/.test(likelyCause(fills, new Set(['Buy|ant:B1', 'Sell|ant:S1']), keyOf, new Set(), -1950, ['stored sell qty 195 > closed qty 0'])), 'every fill stored, a Sell without a row');
-assert(/pairing/.test(likelyCause(fills, new Set(['Buy|ant:B1', 'Sell|ant:S1']), keyOf, new Set(), -3, [])), 'everything stored: a pairing difference');
+assert(/every platform fill is stored, but the books show less/.test(likelyCause(fills, new Set(['Buy|ant:B1', 'Sell|ant:S1']), keyOf, new Set(), -3, [])), 'everything stored: a booking at another price or quantity (pairing is no gap)');
 
 console.log('(4) book readers and one broker\'s report');
 const day = '2026-11-25';
