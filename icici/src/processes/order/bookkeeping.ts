@@ -112,7 +112,7 @@ interface UserSettings {
     accountCapital?: number;
     useGTT?: boolean;
     broker?: 'kite' | 'ant' | 'breeze';
-    brokers?: string[]; // admin only: a frontend buy is placed independently on each (see getUserBrokers)
+    brokers?: string[]; // a frontend buy is placed independently on each (admin only); a multi-broker strategy block's list (see getUserBrokers)
     perOrderCap?: number;
     strategyCapital?: number;
     targetPoints?: number;
@@ -489,10 +489,10 @@ class OrderBookkeeping {
         return userBroker ? (normalizeBrokerName(userBroker) as 'kite' | 'ant' | 'breeze') : this.getStrategyConfigBroker(user) ?? 'kite';
     }
 
-    // The brokers a frontend buy by this user is placed on, each independently: `brokers` when set (admin only, enforced where it is
-    // saved), else just the user's one broker. Always at least one entry.
-    getUserBrokers(user: string): Array<'kite' | 'ant' | 'breeze'> {
-        const list = Array.from(new Set(normalizeBrokerList(this.userSettingsCache.get(user)?.brokers))) as Array<'kite' | 'ant' | 'breeze'>;
+    // The brokers a user trades on, each independently: `brokers` when set (a real user's: admin only, enforced where it is saved; a strategy
+    // pseudo-user's: its block's list, when it names several - may include prism / paper), else just the user's one broker. Always at least one.
+    getUserBrokers(user: string): BrokerName[] {
+        const list = Array.from(new Set(normalizeBrokerList(this.userSettingsCache.get(user)?.brokers))) as BrokerName[];
         return list.length > 0 ? list : [this.getUserBroker(user)];
     }
 
@@ -1126,7 +1126,7 @@ class OrderBookkeeping {
     // already guard against for their OWN config reads; this is the same
     // mistake, just inside the shared risk gate instead of a strategy's own
     // config lookup.
-    private static readonly CAPITAL_ONLY_EXEMPT_TYPES = ['ContinuousStrategy', 'SimpleContinuousStrategy', 'ScaledHedgedStrategy', 'ExperimentalScaledStrategy', 'BulkPcrStrategy', 'HourlyStrategy'];
+    private static readonly CAPITAL_ONLY_EXEMPT_TYPES = ['ContinuousStrategy', 'SimpleContinuousStrategy', 'ScaledHedgedStrategy', 'ExperimentalScaledStrategy', 'BulkPcrStrategy', 'HourlyStrategy', 'ExpiryStrategy'];
 
     private isCapitalOnlyExemptUser(user: string): boolean {
         const cfg = configService.getInstances().find((s) => (s.userId || s.type) === user);

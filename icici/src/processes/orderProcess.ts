@@ -1353,12 +1353,15 @@ async function applyConfigStrategyLimitsOnce() {
     for (const cfg of configService.getInstances()) {
         const userId = cfg.userId || cfg.type;
         const mongoUser = await getUser(userId).catch(() => null);
+        const brokers = configuredBrokersOf(cfg);
         bookkeeping.updateUserSettings(userId, {
             lossLimit: mongoUser?.lossLimit ?? USER_LOSS_LIMIT,
             lotLimit: mongoUser?.lotLimit ?? mongoUser?.lotCount ?? DEFAULT_LOT_LIMIT,
             maxInvestment: resolveMaxInvestment(cfg as any),
             // Per broker (own amount for each configured broker), not one pooled cap: see investmentForBroker.
-            maxInvestmentByBroker: Object.fromEntries(configuredBrokersOf(cfg).map((b) => [b, investmentForBroker(cfg as any, b)])),
+            maxInvestmentByBroker: Object.fromEntries(brokers.map((b) => [b, investmentForBroker(cfg as any, b)])),
+            // A block trading several brokers in one instance has its lot limit counted per broker too (bookkeeping.limitScope), never pooled.
+            ...(brokers.length > 1 ? { brokers } : {}),
             useGTT: cfg.useGTT ?? mongoUser?.useGTT ?? true,
             broker: normalizeBrokerName((cfg as any).broker ?? (mongoUser as any)?.broker ?? 'kite') as any,
         });
