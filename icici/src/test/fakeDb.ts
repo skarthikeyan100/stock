@@ -41,6 +41,7 @@ class FakeCollection {
         for (const k of Object.keys(update.$unset ?? {})) { const t = walk(k, false); if (t) delete t[0][t[1]]; }
     }
     async updateOne(filter: Doc, update: Doc) { const d = this.docs.find((x) => matches(x, filter)); if (d) this.apply(d, update); return { matchedCount: d ? 1 : 0, modifiedCount: d ? 1 : 0 }; }
+    async updateMany(filter: Doc, update: Doc) { const hit = this.docs.filter((x) => matches(x, filter)); hit.forEach((d) => this.apply(d, update)); return { matchedCount: hit.length, modifiedCount: hit.length }; }
     async findOneAndUpdate(filter: Doc, update: Doc, _opts?: Doc) { const d = this.docs.find((x) => matches(x, filter)); if (d) this.apply(d, update); return { value: d ?? null, ok: 1 }; }
     find(filter: Doc = {}) {
         let out = this.docs.filter((d) => matches(d, filter));

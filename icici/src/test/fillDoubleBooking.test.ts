@@ -88,6 +88,7 @@ const fill = (id: string, qty: number) => Object.assign(new Trade(), { tsym: 'NI
     const topAlerts = logs.filter((m) => /could not extend the exit/.test(m)).length;
     assert(topAlerts === 1, `one alert for 21 attempts inside the back-off (got ${topAlerts})`);
     l2.topUpRetryAt = Date.now() - 1; // the back-off elapses: second failure, broker holds less -> leg corrected
+    for (const k of s.retry['keys'].values()) k.at = 0; // and the shared retry rule's (util/brokerRetry.ts)
     await s.housekeeping();
     assert(l2.filledQty === l2.chunks[0].qty, `leg corrected to the broker's ${held} (got ${l2.filledQty})`);
 

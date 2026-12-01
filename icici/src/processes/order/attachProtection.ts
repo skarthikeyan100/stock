@@ -44,8 +44,9 @@ export async function attachProtection(
     trade.targetPrice = target;
     trade.stopLossPrice = stop;
     trade.targetPoints = roundToTick(target - entry);
-    // Kept on the Buy document: after a restart the in-app monitor must still hold this stop (and recognise a stop sell already resting).
-    if (usesCalculatedStop(userId)) persistExitLevels(trade);
+    // Kept on the Buy document: after a restart the restored position must carry these levels so the in-app monitor holds the stop again (a limit
+    // buy's fill document has none of its own), and a stop sell already resting is recognised.
+    persistExitLevels(trade);
 
     if (broker === 'kite' && bookkeeping.getUserUseGTT(userId)) {
         // Under the lock every platform sell takes: none can be placed between the check and the new GTT.
@@ -135,6 +136,15 @@ export async function cancelProtection(
     // Drop the in-app watch and refresh the target/SL view BEFORE surfacing a delete failure: the caller is told to stop, and a monitor left
     // registered with the old exits would race its own exit. A GTT whose delete failed is still live at Kite and keeps its persisted id.
     if (trade.token && (broker === 'kite' || broker === 'ant')) exitMonitor.unregisterTrade(userId, trade.token, broker);
+    // The levels go with the protection, or a restart would arm the cancelled target / stop again. A calculated stop is the position's exit until it
+    // is sold (order/stopSell.ts reads it back after a restart), so it is kept.
+    if (!deleteError && !usesCalculatedStop(userId)) {
+        trade.targetPrice = undefined as any;
+        trade.stopLossPrice = undefined as any;
+        try {
+            await Mongo.getInstance()?.db.collection('Trade').updateMany({ tsym: trade.tsym, user: trade.user, action: 'Buy', ...(broker === 'kite' ? { $or: [{ broker: 'kite' }, { broker: { $exists: false } }] } : { broker }) }, { $unset: { targetPrice: '', stopLossPrice: '' } });
+        } catch (e) { Log.log(`[order] cancelProtection: could not clear the stored target / stop of ${tradingSymbol} (${userId}):`, e); }
+    }
     bookkeeping.notifyTargetStopLossChanged();
     if (deleteError) throw deleteError; // a GTT may still be live: the caller must know (its id was kept)
     return { gttDeleted };
