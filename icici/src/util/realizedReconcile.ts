@@ -1,54 +1,53 @@
-// Same-day check that the platform's closed-trade totals equal each broker's own realized P&L, per broker and per contract (pure, no I/O).
+// Same-day check that the platform's books agree with each broker's fills, per broker and per contract (pure, no I/O).
 //
 // Why: a fill the platform dropped (live 2026-11-25: an ANT buy whose Noren-style order id equalled an earlier Prism order's id) leaves the strategy's own
-// books right but the platform's per-broker closedTrades short of the broker's realized P&L, and nothing said so until a person compared the books by hand.
+// books right but the platform's per-broker closedTrades short of the broker's, and nothing said so until a person compared the books by hand.
 // This module is the comparison. It is used by the platform's end-of-day sync (bookkeeping.collectRealizedMismatches -> an ALERT line per contract) and by
 // `scripts/strategy-status.sh reconcile` (src/tools/reconcileRealized.ts, read-only), so both print the same figures.
 //
-// Broker convention = the one `status net` uses: kite, ant and prism DAY-AVERAGE (realized = sold qty x (avg sell - avg buy) when the day nets long, bought qty x
-// (avg sell - avg buy) when it nets short), breeze FIFO per contract from its trade book (its position average is the average of the lots still open).
+// The test (2026-12-01) is the cash identity over the PLATFORM'S fills: sell value - buy value = platform realized - cost of the open lots. It holds however
+// buys are paired with sells, so a pairing difference (the broker's day average / FIFO against the platform's own pairing) is not a gap, while a dropped,
+// duplicated or mis-priced booking is. The user's own orders at the broker (not placed by this platform) are left out, except the quantity the platform booked
+// from them (a manual sell that took platform lots).
 import { INDEX_LOT_SIZE } from '../constants';
 
 export interface BookFill { tsym: string; action: 'Buy' | 'Sell'; qty: number; price: number; orderId?: string; at?: number }
 
 export const RUPEES_PER_LOT_TOLERANCE = 1.5;
 
-// kite/ant/prism: realized of one contract's day from its totals (same split as `status net`).
-function dayAverage(fills: BookFill[]): number {
-    let bq = 0, bv = 0, sq = 0, sv = 0;
-    for (const f of fills) { if (f.action === 'Buy') { bq += f.qty; bv += f.qty * f.price; } else { sq += f.qty; sv += f.qty * f.price; } }
-    const q = bq - sq;
-    if (q >= 0) { const ab = bq > 0 ? bv / bq : 0; return sq > 0 ? sv - sq * ab : 0; }
-    const as = sq > 0 ? sv / sq : 0; return bq > 0 ? bq * as - bv : 0;
-}
-
-// breeze: FIFO per contract; `fills` must be oldest first. A lot is signed (+ long, - short); an opposite fill consumes the oldest open lots first.
-function fifo(fills: BookFill[]): number {
-    const lots: { q: number; px: number }[] = [];
-    let r = 0;
+// The platform's share of a broker's fills: an order the platform placed counts in full; any other order (the user's own trade in the broker's app) counts
+// only for the quantity the platform booked from it (`bookedQty`, a manual sell that took platform lots) and not at all when it booked nothing.
+export function platformShareOfFills(fills: BookFill[], isPlatformPlaced: (orderId: string) => boolean, bookedQty: (action: 'Buy' | 'Sell', orderId: string) => number): BookFill[] {
+    const left = new Map<string, number>();
+    const out: BookFill[] = [];
     for (const f of fills) {
-        let left = f.qty; const sgn = f.action === 'Buy' ? 1 : -1;
-        while (left > 0 && lots.length && Math.sign(lots[0].q) === -sgn) {
-            const l = lots[0], n = Math.min(left, Math.abs(l.q));
-            r += n * (l.q > 0 ? f.price - l.px : l.px - f.price);
-            l.q -= Math.sign(l.q) * n; left -= n; if (l.q === 0) lots.shift();
-        }
-        if (left > 0) lots.push({ q: sgn * left, px: f.price });
+        if (!(f.qty > 0)) continue;
+        const id = String(f.orderId ?? '');
+        if (!id || isPlatformPlaced(id)) { out.push(f); continue; }
+        const k = `${f.action}|${id}`;
+        const rest = left.get(k) ?? bookedQty(f.action, id);
+        const qty = Math.min(f.qty, Math.max(0, rest));
+        left.set(k, rest - qty);
+        if (qty > 0) out.push({ ...f, qty });
     }
-    return r;
+    return out;
 }
 
-// Broker realized per contract from the day's fills. Returns null for breeze when a row has no usable time (FIFO needs the order).
-export function brokerRealizedByContract(broker: string, fills: BookFill[]): Map<string, number> | null {
-    const by = new Map<string, BookFill[]>();
-    for (const f of fills) { if (!(f.qty > 0)) continue; by.set(f.tsym, [...(by.get(f.tsym) ?? []), f]); }
+export interface OpenLot { tsym: string; quantity: number; price: number; short?: boolean }
+
+// What the platform's open lots cost, per contract (a short lot counts negative: it brought money in).
+export function openCostByContract(lots: OpenLot[]): Map<string, number> {
     const out = new Map<string, number>();
-    for (const [tsym, list] of by) {
-        if (broker === 'breeze') {
-            if (list.some((f) => f.at == null)) return null;
-            out.set(tsym, fifo([...list].sort((a, b) => (a.at! - b.at!))));
-        } else out.set(tsym, dayAverage(list));
-    }
+    for (const l of lots) out.set(l.tsym, (out.get(l.tsym) ?? 0) + (l.short ? -1 : 1) * (Number(l.quantity) || 0) * (Number(l.price) || 0));
+    return out;
+}
+
+// The realized P&L the broker's fills imply for the platform, per contract: sell value - buy value + cost of what is still open.
+export function brokerImpliedRealized(share: BookFill[], platformMap: Map<string, number>, openCost: Map<string, number>): Map<string, number> {
+    const cash = new Map<string, number>();
+    for (const f of share) cash.set(f.tsym, (cash.get(f.tsym) ?? 0) + (f.action === 'Sell' ? 1 : -1) * f.qty * f.price);
+    const out = new Map<string, number>();
+    for (const tsym of new Set<string>([...cash.keys(), ...platformMap.keys()])) out.set(tsym, (cash.get(tsym) ?? 0) + (openCost.get(tsym) ?? 0));
     return out;
 }
 
@@ -70,14 +69,14 @@ export interface RealizedDiff {
     cause: string;
 }
 
-// Contracts where the platform's realized differs from the broker's by more than `tolerancePerLot` x lots (lots = the contract's traded quantity / its lot
+// Contracts where the platform's realized differs from the broker-implied one by more than `tolerancePerLot` x lots (lots = the contract's traded quantity / its lot
 // size, at least 1). `qtyOf` = traded quantity per contract (sold quantity is enough). `explain` supplies the likely cause (default: generic).
 export function compareRealized(
     broker: string,
     brokerMap: Map<string, number>,
     platformMap: Map<string, number>,
     qtyOf: (tsym: string) => number,
-    explain: (tsym: string, diff: number) => string = () => 'average-price / pairing difference, or a manual order outside the platform',
+    explain: (tsym: string, diff: number) => string = () => 'the platform books and the broker fills disagree',
     tolerancePerLot = RUPEES_PER_LOT_TOLERANCE,
 ): RealizedDiff[] {
     const out: RealizedDiff[] = [];
@@ -110,6 +109,6 @@ export function likelyCause(
     }
     if (sellsWithoutClosedRow.length > 0) return `Sell fill(s) ${sellsWithoutClosedRow.join(', ')} are stored but have no closedTrades row (run the sync: repairedClosed)`;
     return diff < 0
-        ? 'every broker fill is stored: the platform paired them to a lower P&L (average-price / pairing difference) or a manual order sits in the broker book'
-        : 'every broker fill is stored: the platform paired them to a higher P&L (average-price / pairing difference) or a booking was duplicated';
+        ? 'every platform fill is stored, but the books show less than the fills\' cash: a sell booked short or at another price, or open lots valued above their buys'
+        : 'every platform fill is stored, but the books show more than the fills\' cash: a booking was duplicated or booked at another price';
 }

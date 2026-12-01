@@ -4,7 +4,7 @@
  * Run: npx tsc, then: MOCK_BROKER=true node ./dist/test/realizedReconcile.test.js
  */
 process.env.MOCK_BROKER = 'true';
-import { brokerRealizedByContract, compareRealized, likelyCause, platformRealizedByContract, lotSizeOfTsym } from '../util/realizedReconcile';
+import { platformShareOfFills, openCostByContract, brokerImpliedRealized, compareRealized, likelyCause, platformRealizedByContract, lotSizeOfTsym } from '../util/realizedReconcile';
 import { reconcileBroker, fillsFromBook } from '../tools/reconcileRealized';
 import { orderKey } from '../util/orderKey';
 
@@ -12,13 +12,14 @@ let failed = false;
 function assert(c: boolean, m: string) { console.log(`  ${c ? 'PASS' : 'FAIL'}: ${m}`); if (!c) failed = true; }
 const near = (a: number, b: number) => Math.abs(a - b) < 0.005;
 
-console.log('(1) conventions');
-const F = (action: 'Buy' | 'Sell', qty: number, price: number, at?: number, tsym = 'C') => ({ tsym, action, qty, price, at });
-// day-average: buys 100@10 and 100@20 (avg 15), sell 100@30 -> 1500 (FIFO would say 2000)
-assert(near(brokerRealizedByContract('ant', [F('Buy', 100, 10), F('Buy', 100, 20), F('Sell', 100, 30)])!.get('C')!, 1500), 'ant / kite / prism: day average (1500)');
-assert(near(brokerRealizedByContract('breeze', [F('Buy', 100, 10, 1), F('Buy', 100, 20, 2), F('Sell', 100, 30, 3)])!.get('C')!, 2000), 'breeze: FIFO (2000)');
-assert(brokerRealizedByContract('breeze', [F('Buy', 100, 10), F('Sell', 100, 30, 3)]) === null, 'breeze rows without an order cannot be FIFO-ed: not compared');
-assert(near(brokerRealizedByContract('ant', [F('Sell', 100, 30), F('Buy', 100, 10)])!.get('C')!, 2000), 'a short round trip (sold first): bought qty x (avg sell - avg buy)');
+console.log('(1) the platform\'s share of the fills and the cash identity');
+const F = (action: 'Buy' | 'Sell', qty: number, price: number, orderId: string, tsym = 'C') => ({ tsym, action, qty, price, orderId });
+const book = [F('Buy', 100, 10, 'P1'), F('Buy', 100, 20, 'P2'), F('Sell', 100, 30, 'P3'), F('Buy', 100, 55, 'M1'), F('Sell', 150, 60, 'M2')];
+const mineOnly = platformShareOfFills(book, (id) => id.startsWith('P'), () => 0);
+assert(mineOnly.length === 3, 'a manual order the platform booked nothing from is left out');
+assert(platformShareOfFills(book, (id) => id.startsWith('P'), (_a, id) => (id === 'M2' ? 50 : 0)).find((f) => f.orderId === 'M2')!.qty === 50, 'a manual sell counts for the quantity booked from it');
+const implied = brokerImpliedRealized(mineOnly, new Map([['C', 2000]]), openCostByContract([{ tsym: 'C', quantity: 100, price: 20 }]));
+assert(near(implied.get('C')!, 2000), 'sells - buys + open cost: any pairing of buys and sells agrees');
 assert(lotSizeOfTsym('NIFTY01DEC26P25700') === 65 && lotSizeOfTsym('SENSEX26D0185000CE') === 20 && lotSizeOfTsym('RELIANCE26DECCE') === 1, 'lot sizes');
 
 console.log('(2) comparison and tolerance');

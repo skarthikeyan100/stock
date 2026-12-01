@@ -30,7 +30,7 @@ import { isWithinTradingWindow } from '../../util/marketHours';
 import { exchangeForTsym } from '../../util/underlyings';
 import { isGlobalMaxProfitLatched } from '../../strategy/globalMaxProfitLatch';
 import type { BrokerName } from '../../util/brokerName';
-import { brokerRealizedByContract, platformRealizedByContract, compareRealized, likelyCause, type BookFill } from '../../util/realizedReconcile';
+import { platformShareOfFills, openCostByContract, brokerImpliedRealized, platformRealizedByContract, compareRealized, likelyCause, type BookFill, type OpenLot } from '../../util/realizedReconcile';
 import { orderKey, orderKeyOf, orderIdFilter, stampOrderKey, noteOrderId } from '../../util/orderKey';
 
 // One row of a broker's position list, normalised across the four brokers (see OrderBookkeeping.readBrokerRows). `tsyms` and `tokens` are every
@@ -2948,10 +2948,12 @@ class OrderBookkeeping {
         return booked;
     }
 
-    // Same-day proof that the platform's closedTrades equal the broker's own realized P&L, per contract (util/realizedReconcile.ts: day-average for kite / ant / prism,
-    // FIFO for breeze, tolerance 1.5 rupees x lots). A contract that differs becomes a `realizedGap` mismatch, logged as an ALERT by the caller with the likely cause:
-    // a dropped fill (no raw Trade doc, with the order-id collision named when another broker holds the same id), a stored Sell with no closedTrades row, or a pairing
-    // difference. Today's rows only; a contract carried over from an earlier day is left out (the broker's day figure cannot match it). Read-only; never throws.
+    // Same-day proof that the platform's books agree with the broker's fills, per contract (util/realizedReconcile.ts: sell value - buy value of the
+    // platform's fills = closed-trade realized - open-lot cost, tolerance 1.5 rupees x lots, whatever the pairing). The user's own orders at the broker are
+    // left out except the quantity the platform booked from them, so a manual trade raises nothing. A contract that differs becomes a `realizedGap` mismatch,
+    // logged as an ALERT by the caller with the likely cause: a dropped fill (no raw Trade doc, with the order-id collision named when another broker holds the
+    // same id), a stored Sell with no closedTrades row, or a duplicated / mis-priced booking. Today's rows only; a contract carried over from an earlier day is
+    // left out. Read-only; never throws.
     async collectRealizedMismatches(broker: BrokerKey, out: EodMismatch[]): Promise<RealizedDiffRow[]> {
         const diffs: RealizedDiffRow[] = [];
         try {
@@ -2961,34 +2963,58 @@ class OrderBookkeeping {
             if (!book) return diffs;
             const day0 = OrderBookkeeping.startOfDay().getTime();
             const todays = book.fills.filter((f) => f.at >= day0);
-            if (broker === 'breeze' && book.untimed.length > 0) { Log.log(`[order] realized check ${broker}: ${book.untimed.length} trade-book row(s) have no fill time, FIFO order unknown - not compared`); return diffs; }
+            if (broker === 'breeze' && book.untimed.length > 0) { Log.log(`[order] realized check ${broker}: ${book.untimed.length} trade-book row(s) have no fill time, today's fills cannot be told apart - not compared`); return diffs; }
             const closed: any[] = await db.collection('closedTrades').find({ broker: OrderBookkeeping.brokerFilter(broker), exitTime: { $gte: OrderBookkeeping.startOfDay() } }).toArray();
-            const carried = new Set(closed.filter((r) => r.entryTime && new Date(r.entryTime).getTime() < day0).map((r) => String(r.tsym)));
+            const open = [...this.trades.map((t) => ({ t, short: false })), ...this.shortTrades.map((t) => ({ t, short: true }))].filter((o) => o.t.broker === broker && Number(o.t.quantity) > 0);
+            const before = (at: unknown) => !!at && new Date(at as any).getTime() < day0;
+            const carried = new Set<string>([...closed.filter((r) => before(r.entryTime)).map((r) => String(r.tsym)), ...open.filter((o) => before(o.t.entryTime)).map((o) => o.t.tsym)]);
             const platformMap = platformRealizedByContract(closed.filter((r) => !carried.has(String(r.tsym))));
             // A Breeze fill may be spelled with an old expiry-less tsym on the platform side: use whichever spelling the platform's rows carry.
-            const spell = (f: { tsym: string; aliases?: string[] }) => (platformMap.has(f.tsym) ? f.tsym : (f.aliases ?? []).find((a) => platformMap.has(a)) ?? f.tsym);
+            const spell = (f: { tsym: string; aliases?: string[]; token?: string }) => {
+                const known = (tsym: string) => platformMap.has(tsym) || open.some((o) => o.t.tsym === tsym);
+                if (known(f.tsym)) return f.tsym;
+                return (f.aliases ?? []).find(known) ?? open.find((o) => f.token != null && o.t.token != null && String(o.t.token) === f.token)?.t.tsym ?? f.tsym;
+            };
             // ANT's trade book names the UNDERLYING ('NIFTY') in tradingSymbol: the contract is its instrument id, resolved through the contract master.
             const contractOf = (f: { tsym: string; token?: string }) => (broker === 'ant' && f.token ? AntContractMaster.getInstance().findByToken(f.token)?.tradingSymbol : undefined) ?? f.tsym;
-            const fills: (BookFill & { key: string })[] = todays.filter((f) => f.qty > 0).map((f) => ({ tsym: spell({ ...f, tsym: contractOf(f) }), action: f.action, qty: f.qty, price: f.price, orderId: f.orderId, at: f.at, key: this.fk(broker, f.orderId) }));
-            const brokerMap = brokerRealizedByContract(broker, fills.filter((f) => !carried.has(f.tsym)));
-            if (!brokerMap) return diffs;
-            const soldQty = (tsym: string) => fills.filter((f) => f.tsym === tsym && f.action === 'Sell').reduce((a, f) => a + f.qty, 0) || fills.filter((f) => f.tsym === tsym).reduce((a, f) => a + f.qty, 0);
+            const fills: BookFill[] = todays.filter((f) => f.qty > 0).map((f) => ({ tsym: spell({ ...f, tsym: contractOf(f) }), action: f.action, qty: f.qty, price: f.price, orderId: f.orderId, at: f.at }));
             const have = await this.mongoFillKeys(broker);
-            const gaps = compareRealized(broker, brokerMap, platformMap, soldQty);
+            if (!have) return diffs;
+            const ids = [...new Set(fills.map((f) => String(f.orderId)))];
+            // Quantity stored per side and order (a short leg's SellToOpen / BuyToClose is a sell / buy).
+            const stored = new Map<string, number>();
+            const sideOf = (action: string) => (/^sell/i.test(action) ? 'Sell' : 'Buy');
+            const docs: any[] = ids.length ? await db.collection('Trade').find({ brokerOrderId: { $in: ids }, broker: OrderBookkeeping.brokerFilter(broker) }).project({ brokerOrderId: 1, brokerOrderKey: 1, broker: 1, action: 1, quantity: 1 }).toArray() : [];
+            for (const d of docs) {
+                const k = `${sideOf(String(d.action))}|${d.brokerOrderKey ?? this.fk(d.broker ?? broker, d.brokerOrderId)}`;
+                stored.set(k, (stored.get(k) ?? 0) + (Number(d.quantity) || 0));
+            }
+            // Which orders are the platform's own: the owner ledger (not marked foreign), this process's placed and tracked orders, a triggered GTT's order.
+            const owners = await loadOrderOwners(ids, broker);
+            const foreign = new Set((await loadOrderOwnerRows(ids, broker)).filter((r) => r.foreign === true).map((r) => String(r.orderId)));
+            const own = await this.clientOwnOrderTest(broker);
+            const extraOwn = this.extraOwnOrderTests.get(broker);
+            let gttOwn = new Set<string>();
+            if (broker === 'kite' && this.gttSupport) { try { gttOwn = await this.gttSupport.exitOrderIds(); } catch { /* the other tests decide */ } }
+            const placed = (id: string) => !foreign.has(id) && !this.foreignBookedIds.has(this.fk(broker, id)) && (owners.has(id) || own(id) || (extraOwn?.(id) ?? false) || gttOwn.has(id));
+            const share = platformShareOfFills(fills.filter((f) => !carried.has(f.tsym)), placed, (action, id) => stored.get(`${action}|${this.fk(broker, id)}`) ?? 0);
+            const openCost = openCostByContract(open.map((o): OpenLot => ({ tsym: o.t.tsym, quantity: Number(o.t.quantity), price: Number(o.t.price), short: o.short })));
+            const soldQty = (tsym: string) => share.filter((f) => f.tsym === tsym && f.action === 'Sell').reduce((a, f) => a + f.qty, 0) || share.filter((f) => f.tsym === tsym).reduce((a, f) => a + f.qty, 0);
+            const gaps = compareRealized(broker, brokerImpliedRealized(share, platformMap, openCost), platformMap, soldQty);
             for (const g of gaps) {
-                const mine = fills.filter((f) => f.tsym === g.tsym);
+                const mine = share.filter((f) => f.tsym === g.tsym);
                 let other = new Set<string>();
                 try {
-                    const ids = [...new Set(mine.map((f) => String(f.orderId)))];
-                    const rows: any[] = ids.length ? await db.collection('Trade').find({ brokerOrderId: { $in: ids }, broker: { $nin: [broker, null] } }).project({ brokerOrderId: 1 }).toArray() : [];
+                    const mineIds = [...new Set(mine.map((f) => String(f.orderId)))];
+                    const rows: any[] = mineIds.length ? await db.collection('Trade').find({ brokerOrderId: { $in: mineIds }, broker: { $nin: [broker, null] } }).project({ brokerOrderId: 1 }).toArray() : [];
                     other = new Set(rows.map((r) => String(r.brokerOrderId)));
                 } catch { /* evidence only */ }
                 const storedSell = (await db.collection('Trade').find({ tsym: g.tsym, action: 'Sell', broker: OrderBookkeeping.brokerFilter(broker), entryTime: { $gte: OrderBookkeeping.startOfDay() } }).project({ quantity: 1 }).toArray()).reduce((a: number, r: any) => a + (Number(r.quantity) || 0), 0);
                 const closedQty = closed.filter((r) => String(r.tsym) === g.tsym).reduce((a, r) => a + (Number(r.quantity) || 0), 0);
                 const sellsNoRow = storedSell > closedQty ? [`stored sell qty ${storedSell} > closed qty ${closedQty}`] : [];
-                const cause = likelyCause(mine, have?.keys ?? new Set(), (id) => this.fk(broker, id), other, g.diff, sellsNoRow);
+                const cause = likelyCause(mine, new Set([...have.keys, ...stored.keys()]), (id) => this.fk(broker, id), other, g.diff, sellsNoRow);
                 diffs.push({ ...g, cause });
-                out.push({ kind: 'realizedGap', broker, tsym: g.tsym, note: `broker realized ${g.brokerRealized.toFixed(2)} vs platform closedTrades ${g.platformRealized.toFixed(2)} (platform - broker ${g.diff.toFixed(2)}, tolerance ${g.tolerance.toFixed(2)}): ${cause}` });
+                out.push({ kind: 'realizedGap', broker, tsym: g.tsym, note: `broker fills imply realized ${g.brokerRealized.toFixed(2)} vs platform closedTrades ${g.platformRealized.toFixed(2)} (platform - broker ${g.diff.toFixed(2)}, tolerance ${g.tolerance.toFixed(2)}): ${cause}` });
             }
         } catch (e: any) {
             Log.log(`[order] realized check ${broker} failed (the sync continues):`, e?.message ?? e);

@@ -29,10 +29,11 @@
 # Output is ONE number and nothing else (user's rule 2026-11-26): the net, realized + unrealized summed over the brokers (2 decimals). Each broker uses its OWN convention: kite, ant, prism the DAY-AVERAGE (realized = sold qty x (avg sell - avg buy), unrealized = open qty x (ltp - avg of the open side)), not FIFO); breeze reports the average of its still-open lots, so it is FIFO per contract from its trade book. Kite derives the split from its buy/sell value fields (it reports every pnl as unrealised), ant and prism use their own realized/unrealized fields, breeze (no P&L reported) is derived from its trade book. A proof per broker (total = the broker's own pnl / MtoM / amounts, breeze net quantity and FIFO open-lot average = its positions) or a carried-over contract leaves that broker out and the same line then ends with `(EXCLUDES <broker> (<why>), ...)`. If no broker gives a figure the one line is `ERROR: ...` instead. `net all` is accepted and prints the same.
 # Paper is left out by the BROKER of each trade / position, never by a strategy's current config: a real trade of a strategy that is on paper now stays
 # in BY STRATEGY and BY BROKER (their TOTALs agree), a paper trade never shows, and a paper-only strategy with no real trade has no row.
-# `reconcile` is the same-day proof that the platform's books equal the brokers': per broker and per contract, the broker's own realized P&L (the `net` figures:
-# kite, ant, prism day-average, breeze FIFO, from each broker's trade book) against the platform's closedTrades realized (/strategyPnl?closed=1), listing every contract
-# that differs by more than 1.5 rupees x lots with the likely cause (a fill with no raw Trade doc, an order-id collision with another broker, a Sell with no closedTrades
-# row, a pairing difference). Read-only (dist/tools/reconcileRealized.js; the platform's own 15:45 sync logs the same gaps as `realizedGap` ALERT lines).
+# `reconcile` is the same-day proof that the platform's books agree with the brokers' fills: per broker and per contract, sell value - buy value of the platform's
+# own fills plus the cost of its open lots (from each broker's trade book, /strategyPnl?detail=1) against the platform's closedTrades realized (/strategyPnl?closed=1),
+# listing every contract that differs by more than 1.5 rupees x lots with the likely cause (a fill with no raw Trade doc, an order-id collision with another broker,
+# a Sell with no closedTrades row, a duplicated or mis-priced booking). A pairing difference is not a gap; the user's manual orders are left out except what the
+# platform booked from them. Read-only (dist/tools/reconcileRealized.js; the platform's own 15:45 sync logs the same gaps as `realizedGap` ALERT lines).
 # Usage: scripts/strategy-status.sh [net|users|reconcile] [all] [port]
 #   e.g.  scripts/strategy-status.sh   |  scripts/strategy-status.sh all 3000  |  scripts/strategy-status.sh 3000  |  scripts/strategy-status.sh users  |  scripts/strategy-status.sh users all
 OPENED=today
@@ -49,7 +50,7 @@ status all         the same 3 tables, also trades opened on an earlier day and c
 status users       the real users (emails) who trade from the frontend: BY USER, BY BROKER, OPEN POSITIONS, closed TRADES (opened today)
 status users all   the same, also earlier-day trades
 status net         one number: today's net P&L from the brokers' own books (proof-checked), manual orders included; names any broker it excludes
-status reconcile   per broker and contract: the broker's realized P&L against the platform's closedTrades, every contract that differs (> 1.5 rupees x lots) with the likely cause
+status reconcile   per broker and contract: the platform fills' cash + open cost against the platform's closedTrades (manual orders left out), every contract that differs (> 1.5 rupees x lots) with the likely cause
 status paper       paper-broker strategies (GammaBurst, HighLow on paper): config, paper positions and trades, log lines
 status list        this list
 LIST

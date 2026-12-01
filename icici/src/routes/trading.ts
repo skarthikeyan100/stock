@@ -406,6 +406,7 @@ router.get('/strategyPnl', requireAdmin, async function (req: express.Request, r
                     quantity: Number(t.quantity), price: Number(t.price), ltp: Number.isFinite(ltp) ? ltp : null, liveQuote: marked.get(t)?.live === true,
                     unrealized: Number.isFinite(mark) ? +mark.toFixed(2) : 0,
                     targetPrice: Number(t.targetPrice) > 0 ? Number(t.targetPrice) : null, stopLossPrice: Number(t.stopLossPrice) > 0 ? Number(t.stopLossPrice) : null,
+                    entryTime: t.entryTime ?? null, // the reconcile report leaves a contract carried from an earlier day out
                 };
             }));
             return;
