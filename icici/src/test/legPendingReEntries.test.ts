@@ -57,6 +57,20 @@ async function main() {
     await fourth.restorePendingReEntries();
     assert(!fourth.pendingReEntries.has('tokC'), 'a previous day\'s intents are ignored');
 
+    // A root refill deferred behind an open nested leg is saved, and restored while a nested leg is open.
+    const saver = (new ContinuousStrategy('ContinuousStrategy') as any).legManager;
+    saver.setDeferredRootRefill(intent('tokD'));
+    const doc = store.get('legPendingReEntries:ContinuousStrategy:' + saver.deps.ownerType);
+    assert(doc.deferredRoot?.token === 'tokD', 'a deferred root refill is persisted');
+    const withNested = (new ContinuousStrategy('ContinuousStrategy') as any).legManager;
+    withNested.legsByToken.set('nested', { token: 'nested', isRoot: false, legRef: 'r1' });
+    await withNested.restorePendingReEntries();
+    assert(withNested.deferredRootRefill?.token === 'tokD', 'restored while a nested leg is open');
+    store.set('legPendingReEntries:ContinuousStrategy:' + saver.deps.ownerType, doc);
+    const flat = (new ContinuousStrategy('ContinuousStrategy') as any).legManager;
+    await flat.restorePendingReEntries();
+    assert(!flat.deferredRootRefill, 'not restored without a nested leg: nothing would ever promote it');
+
     console.log(process.exitCode === 1 ? 'SOME TESTS FAILED' : 'ALL TESTS PASSED');
     process.exit(process.exitCode ?? 0);
 }

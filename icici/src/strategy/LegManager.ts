@@ -585,11 +585,11 @@ export class LegManager {
         return result;
     }
 
-    // One document per (user, owner): today's resting refill intents. Fire-and-forget like persistLegLineage.
+    // One document per (user, owner): today's resting refill intents and the root refill deferred behind open nested legs. Fire-and-forget like persistLegLineage.
     private persistPendingReEntries(): void {
         Mongo.getInstance()?.db.collection('legPendingReEntries').replaceOne(
             { userId: this.deps.userId, ownerType: this.deps.ownerType },
-            { userId: this.deps.userId, ownerType: this.deps.ownerType, day: LegManager.latchDay(), intents: Array.from(this.pendingReEntries.values()) },
+            { userId: this.deps.userId, ownerType: this.deps.ownerType, day: LegManager.latchDay(), intents: Array.from(this.pendingReEntries.values()), deferredRoot: this.deferredRootRefill },
             { upsert: true },
         ).catch((e) => Log.log(`[${this.deps.ownerType}] pending re-entry persist failed (continuing without persistence):`, e));
     }
@@ -617,6 +617,18 @@ export class LegManager {
             restored++;
         }
         if (restored > 0) Log.log(`[${this.deps.ownerType}] reconcile: restored ${restored} resting refill intent(s) after restart`);
+        // A deferred root refill is only placed when the last nested leg closes, so it is restored only while one is open (without one nothing
+        // would ever promote it and it would keep the strategy from entering again).
+        const deferred = doc.deferredRoot as PendingReEntry | null | undefined;
+        if (deferred && !this.deferredRootRefill && !this.legsByToken.has(deferred.token) && !this.pendingReEntries.has(deferred.token) && this.hasOpenNestedLegs()) {
+            this.setDeferredRootRefill(deferred);
+            Log.log(`[${this.deps.ownerType}] reconcile: restored the deferred root refill of ${deferred.tsym} after restart`);
+        }
+    }
+
+    private setDeferredRootRefill(intent: PendingReEntry | null): void {
+        this.deferredRootRefill = intent;
+        this.persistPendingReEntries();
     }
 
     private nextLegId(): string {
@@ -1022,7 +1034,7 @@ export class LegManager {
             await this.cancelIntentOrSellBack(intent, `${why} mass close`);
         }
 
-        this.deferredRootRefill = null; // never placed at the broker - just drop the intent
+        if (this.deferredRootRefill) this.setDeferredRootRefill(null); // never placed at the broker - just drop the intent
     }
 
     // Sells the leg's whole remaining quantity. When only part was confirmed sold (PartialSellError) the leg shrinks by that part, and its
@@ -1239,7 +1251,7 @@ export class LegManager {
                     };
                     let placed: boolean;
                     if (leg.isRoot && this.hasOpenNestedLegs()) {
-                        this.deferredRootRefill = intent;
+                        this.setDeferredRootRefill(intent);
                         Log.log(`[${this.deps.ownerType}] Root refill deferred (nested legs still open): ${leg.tsym}`);
                         placed = true;
                     } else {
@@ -1584,7 +1596,7 @@ export class LegManager {
         if (!this.deferredRootRefill) return;
         if (this.hasOpenNestedLegs()) return;
         const intent = this.deferredRootRefill;
-        this.deferredRootRefill = null;
+        this.setDeferredRootRefill(null);
         Log.log(`[${this.deps.ownerType}] Promoting deferred root refill: ${intent.tsym}`);
         await this.placeRefill(intent);
     }
@@ -1810,7 +1822,7 @@ export class LegManager {
         for (const intent of abandoned) unwatchToken(intent.token, this.deps.strategyRef, intent.exchange);
         this.legsByToken.clear();
         this.pendingReEntries.clear();
-        this.deferredRootRefill = null;
+        this.setDeferredRootRefill(null);
         this.capitalGateTripped = false;
         this.maxProfitTripped = false;
         this.maxLossTripped = false;
