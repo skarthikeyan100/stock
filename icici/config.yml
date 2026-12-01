@@ -409,6 +409,21 @@ strategies:
     index: NIFTY
     brokers:
       - kite
+  - type: OptimizedTradeStrategy
+    enabled: false
+    userId: OptimizedTrade-NIFTY
+    skipNearestExpiryOnExpiryDay: true
+    firstSlot: '09:30'
+    lastSlot: '15:10'
+    slotMinutes: 1
+    maxInvestment: 50000
+    momentumThreshold: 5
+    target: 10
+    stopLoss: 10
+    entryTimeoutMinutes: 5
+    index: NIFTY
+    brokers:
+      - kite
   - type: NextWeekStrategy
     enabled: false
     userId: NextWeek-NIFTY

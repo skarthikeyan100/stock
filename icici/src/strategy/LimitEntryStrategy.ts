@@ -96,6 +96,8 @@ export interface State {
     legs: Record<string, Leg>;
     // NiftyChangeStrategy only: Nifty's LTP at the last slot evaluated today, kept here so a restart still has the reference.
     slotPrice?: number | null;
+    // OptimizedTradeStrategy only: the side (CE/PE) the previous slot agreed on today (null = none), durable like slotPrice.
+    slotSide?: string | null;
     // Broker order ids of the sells this strategy's fill handler (or a reconcile that attributed a platform sell) already booked. sellIdsTracked is set only on a state
     // created by code that records them: a state without it is legacy and its reconcile falls back to quantities (see platformSells.ts).
     sellIdsTracked?: boolean;
@@ -301,6 +303,19 @@ export abstract class LimitEntryStrategy extends Strategy {
         this.ensureLoaded();
         if ((this.state.slotPrice ?? null) === price) return;
         this.state.slotPrice = price;
+        this.save();
+    }
+
+    // Durable per-day value used by OptimizedTradeStrategy: the side its previous slot agreed on (null = none recorded today).
+    protected getSlotSide(): string | null {
+        this.ensureLoaded();
+        return this.state.slotSide ?? null;
+    }
+
+    protected setSlotSide(side: string | null): void {
+        this.ensureLoaded();
+        if ((this.state.slotSide ?? null) === side) return;
+        this.state.slotSide = side;
         this.save();
     }
 

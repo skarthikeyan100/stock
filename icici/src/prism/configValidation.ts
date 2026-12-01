@@ -362,7 +362,7 @@ export function validateConfigFile(parsed: any): string[] {
         const requiredByType: Record<string, string[]> = { HourlyStrategy: ['quantity'], ButterflyStrategy: ['quantity', 'targetPoints', 'stopLossPoints'], SimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'priceDiff'], ScaledHedgedStrategy: ['initialQuantity', 'maxInvestment', 'priceDiff'], ExperimentalScaledStrategy: ['initialQuantity', 'maxInvestment', 'priceDiff'] };
         // Strategies that take their target and stop from the global exits: each must be set in the block or in settings (a value or 'none').
         // An absent key is refused rather than read as "no stop" (strategies/exitRules.ts).
-        if (s.type === 'RuleBasedStrategy' || s.type === 'MomentumAtFixedTimeStrategy' || s.type === 'NextWeekStrategy' || s.type === 'BreakoutStrategy' || s.type === 'HighLowStrategy' || s.type === 'ExpiryStrategy') {
+        if (s.type === 'RuleBasedStrategy' || s.type === 'MomentumAtFixedTimeStrategy' || s.type === 'OptimizedTradeStrategy' || s.type === 'NextWeekStrategy' || s.type === 'BreakoutStrategy' || s.type === 'HighLowStrategy' || s.type === 'ExpiryStrategy') {
             for (const key of ['target', 'stopLoss', ...(s.type === 'RuleBasedStrategy' ? ['maxHoldTimeMinutes'] : [])]) {
                 const set = (o: any) => o?.[key] !== undefined && o?.[key] !== null;
                 if (!set(s) && !set(parsed.settings)) errors.push(`${s.type}.${key} is not set in the block or in settings (give a value, or 'none')`);
@@ -375,6 +375,18 @@ export function validateConfigFile(parsed: any): string[] {
             if (!Array.isArray(s.times) || s.times.some((t: any) => !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(t)))) errors.push(`${s.type}.times must be a list of HH:mm times`);
             // No-gain timeout: minutes after the entry, or 'none' / absent for off. A typo must not silently disable it.
             if (s.noGainTimeoutMinutes !== undefined && s.noGainTimeoutMinutes !== null && s.noGainTimeoutMinutes !== 'none' && !(isNum(s.noGainTimeoutMinutes) && s.noGainTimeoutMinutes > 0)) errors.push(`${s.type}.noGainTimeoutMinutes must be a positive number of minutes or 'none' (got ${JSON.stringify(s.noGainTimeoutMinutes)})`);
+        }
+        if (s.type === 'OptimizedTradeStrategy') {
+            // Sized at runtime from maxInvestment (per broker); a quantity key is not read and must not be set.
+            if (s.quantity !== undefined) errors.push(`${s.type}.quantity is not used - size with maxInvestment (per broker)`);
+            if (!isNum(s.maxInvestment)) errors.push(`${s.type}.maxInvestment is required for an enabled strategy`);
+            for (const key of ['firstSlot', 'lastSlot']) {
+                if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(s[key]))) errors.push(`${s.type}.${key} must be an HH:mm time (got ${JSON.stringify(s[key])})`);
+            }
+            if (!Number.isInteger(s.slotMinutes) || !(s.slotMinutes > 0)) errors.push(`${s.type}.slotMinutes must be a positive whole number of minutes (got ${JSON.stringify(s.slotMinutes)})`);
+            if (!isNum(s.momentumThreshold) || !(s.momentumThreshold >= 0)) errors.push(`${s.type}.momentumThreshold must be a number of points, 0 or more (got ${JSON.stringify(s.momentumThreshold)})`);
+            if (s.noGainTimeoutMinutes !== undefined) errors.push(`${s.type}.noGainTimeoutMinutes is not supported - exits come from target / stopLoss`);
+            if (s.index !== undefined && s.index !== 'NIFTY') errors.push(`${s.type}.index must be NIFTY (got ${JSON.stringify(s.index)})`);
         }
         if (s.type === 'NextWeekStrategy' || s.type === 'BreakoutStrategy') {
             // A fixed quantity per broker (whole lots), not a rupee budget.

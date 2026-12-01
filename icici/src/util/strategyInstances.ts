@@ -9,7 +9,7 @@ import { investmentForBroker } from '../prism/configVocabulary';
 // Types that already fan out over `brokers:` inside one instance (their state is keyed per broker): never expanded.
 export const MULTI_BROKER_TYPES: readonly string[] = [
     'BulkPcrStrategy', 'BulkPcrAutoStartStrategy', 'HourlyStrategy', 'ButterflyStrategy',
-    'TopStockOptionsOpeningGapStrategy', 'RecommendationStrategy', 'NiftyChangeStrategy', 'MomentumAtFixedTimeStrategy',
+    'TopStockOptionsOpeningGapStrategy', 'RecommendationStrategy', 'NiftyChangeStrategy', 'MomentumAtFixedTimeStrategy', 'OptimizedTradeStrategy',
     'NextWeekStrategy', 'BreakoutStrategy', 'GammaBurstStrategy', 'ExpiryStrategy', 'HighLowStrategy',
     'FrontendStrategy', // no brokers at all: never expanded
 ];
