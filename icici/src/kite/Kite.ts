@@ -615,7 +615,8 @@ class Kite {
         entryPrice: number,
         targetPoints: number,
         stopLossPoints: number,
-        lastPrice: number
+        lastPrice: number,
+        stopLimitAtTrigger = false // calculated-stop strategies (util/calculatedStop.ts): the stop leg's limit is the stop price itself, no buffer below it
     ): Promise<number> {
         const targetPrice = roundToTick(entryPrice + targetPoints);
         const stopLossPrice = roundToTick(entryPrice - stopLossPoints);
@@ -631,7 +632,7 @@ class Kite {
             last_price: lastPrice,
             trigger_values: [stopLossPrice, targetPrice],
             orders: [
-                { transaction_type: 'SELL', quantity, order_type: 'LIMIT', product: 'NRML', price: stopLimitPrice(stopLossPrice) },
+                { transaction_type: 'SELL', quantity, order_type: 'LIMIT', product: 'NRML', price: stopLimitAtTrigger ? stopLossPrice : stopLimitPrice(stopLossPrice) },
                 { transaction_type: 'SELL', quantity, order_type: 'LIMIT', product: 'NRML', price: targetPrice },
             ],
         }));
@@ -666,7 +667,8 @@ class Kite {
         quantity: number,
         targetPrice: number,
         stopLossPrice: number,
-        lastPrice: number
+        lastPrice: number,
+        stopLimitAtTrigger = false // see placeTargetStopLossGTT
     ): Promise<void> {
         // Round here too (not just in placeTargetStopLossGTT) - callers (e.g.
         // setTargetStopLoss) compute these from trade.price +/- points
@@ -684,7 +686,7 @@ class Kite {
             last_price: lastPrice,
             trigger_values: [stopLossPrice, targetPrice],
             orders: [
-                { transaction_type: 'SELL', quantity, order_type: 'LIMIT', product: 'NRML', price: stopLimitPrice(stopLossPrice) },
+                { transaction_type: 'SELL', quantity, order_type: 'LIMIT', product: 'NRML', price: stopLimitAtTrigger ? stopLossPrice : stopLimitPrice(stopLossPrice) },
                 { transaction_type: 'SELL', quantity, order_type: 'LIMIT', product: 'NRML', price: targetPrice },
             ],
         }));

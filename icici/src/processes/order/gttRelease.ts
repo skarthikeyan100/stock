@@ -10,6 +10,7 @@ import * as exitMonitor from './exitMonitor';
 import { findPendingOrdersForSymbol } from './pendingLimitOrders';
 import { gttIdsOf, forgetGttIds, pollGttFills, isReprotecting, isGttGoneError, settleGtts } from './kiteExecutor';
 import { defaultFreezeQty } from './chunkedOrder';
+import { usesCalculatedStop } from '../../util/calculatedStop';
 
 // A Kite GTT bypasses the never-short guard: live beside a platform sell of the same position it can sell the quantity a second time (live
 // 2026-11-27 10:18:03-10:18:11: the max-profit lock sell rested for 8 s while GTT 346629657 stayed active). The rule, for EVERY platform sell
@@ -105,7 +106,7 @@ export async function modifyPositionGtts(userId: string, row: Trade, target: num
     const kite = Kite.getInstance();
     const exchange = exchangeForTsym(row.tsym);
     const last = row.lastTradePrice || row.price;
-    const modify = (id: number, quantity: number) => kite.modifyTargetStopLossGTT(id, row.tsym, exchange, quantity, target, stop, last);
+    const modify = (id: number, quantity: number) => kite.modifyTargetStopLossGTT(id, row.tsym, exchange, quantity, target, stop, last, usesCalculatedStop(userId));
     const busy = kiteSellBusy(userId, row.tsym);
     // One GTT and no sell open: it is the only thing that can sell, so it covers the whole position (a fired one is refused by Kite's modify).
     if (ids.length === 1 && !busy) { await modify(ids[0], row.quantity); return; }

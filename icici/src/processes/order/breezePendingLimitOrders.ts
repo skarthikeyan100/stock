@@ -75,6 +75,8 @@ export const breezeRestingSells = tracker.restingSells;
 export const trackPendingBreezeLimitOrder = tracker.track;
 export const setPendingBreezeLimitOrderPrice = tracker.setPrice;
 export const setPendingBreezeLimitOrderLock = tracker.setLocked;
+export const setPendingBreezeLimitOrderStop = tracker.setStop;
+export const stopPriceOfOrder = tracker.stopPriceOf;
 // Called after an explicit cancel (cancelOrderOnBreeze) so the poll doesn't keep polling an order we just told the broker to drop.
 export const untrackPendingBreezeLimitOrder = tracker.untrack;
 export const beginCancelOfBreezePendingLimitOrders = tracker.beginCancel;

@@ -81,6 +81,9 @@ export interface Leg {
     halfTrail?: HalfTrailState; // half sold at the target by a resting limit, the rest trailed (see halfTrail.ts); set by placeHalfTrailExit
     checkpoint?: CheckpointState; // half sold at market on a 5-minute option candle close at the checkpoint, stop of the rest moved (see checkpointTrail.ts); set by placeCheckpointExit
     closing?: boolean; // an EOD/stop close is in flight or done - never started twice
+    // A calculated stop has triggered (stopRestsAtPrice): a limit sell at `price` is to rest until filled; `covered` = the filled quantity it was
+    // last placed for. Saved before the order goes out: no target sell is placed over it, also after a restart.
+    stopSell?: { price: number; covered: number };
     outcomeRecorded?: boolean;
 }
 
@@ -242,6 +245,9 @@ export abstract class LimitEntryStrategy extends Strategy {
             return false;
         }
     }
+
+    // True = a triggered stop is a limit sell at the stop price that rests until filled (restStop), not a market-priced close.
+    protected stopRestsAtPrice(): boolean { return false; }
 
     // ---- helpers for subclasses ----
 
@@ -723,6 +729,7 @@ export abstract class LimitEntryStrategy extends Strategy {
             if (leg.checkpoint) await this.onCheckpointTick(leg, quote.ltp);
             if (leg.closing || !leg.stop) continue;
             if (quote.ltp > 0 && quote.ltp <= leg.stop) {
+                if (this.stopRestsAtPrice()) { await this.restStop(leg, quote.ltp); continue; } // silent once it rests
                 Log.log(`[${this.logTag}] STOP hit on ${leg.broker} ${leg.tsym}: ltp ${quote.ltp} <= ${leg.stop}`);
                 await this.closeLeg(leg, 'stop loss');
             }
@@ -756,6 +763,11 @@ export abstract class LimitEntryStrategy extends Strategy {
             leg.filledQty += bookQty;
             leg.boughtValue += bookQty * price;
             if (leg.status === 'resting' || leg.status === 'placing') leg.status = 'filled';
+            // The rest of the entry filled after the stop sell had sold the earlier part: held again, so the stop retries and the EOD close see it.
+            if (this.stopRestsAtPrice() && leg.status === 'closed' && leg.soldQty < leg.filledQty) {
+                leg.status = 'filled';
+                if (leg.stop) this.armSelfStop(leg);
+            }
             if (leg.exit && leg.filledQty > leg.qty) Log.log(`[${this.logTag}] ALERT: ${leg.broker} ${leg.tsym}: a late entry fill took the position to ${leg.filledQty} (ordered ${leg.qty}) - extending the exit over the extra`);
             this.save();
             await this.protectFilled(leg);
@@ -978,6 +990,7 @@ export abstract class LimitEntryStrategy extends Strategy {
     // cancelled at end of day). The first fill places the exit; later fills top it up.
     private async protectFilled(leg: Leg): Promise<void> {
         if (leg.closing || leg.filledQty <= 0) return;
+        if (leg.stopSell) { await this.restStop(leg); return; } // the stop has triggered: a later fill joins the stop sell, never a target sell
         if (!leg.exit) {
             await this.entryComplete(leg);
         } else if ((leg.exitQty ?? 0) < leg.filledQty) {
@@ -1122,13 +1135,46 @@ export abstract class LimitEntryStrategy extends Strategy {
         return true;
     }
 
+    // The calculated stop of a held leg (stopRestsAtPrice): the order side cancels the other resting sells and rests the open quantity as a limit
+    // sell at the stop price (order/stopSell.ts). Nothing waits for the fill; the leg closes when it is delivered. Calls after it rests do nothing
+    // unless more has filled; a failed placement is retried with back-off. After the end-of-day close is due, that close owns the exit.
+    private restingStops = new Set<Leg>();
+    private stopGuard = new TripGuard();
+    protected async restStop(leg: Leg, ltp?: number): Promise<void> {
+        if (leg.closing || this.restingStops.has(leg) || leg.soldQty >= leg.filledQty || isPastEodClose()) return;
+        if (leg.stopSell && leg.stopSell.covered >= leg.filledQty) return;
+        const price = leg.stop ?? leg.stopSell?.price;
+        const guardKey = `${leg.broker}|${leg.tsym}`;
+        if (price === undefined || !(price > 0) || !this.stopGuard.due(guardKey)) return;
+        this.restingStops.add(leg);
+        try {
+            if (!leg.stopSell) {
+                Log.log(`[${this.logTag}] STOP hit on ${leg.broker} ${leg.tsym}${ltp !== undefined ? `: ltp ${ltp} <= ${price}` : ''} - a limit sell at ${price} rests until filled (not re-priced)`);
+                leg.stopSell = { price, covered: 0 };
+                leg.exit = 'self';
+                this.save();
+            }
+            const filled = leg.filledQty;
+            const r = await OrderClient.getInstance().restStopSell(this.userId, { broker: leg.broker as any, tradingSymbol: leg.tsym, price });
+            leg.stopSell = { price, covered: filled };
+            this.stopGuard.forget(guardKey);
+            Log.log(`[${this.logTag}] ${leg.broker} ${leg.tsym}: stop sell resting for ${r.restingQuantity} (${r.placedQuantity} placed now) @ ${price}`);
+        } catch (e: any) {
+            const n = this.stopGuard.fail(guardKey);
+            if (this.stopGuard.shouldLogFailure(n)) Log.log(`[${this.logTag}] ALERT: ${leg.broker} ${leg.tsym}: the stop sell at ${price} could not be placed (failure ${n}), retrying with back-off: ${e?.message ?? e}`);
+        } finally {
+            this.restingStops.delete(leg);
+        }
+        this.save();
+    }
+
     // Takes a held leg off the book at market: removes the protection first (a surviving GTT could sell a flat account later), then
     // the resting target sell, then sells what is still held.
     // A failed close is retried after 5/10/20/40/60 s, not on every tick/housekeeping pass (live 2026-11-20: a never-short refusal looped twice a second
     // elsewhere); the ALERT is logged on the 1st failure and every 10th.
     private closeGuard = new TripGuard();
     protected async closeLeg(leg: Leg, why: string): Promise<void> {
-        if (leg.closing || leg.status !== 'filled') return;
+        if (leg.closing || leg.status !== 'filled' || this.restingStops.has(leg)) return;
         const guardKey = `${leg.broker}|${leg.tsym}`;
         if (!this.closeGuard.due(guardKey)) return;
         leg.closing = true;
@@ -1182,7 +1228,9 @@ export abstract class LimitEntryStrategy extends Strategy {
             // Only once every share of the entry has arrived is the leg's size final: exit placement and the EOD close use it.
             // Exit placement and its top-up need only SOME fill (every filled share is protected as it arrives); the EOD close waits for the
             // final size so it never sells while the entry could still fill.
-            if (leg.status === 'filled' && leg.filledQty > 0 && !leg.closing) {
+            if (leg.stopSell) {
+                await this.restStop(leg); // retries a failed placement and covers later fills; does nothing while the stop sell rests
+            } else if (leg.status === 'filled' && leg.filledQty > 0 && !leg.closing) {
                 if (!leg.exit && leg.exitRetryAt !== -1 && (leg.exitRetryAt ?? 0) <= now) await this.tryPlaceExit(leg);
                 else if (leg.exit && (leg.exitQty ?? 0) < leg.filledQty) await this.topUp(leg);
             }

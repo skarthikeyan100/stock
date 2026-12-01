@@ -13,6 +13,10 @@ export interface TrackerHandle {
     all(): { orderId: string; userId: string; tradingSymbol: string; action: 'Buy' | 'Sell'; quantity: number; exchange: OptionExchange; cancelAfter?: number }[];
     /** Marks a resting sell as lock profits' own, at its locked price. */
     setLocked(orderId: string, price: number): void;
+    /** Marks a resting sell as a calculated-stop sell (order/stopSell.ts). Absent on the paper book (its sells count by price there). */
+    setStop?(orderId: string, price: number): void;
+    /** The price of a stop sell, also after it left the book; undefined for any other order. */
+    stopPriceOf?(orderId: string): number | undefined;
     load(): Promise<void>;
     poll(): Promise<void>;
     onCancelled(listener: CancelledListener): void;
@@ -21,10 +25,10 @@ export interface TrackerHandle {
 }
 
 export const TRACKERS: Record<TrackerBroker, TrackerHandle> = {
-    kite: { setLocked: kite.setPendingLimitOrderLock, find: kite.findPendingOrdersForSymbol, all: kite.allPendingOrders, load: kite.loadPendingLimitOrdersFromMongo, poll: kite.pollPendingLimitOrders, onCancelled: kite.onCancelled, isHeld: kite.isHeldKiteOrder },
-    breeze: { setLocked: breeze.setPendingBreezeLimitOrderLock, find: breeze.findPendingOrdersForSymbol, all: breeze.allPendingOrders, load: breeze.loadPendingBreezeLimitOrdersFromMongo, poll: breeze.pollPendingBreezeLimitOrders, onCancelled: breeze.onCancelled, isHeld: breeze.isHeldBreezeOrder },
-    ant: { setLocked: ant.setPendingAntLimitOrderLock, find: ant.findPendingOrdersForSymbol, all: ant.allPendingOrders, load: ant.loadPendingAntLimitOrdersFromMongo, poll: ant.pollPendingAntLimitOrders, onCancelled: ant.onCancelled, isHeld: ant.isHeldAntOrder },
-    prism: { setLocked: prism.setPendingPrismLimitOrderLock, find: prism.findPendingOrdersForSymbol, all: prism.allPendingOrders, load: prism.loadPendingPrismLimitOrdersFromMongo, poll: prism.pollPendingPrismLimitOrders, onCancelled: prism.onCancelled, isHeld: prism.isHeldPrismOrder },
+    kite: { setLocked: kite.setPendingLimitOrderLock, setStop: kite.setPendingLimitOrderStop, stopPriceOf: kite.stopPriceOfOrder, find: kite.findPendingOrdersForSymbol, all: kite.allPendingOrders, load: kite.loadPendingLimitOrdersFromMongo, poll: kite.pollPendingLimitOrders, onCancelled: kite.onCancelled, isHeld: kite.isHeldKiteOrder },
+    breeze: { setLocked: breeze.setPendingBreezeLimitOrderLock, setStop: breeze.setPendingBreezeLimitOrderStop, stopPriceOf: breeze.stopPriceOfOrder, find: breeze.findPendingOrdersForSymbol, all: breeze.allPendingOrders, load: breeze.loadPendingBreezeLimitOrdersFromMongo, poll: breeze.pollPendingBreezeLimitOrders, onCancelled: breeze.onCancelled, isHeld: breeze.isHeldBreezeOrder },
+    ant: { setLocked: ant.setPendingAntLimitOrderLock, setStop: ant.setPendingAntLimitOrderStop, stopPriceOf: ant.stopPriceOfOrder, find: ant.findPendingOrdersForSymbol, all: ant.allPendingOrders, load: ant.loadPendingAntLimitOrdersFromMongo, poll: ant.pollPendingAntLimitOrders, onCancelled: ant.onCancelled, isHeld: ant.isHeldAntOrder },
+    prism: { setLocked: prism.setPendingPrismLimitOrderLock, setStop: prism.setPendingPrismLimitOrderStop, stopPriceOf: prism.stopPriceOfOrder, find: prism.findPendingOrdersForSymbol, all: prism.allPendingOrders, load: prism.loadPendingPrismLimitOrdersFromMongo, poll: prism.pollPendingPrismLimitOrders, onCancelled: prism.onCancelled, isHeld: prism.isHeldPrismOrder },
     paper: PAPER_TRACKER, // in-memory book (paperExecutor.ts): nothing to load or poll
 };
 

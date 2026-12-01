@@ -371,6 +371,11 @@ class OrderClient {
     }
 
 
+    // The stop of a calculated-stop strategy: the open quantity rests as a limit sell at `price` (order/stopSell.ts). Returns without waiting for a fill.
+    async restStopSell(userId: string, payload: { broker: BrokerName; tradingSymbol: string; price: number }): Promise<{ restingQuantity: number; placedQuantity: number; orderIds: string[] }> {
+        return this.call('restStopSell', userId, payload, OrderClient.CHUNKED_ORDER_TIMEOUT_MS);
+    }
+
     async cancelRestingLimitSells(userId: string, payload: { tradingSymbol: string; broker: BrokerName }): Promise<{ filledQty: number; cancelFailed: boolean }> {
         return this.call('cancelRestingLimitSells', userId, payload);
     }
@@ -484,7 +489,7 @@ class OrderClient {
     // Broker-uniform query of this app's own pending-order trackers for a given tsym,
     // filtered to SELL orders only (see orderProtocol.ts's 'getPendingSells' comment).
     // `price` is the resting limit price (absent for an order tracked without one).
-    async getPendingSells(userId: string, broker: string, tradingSymbol: string): Promise<{ quantity: number; price?: number }[]> {
+    async getPendingSells(userId: string, broker: string, tradingSymbol: string): Promise<{ quantity: number; price?: number; stop?: boolean }[]> {
         return this.call('getPendingSells', userId, { broker, tradingSymbol });
     }
 

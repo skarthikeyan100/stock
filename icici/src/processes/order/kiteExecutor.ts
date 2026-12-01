@@ -15,7 +15,8 @@ import bookkeeping from './bookkeeping';
 import { pickContractByPremium } from './priceRangeContract';
 import * as exitMonitor from './exitMonitor';
 import { estimateOptionPrice, estimateOptionPricesBatch } from './antExecutor';
-import { setPendingLimitOrderPrice, trackPendingLimitOrder, untrackPendingLimitOrder, findPendingOrdersForSymbol, isTrackedPendingOrder, beginCancelOfPendingLimitOrders, endCancelOfPendingLimitOrders, silenceListenersOfPendingLimitOrders, awaitKiteBuy } from './pendingLimitOrders';
+import { setPendingLimitOrderPrice, trackPendingLimitOrder, untrackPendingLimitOrder, findPendingOrdersForSymbol, isTrackedPendingOrder, beginCancelOfPendingLimitOrders, endCancelOfPendingLimitOrders, silenceListenersOfPendingLimitOrders, awaitKiteBuy, setPendingLimitOrderStop } from './pendingLimitOrders';
+import { usesCalculatedStop } from '../../util/calculatedStop';
 import { BUY_FILL_WAIT } from '../../util/fillWait';
 import { BuyRequest, cancelOrderWithFillRecheck, OrderAlreadyFilledError, emptyExitTrade } from './BrokerExecutor';
 import { exchangeForTsym } from '../../util/underlyings';
@@ -421,7 +422,7 @@ async function buyOneContractOnKite(userId: string, tradingSymbol: string, commo
 }
 
 // A restart restores a position's target / stop from its newest Buy document (bookkeeping.restoreOpenTradesForTsym): an edit is stored there.
-function persistExitLevels(trade: Trade): void {
+export function persistExitLevels(trade: Trade): void {
     const db = Mongo.getInstance()?.db;
     const broker = trade.broker ?? 'kite';
     if (!db || !trade.tsym || broker === 'paper') return;
@@ -993,7 +994,7 @@ function adoptUntrackedGtts(liveGtts: any[]): void {
     for (const t of bookkeeping.trades.filter(needsGttAdoption)) {
         gttAdoptTried.add(adoptKey(t));
         let matches = liveGtts.filter((g: any) => g?.condition?.tradingsymbol === t.tsym && (g.status === 'active' || g.status === 'triggered')
-            && !owned.has(g.id) && Number(g.orders?.[0]?.quantity) === t.quantity);
+            && !owned.has(g.id) && !handedOverGtts.has(g.id) && Number(g.orders?.[0]?.quantity) === t.quantity);
         if (matches.length > 1 && t.targetPrice != null && t.stopLossPrice != null) {
             // Two users on one contract with the same quantity (a mirror pair) is normal: tell the GTTs apart by this leg's own stop/target pair.
             const want = [Number(t.stopLossPrice), Number(t.targetPrice)].sort((a, b) => a - b);
@@ -1013,6 +1014,40 @@ function adoptUntrackedGtts(liveGtts: any[]): void {
         Log.log(`[order] GTT poll: adopted live GTT ${matches[0].id} (${matches[0].status}) for ${t.tsym} (${t.user}) - broker owns its exit, exitMonitor watch-only`);
         if (matches[0].status === 'active' && t.token) exitMonitor.registerTrade(t, exchangeForTsym(t.tsym), 'kite', true);
     }
+}
+
+// A calculated-stop strategy's GTT (util/calculatedStop.ts) places its sell as a limit at the stop (or target) price, which can stay unfilled.
+// Once that order exists and is not complete it goes on the pending-order tracker like any resting sell - fills are booked by its poll, the end of
+// day and every other exit can cancel it, no second sell is placed beside it - and the spent GTT leaves the row. A stop-leg order is marked as the
+// stop sell; after a target-leg order the OCO stop is gone, so the in-app monitor holds the stop. A GTT whose order was refused outright leaves the
+// stop to the monitor as well. Returns true when the GTT was dealt with here.
+const handedOverGtts = new Set<number>(); // fired GTTs already handed over: never adopted onto a row again (this process)
+async function handOverFiredGttSell(trade: TradeRow, gtt: any, orders: any[]): Promise<boolean> {
+    const results: any[] = (gtt.orders ?? []).map((x: any) => x?.result?.order_result).filter(Boolean);
+    if (results.length === 0) return false;
+    const ids = results.map((r) => r.order_id).filter((x) => x != null && x !== '').map(String);
+    const entryMs = trade.entryTime ? new Date(trade.entryTime).getTime() : 0;
+    const order = orders.find((o: any) => ids.includes(String(o.order_id)) && o.tradingsymbol === trade.tsym && o.transaction_type === 'SELL');
+    const refused = ids.length === 0 && results.every((r) => /fail|reject/i.test(String(r.status)));
+    if (!refused && (!order || order.status === 'COMPLETE' || new Date(order.order_timestamp).getTime() < entryMs)) return false;
+    const firedId = gtt.id as number;
+    handedOverGtts.add(firedId);
+    const exchange = exchangeForTsym(trade.tsym);
+    let stopOrder = false;
+    if (order) {
+        const orderId = String(order.order_id);
+        const price = Number(order.price);
+        stopOrder = trade.stopLossPrice != null && price <= trade.stopLossPrice + 0.025;
+        bookkeeping.markGttExit('kite', orderId, firedId);
+        if (!isTrackedPendingOrder(orderId)) trackPendingLimitOrder({ orderId, userId: trade.user, tradingSymbol: trade.tsym, instrumentToken: String(trade.token), quantity: Number(order.quantity), exchange, action: 'Sell', price });
+        if (stopOrder) setPendingLimitOrderStop(orderId, price);
+        Log.log(`[order] GTT ${firedId} of ${trade.tsym} (${trade.user}) fired: its ${stopOrder ? 'stop' : 'target'} sell ${orderId} @ ${price} is not filled yet - tracked as a resting sell until it fills`);
+    } else {
+        Log.log(`[order] ALERT: GTT ${firedId} of ${trade.tsym} (${trade.user}) fired but Kite refused its sell - the in-app monitor holds stop ${trade.stopLossPrice}`);
+    }
+    await forgetGttIds(trade, [firedId]);
+    if (!stopOrder && trade.token) exitMonitor.registerTrade(trade, exchange, 'kite', gttIdsOf(trade).length > 0);
+    return true;
 }
 
 // ---- Loss-budget re-protection of a merged position (add-more / several fills) ---------------------------------------------------------
@@ -1368,6 +1403,7 @@ export async function bookFiredGtt(trade: TradeRow, gtt: any, readOrders: () => 
         sellFill = free.sort((a: any, b: any) => dist(a) - dist(b))[0];
     }
     if (!sellFill) {
+        if (!orphan && usesCalculatedStop(trade.user) && await handOverFiredGttSell(trade, gtt, orders)) return false;
         // Triggered but the exit order isn't COMPLETE yet (or not visible): retry next poll rather than
         // booking a guessed exit.
         Log.log(`[order] GTT poll: ${trade.tsym} (${trade.user}) GTT ${firedId} triggered but no completed sell order yet - will retry`);

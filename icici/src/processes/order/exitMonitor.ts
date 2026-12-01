@@ -5,6 +5,7 @@ import configService from '../../prism/ConfigService';
 import { BROKER_TO_FEED_SOURCE, DEFAULT_FEED_SOURCE } from '../../ipc/feedSource';
 import { exchangeForTsym } from '../../util/underlyings';
 import type { BrokerName } from '../../util/brokerName';
+import { usesCalculatedStop } from '../../util/calculatedStop';
 
 // In-app target/SL exit monitoring, for trades placed with useGTT=false (see
 // bookkeeping.getUserUseGTT / kiteExecutor.finalizeEntry, antExecutor.finalizeEntry).
@@ -93,6 +94,14 @@ const PRICE_NOTIFY_THROTTLE_MS = 500; // caps SSE broadcast rate regardless of t
 
 export function onExit(broker: Broker, handler: ExitHandler): void {
     exitHandlers.set(broker, handler);
+}
+
+// The stop of a calculated-stop strategy (util/calculatedStop.ts) is not squared off at market: this handler rests a limit sell at the stop price
+// (order/stopSell.ts, wired by orderProcess.ts). It returns without waiting for the fill and the watch stays off, so nothing re-prices it.
+type StopRestHandler = (trade: Trade, broker: Broker, price: number) => Promise<void>;
+let stopRestHandler: StopRestHandler | undefined;
+export function onStopRest(handler: StopRestHandler): void {
+    stopRestHandler = handler;
 }
 
 // Called ONCE (not per tick) when a squareoff is refused because the broker holds nothing sellable: the broker already closed the position
@@ -344,9 +353,13 @@ export async function handleOptionTick(quote: OptionQuote): Promise<void> {
         // fails below, this entry is re-registered in the catch block so a
         // future tick can retry it - see the comment there (bug-04).
         unregisterTradeInternal(trade.user, trade.token, broker, true);
-        Log.log(`[order] exitMonitor triggering squareoff for ${trade.tsym} (${trade.user}, ${broker}): ltp=${quote.ltp} hit=${hitTarget ? 'target' : hardHit ? 'loss-budget hard stop ' + hardStop : 'stopLoss'}`);
+        const restAt = hitStopLoss && usesCalculatedStop(trade.user) ? (aggregate?.stopLossPrice ?? trade.stopLossPrice ?? hardStop) : undefined;
+        Log.log(restAt !== undefined
+            ? `[order] exitMonitor: stop hit for ${trade.tsym} (${trade.user}, ${broker}): ltp=${quote.ltp} - resting a limit sell at the calculated stop ${restAt}, left open until filled`
+            : `[order] exitMonitor triggering squareoff for ${trade.tsym} (${trade.user}, ${broker}): ltp=${quote.ltp} hit=${hitTarget ? 'target' : hardHit ? 'loss-budget hard stop ' + hardStop : 'stopLoss'}`);
 
-        const exitHandler = exitHandlers.get(broker);
+        const exitHandler: ExitHandler | undefined = restAt === undefined ? exitHandlers.get(broker)
+            : stopRestHandler && ((t) => stopRestHandler!(t, broker, restAt));
         if (!exitHandler) {
             Log.log(`[order] exitMonitor has no exit handler registered for broker '${broker}' - cannot square off`, trade.tsym);
             continue;
@@ -392,7 +405,8 @@ export async function handleOptionTick(quote: OptionQuote): Promise<void> {
             const delay = retryDelayMs(state.attempts);
             state.nextAt = Date.now() + delay;
             retryGate.set(key, state);
-            Log.log(`[order] ALERT: exitMonitor squareoff failed for ${trade.tsym} (${trade.user}, ${broker}), attempt ${state.attempts} - retrying in ${delay / 1000}s:`, (e as any)?.message ?? e);
+            // A stop sell that cannot be placed is retried the same way, but alerted only on the first 3 attempts and every 10th.
+            if (restAt === undefined || state.attempts <= 3 || state.attempts % 10 === 0) Log.log(`[order] ALERT: exitMonitor squareoff failed for ${trade.tsym} (${trade.user}, ${broker}), attempt ${state.attempts} - retrying in ${delay / 1000}s:`, (e as any)?.message ?? e);
             // The failed exit may have removed a Kite position's GTTs ahead of its sell (gttRelease.ts): with no broker exit left, watch it actively.
             const gttGone = broker === 'kite' && trade.gttTriggerId == null && aggregateResolver?.(trade, broker)?.gttTriggerId == null;
             registerTradeInternal(trade, exchange, broker, watchOnly && !gttGone, true);

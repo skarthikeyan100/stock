@@ -5,7 +5,8 @@ import { roundToTick } from '../../util/tick';
 import bookkeeping from './bookkeeping';
 import * as exitMonitor from './exitMonitor';
 import { exchangeForTsym } from '../../util/underlyings';
-import { persistGttTriggerId, isGttGoneError, gttIdsOf } from './kiteExecutor';
+import { persistGttTriggerId, persistExitLevels, isGttGoneError, gttIdsOf, settleGtts } from './kiteExecutor';
+import { usesCalculatedStop } from '../../util/calculatedStop';
 import { withGttSellLock, kiteSellBusy, modifyPositionGtts } from './gttRelease';
 import type { BrokerName } from '../../util/brokerName';
 
@@ -42,6 +43,8 @@ export async function attachProtection(
     trade.targetPrice = target;
     trade.stopLossPrice = stop;
     trade.targetPoints = roundToTick(target - entry);
+    // Kept on the Buy document: after a restart the in-app monitor must still hold this stop (and recognise a stop sell already resting).
+    if (usesCalculatedStop(userId)) persistExitLevels(trade);
 
     if (broker === 'kite' && bookkeeping.getUserUseGTT(userId)) {
         // Under the lock every platform sell takes: none can be placed between the check and the new GTT.
@@ -55,7 +58,7 @@ export async function attachProtection(
                     await modifyPositionGtts(userId, trade, target, stop);
                 } else {
                     trade.gttTriggerId = await Kite.getInstance().placeTargetStopLossGTT(
-                        trade.tsym, exchange, trade.quantity, entry, target - entry, entry - stop, entry,
+                        trade.tsym, exchange, trade.quantity, entry, target - entry, entry - stop, entry, usesCalculatedStop(userId),
                     );
                     persistGttTriggerId(trade); // the Buy document was inserted before this GTT existed; a restart must learn its id
                 }
@@ -93,6 +96,10 @@ export async function cancelProtection(
 ): Promise<{ gttDeleted: boolean }> {
     const trade = bookkeeping.trades.find((t) => t.tsym === tradingSymbol && t.user === userId && (t.broker ?? 'kite') === broker);
     if (!trade) return { gttDeleted: false };
+    // A calculated-stop GTT that has fired may have left its sell resting: it goes on the pending tracker first, so the caller's cancel reaches it.
+    if (broker === 'kite' && usesCalculatedStop(userId) && gttIdsOf(trade).length > 0) {
+        try { await settleGtts(tradingSymbol); } catch (e) { Log.log(`[order] cancelProtection: could not check the GTT of ${tradingSymbol} (${userId}) for a fired order:`, e); }
+    }
     let gttDeleted = false;
     // The row's primary GTT plus the GTTs of later buys merged into it (extraGttTriggerIds): every one is live at Kite and must go with the exit watch.
     const ids = [trade.gttTriggerId, ...(trade.extraGttTriggerIds ?? [])].filter((id): id is number => id != null);

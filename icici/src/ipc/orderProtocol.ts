@@ -107,6 +107,8 @@ export type OrderRequestType =
     // (buyContractBare/sellContractBare/placeLimitBuyBare/cancelOrderBare/getContractByPriceRangeBare)
     // takes an optional explicit `broker` in its payload: antLegOps.ts passes 'ant' for the ANT hedge/refill legs.
     | 'cancelRestingLimitSells'
+    // Rests the open quantity of a calculated-stop strategy's position as a limit sell at the stop price (order/stopSell.ts). payload: { broker, tradingSymbol, price }.
+    | 'restStopSell'
     | 'cancelRestingLimitBuys'
     // ButterflyStrategy's narrow sell-to-open/buy-to-close exception (see
     // Kite.ts's NEVER-SHORT GUARD comment and bookkeeping.recordShortFill) -

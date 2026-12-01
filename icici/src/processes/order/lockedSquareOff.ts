@@ -5,6 +5,7 @@ import { exchangeForTsym } from '../../util/underlyings';
 import { markNotPlaced } from '../../util/notPlaced';
 import { NFO_TICK_SIZE } from '../../util/tick';
 import bookkeeping from './bookkeeping';
+import { usesCalculatedStop } from '../../util/calculatedStop';
 import * as exitMonitor from './exitMonitor';
 import { TRACKERS } from './pendingTrackers';
 import { getExecutorByBroker } from './brokerExecutors';
@@ -179,7 +180,7 @@ async function restoreGttLocked(record: ExitRow, row: Trade): Promise<boolean> {
         Log.log(`[order] ALERT: ${row.tsym} (${record.userId}): no GTT restored - Kite shows ${sellable} sellable, the books hold ${quantity}`);
         return true;
     }
-    const id = await Kite.getInstance().placeTargetStopLossGTT(row.tsym, exchange, quantity, stop, target - stop, 0, last);
+    const id = await Kite.getInstance().placeTargetStopLossGTT(row.tsym, exchange, quantity, stop, target - stop, 0, last, usesCalculatedStop(record.userId));
     if (!bookkeeping.trades.includes(row) || row.quantity !== quantity || gttIdsOf(row).length > 0) {
         await Kite.getInstance().deleteGTT(id).catch((e) => Log.log(`[order] ALERT: GTT ${id} of ${row.tsym} (${record.userId}) is stale and could NOT be deleted - delete it by hand in Kite:`, e));
         return false;

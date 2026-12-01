@@ -19,7 +19,8 @@ import { ExBroker, ExPending, ExState, MAX_ENTRY_RETRIES, PENDING_MAX_AGE_MS, Ri
 //   1. First entry as soon as the strategy is enabled: the ATM option of `right` (nearest expiry, also on its own expiry day), ONE limit buy at the
 //      central order price (best bid), quantity from maxInvestment (per broker; maxInvestmentByBroker overrides one broker). Target and stop in option points from the fill.
 //   2. Target hit: the position is sold at the target, and the SAME contract is bought again with a limit at the ORIGINAL bought price.
-//   3. Stop hit: the position is sold at the stop, and the OPPOSITE right is bought at once (fresh ATM, limit at its LTP).
+//   3. Stop hit: a limit sell at the calculated stop price (entry - stopLoss) rests until it fills - never priced from the bid / LTP, never moved
+//      lower (order/stopSell.ts; a Kite GTT's stop leg has that limit too). Once it has filled the OPPOSITE right is bought (fresh ATM, best bid).
 //   4. Drift: while ANY buy (the first entry or a re-buy) is unfilled and the option's LTP is more than `driftPoints` above its limit price, the order is
 //      cancelled and the OPPOSITE right is bought (fresh ATM). A buy that has partly filled is not flipped: what filled is protected normally.
 //   5. A close that is neither target nor stop (end of day, a manual sell) ends it on that broker. Nothing is bought after the end-of-day close.
@@ -96,13 +97,41 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         return { target, stop: Math.max(roundToTick(avg - stopDist), 0.05) };
     }
 
+    // The stop is a limit sell at the calculated stop price (average entry - stopLoss), never priced from the market (util/calculatedStop.ts).
+    protected stopRestsAtPrice(): boolean { return true; }
+
+    // A stop sell already resting for this leg (placed by the order side, or before a reset / re-enable) is taken over as the leg's exit: no
+    // target sell or new protection goes over it, and later fills join it (restStop).
+    private async takeOverRestingStop(leg: Leg): Promise<boolean> {
+        const stops = (await OrderClient.getInstance().getPendingSells(this.userId, leg.broker, leg.tsym)).filter((o) => o.stop);
+        if (stops.length === 0) return false;
+        const covered = stops.reduce((s, o) => s + Number(o.quantity || 0), 0);
+        leg.stop = this.exitFor(this.avgPrice(leg)).stop;
+        const price = stops[0].price ?? leg.stop;
+        leg.stopSell = { price, covered };
+        leg.exit = 'self';
+        this.save();
+        this.armSelfStop(leg);
+        Log.log(`[${this.logTag}] ${leg.broker} ${leg.tsym}: a stop sell of ${covered} @ ${price} is already resting - kept as the exit`);
+        return true;
+    }
+
     protected async placeExit(leg: Leg): Promise<void> {
+        if (leg.stopSell) { leg.exit = 'self'; return; }
+        if (await this.takeOverRestingStop(leg)) return;
         const ex = this.exitFor(this.avgPrice(leg));
         await this.protectLeg(leg, ex.target, ex.stop);
     }
 
     protected async topUpExit(leg: Leg, delta: number): Promise<void> {
-        if (leg.exit === 'exitMonitor' || leg.exit === 'none') return; // sized off the position when it triggers
+        if (leg.exit === 'none' || await this.takeOverRestingStop(leg)) return;
+        if (leg.exit === 'exitMonitor') {
+            // Attached again: the watch (off once a stop was hit) is back on and holds the levels of the new average.
+            const lv = this.exitFor(this.avgPrice(leg));
+            const res = await OrderClient.getInstance().attachProtection(this.userId, { broker: leg.broker as any, tradingSymbol: leg.tsym, targetPrice: lv.target, stopLossPrice: lv.stop });
+            leg.exit = res.mode;
+            return;
+        }
         if (leg.exit === 'gtt') {
             await OrderClient.getInstance().cancelProtection(this.userId, { broker: leg.broker as any, tradingSymbol: leg.tsym });
             leg.exit = undefined;
@@ -114,7 +143,8 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         await OrderClient.getInstance().brokerPlaceLimitSellBare(this.userId, {
             broker: leg.broker as any, tradingSymbol: leg.tsym, instrumentToken: leg.token, quantity: delta, price: ex.target, exchange: leg.exchange,
         });
-        Log.log(`[${this.logTag}] ${leg.broker} ${leg.tsym}: extra resting sell ${delta} @ ${ex.target} for the later fill`);
+        leg.stop = ex.stop;
+        Log.log(`[${this.logTag}] ${leg.broker} ${leg.tsym}: extra resting sell ${delta} @ ${ex.target} for the later fill, stop ${ex.stop}`);
     }
 
     // ---- option ticks: the drift of an unfilled buy, then the usual tick stop of a held leg ----
@@ -201,7 +231,8 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         let ex: { target: number; stop: number };
         try { ex = this.exitFor(entry); } catch (e: any) { Log.log(`[${this.logTag}] ALERT: ${tag}: ${e?.message ?? e} - no further entry on ${broker}`); this.save(); return; }
         const exitPx = leg.soldValue / leg.soldQty;
-        const kind = classifyExit(entry, exitPx, ex.target, ex.stop);
+        const byPrice = classifyExit(entry, exitPx, ex.target, ex.stop);
+        const kind = byPrice === 'other' && leg.stopSell ? 'stop' : byPrice; // a triggered stop sell may fill above its price: still the stop
         const next = nextAfterExit(kind, right, b.cycleStrike, entry);
         if (next) {
             b.pending = next;

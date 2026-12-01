@@ -41,6 +41,7 @@ import * as antExecutor from './order/antExecutor';
 import { getOrderPrice } from './order/orderPrice';
 import { buyIndexOnBreeze, manualBuyOnBreeze, getMarketableBreezeBuyPrice, tsymFor } from './order/breezeExecutor';
 import { attachProtection, cancelProtection } from './order/attachProtection';
+import { restStopSell, keepStopSellResting } from './order/stopSell';
 import { isLockedSell, onLockedSellCancelled, recordLockedSells, loadLockedSellsFromMongo } from './order/lockedSells';
 import { buyChunked, marketBuyBareChunked, squareOffChunked, squareOffAutoChunked, squareOffLimitChunked } from './order/chunkedOrder';
 import BreezeContractMaster, { breezeTsym } from '../breeze/BreezeContractMaster';
@@ -139,6 +140,13 @@ for (const trackerBroker of TRACKER_BROKERS) {
     TRACKERS[trackerBroker].onCancelled((userId, tradingSymbol, instrumentToken, quantity, exchange, action, broker, orderId, reason, rejectReason) => {
         onLockedTrackerCancel(broker, orderId, quantity, reason, rejectReason);
         if (action === 'Buy') { void onEntryCancelled(userId, orderId); void forgetRestingMirror(userId, instrumentToken); }
+        // A calculated-stop sell is placed again at its price by the order side (order/stopSell.ts); the strategies are not told.
+        const stopPrice = action === 'Sell' ? TRACKERS[trackerBroker].stopPriceOf?.(orderId) : undefined;
+        if (stopPrice !== undefined) {
+            void keepStopSellResting(userId, broker, tradingSymbol, stopPrice, `was ${reason}${rejectReason ? ` (${rejectReason})` : ''}`)
+                .catch((e) => Log.log(`[order] ALERT: could not keep the stop sell of ${tradingSymbol} (${userId}) resting:`, e));
+            return;
+        }
         // A locked-price sell (max-profit trip) is re-placed here at its locked price, owned by the order side whether or not a strategy is
         // enabled (order/lockedSells.ts). Handled = the strategies are not told (their resting-sell bookkeeping stays right).
         if (action === 'Sell' && isLockedSell(broker, orderId)) {
@@ -165,6 +173,7 @@ exitMonitor.onPriceUpdate(() => bookkeeping.triggerPositionsChanged());
 exitMonitor.onExit('breeze', async (trade, exchange) => {
     await squareOffChunked(getBrokerExecutor(trade.user, 'breeze'), trade.user, trade.tsym, trade.quantity, exchange);
 });
+exitMonitor.onStopRest(async (trade, broker, price) => { await restStopSell(trade.user, broker, trade.tsym, price); });
 exitMonitor.setAggregateResolver((t, broker) =>
     bookkeeping.trades.find((x) => x.tsym === t.tsym && x.user === t.user && (x.broker === broker || (x.broker === undefined && broker === 'kite'))));
 
@@ -1050,6 +1059,14 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
             case 'resolveOptionContract': {
                 const { broker, index, strike, right, skipNearestExpiryDay, expiryOffset } = req.payload;
                 const result = await resolveOptionContractForBroker(broker, index, strike, right, skipNearestExpiryDay, expiryOffset);
+                return { kind: 'response', id: req.id, ok: true, result };
+            }
+
+            // The stop of a calculated-stop strategy (order/stopSell.ts): the open quantity rests as a limit sell at `price`. Idempotent.
+            case 'restStopSell': {
+                await waitForReconcile();
+                const { broker, tradingSymbol, price } = req.payload;
+                const result = await restStopSell(req.userId, normalizeBrokerName(broker) as any, tradingSymbol, price);
                 return { kind: 'response', id: req.id, ok: true, result };
             }
 

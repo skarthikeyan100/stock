@@ -24,6 +24,8 @@ export interface PendingOrder {
     price?: number;
     /** Set on a resting sell placed or moved by lock profits: its locked price. While `price` still equals it, a repeat lock keeps it. Persisted. */
     lockPrice?: number;
+    /** A calculated-stop sell (order/stopSell.ts): placed again at its price if the broker cancels or rejects it. Persisted. */
+    stop?: boolean;
     /** An entry buy put on the poller because the entry call could not establish its outcome: its fill is booked and an explicit cancel finds it,
      *  but a cancel / reject seen by the poll is not told to the cancelled listeners (no strategy placed a resting order). Persisted. */
     quiet?: boolean;
@@ -107,6 +109,8 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
     // Orders whose executor is waiting for the fill right now (awaitBuy): the poll leaves them to it, so one place books the fill, with its target / stop.
     private readonly held = new Set<string>();
     private notReadyAlertedAt = 0;
+    // Price of every stop sell seen by this process; kept after untrack, so the cancelled listener can still tell what the order was.
+    private readonly stopSells = new Map<string, number>();
     private readonly written = new Map<string, Promise<unknown>>(); // per order: its latest Mongo write
 
     constructor(private readonly adapter: BrokerOrderAdapter<T, Snapshot, B>) {}
@@ -177,9 +181,14 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
     // Marks a resting sell as lock profits' own, at its locked price.
     setLocked = (orderId: string, price: number): void => this.change(orderId, { price, lockPrice: price });
 
-    private change(orderId: string, set: { price: number; lockPrice?: number }): void {
+    // Marks a resting sell as a calculated-stop sell at `price` (order/stopSell.ts).
+    setStop = (orderId: string, price: number): void => { this.stopSells.set(orderId, price); this.change(orderId, { price, stop: true }); };
+    stopPriceOf = (orderId: string): number | undefined => this.stopSells.get(orderId);
+
+    private change(orderId: string, set: { price: number; lockPrice?: number; stop?: boolean }): void {
         const order = this.pending.get(orderId);
         if (!order) return;
+        if (this.stopSells.has(orderId)) this.stopSells.set(orderId, set.price);
         Object.assign(order, set);
         // After the order's earlier write (a change right after placement must not be overwritten by the placement's own write).
         const written = (this.written.get(orderId) ?? Promise.resolve())
@@ -209,6 +218,7 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
             if (row.cancelAfter > 0) order.cancelAfter = row.cancelAfter;
             if (row.quiet) order.quiet = true;
             if (row.lockPrice > 0) order.lockPrice = row.lockPrice;
+            if (row.stop) { order.stop = true; this.stopSells.set(row.orderId, Number(row.price)); }
             this.pending.set(row.orderId, order);
         }
         if (rows.length > 0) {
