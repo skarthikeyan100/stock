@@ -42,6 +42,7 @@ import { getOrderPrice } from './order/orderPrice';
 import { buyIndexOnBreeze, manualBuyOnBreeze, getMarketableBreezeBuyPrice, tsymFor } from './order/breezeExecutor';
 import { attachProtection, cancelProtection } from './order/attachProtection';
 import { restStopSell, keepStopSellResting } from './order/stopSell';
+import { errorText } from '../util/brokerRetry';
 import { isLockedSell, onLockedSellCancelled, recordLockedSells, loadLockedSellsFromMongo } from './order/lockedSells';
 import { buyChunked, marketBuyBareChunked, squareOffChunked, squareOffAutoChunked, squareOffLimitChunked } from './order/chunkedOrder';
 import BreezeContractMaster, { breezeTsym } from '../breeze/BreezeContractMaster';
@@ -143,7 +144,7 @@ for (const trackerBroker of TRACKER_BROKERS) {
         // A calculated-stop sell is placed again at its price by the order side (order/stopSell.ts); the strategies are not told.
         const stopPrice = action === 'Sell' ? TRACKERS[trackerBroker].stopPriceOf?.(orderId) : undefined;
         if (stopPrice !== undefined) {
-            void keepStopSellResting(userId, broker, tradingSymbol, stopPrice, `was ${reason}${rejectReason ? ` (${rejectReason})` : ''}`)
+            void keepStopSellResting(userId, broker, tradingSymbol, stopPrice, rejectReason ? `${reason}: ${rejectReason}` : `was ${reason}`)
                 .catch((e) => Log.log(`[order] ALERT: could not keep the stop sell of ${tradingSymbol} (${userId}) resting:`, e));
             return;
         }
@@ -481,7 +482,7 @@ async function withUserGate<T>(user: string, fn: () => Promise<T>): Promise<T> {
 // handOff.
 // `action` selects which side's resting orders are cancelled; every force-close caller wants the default 'Sell', BulkPcrStrategy's
 // resting re-buy cancel passes 'Buy' (the filledQty then is the quantity BOUGHT in the cancel window).
-async function cancelAnyRestingLimitSell(executor: BrokerExecutor, userId: string, tsym: string, action: 'Sell' | 'Buy' = 'Sell'): Promise<{ filledQty: number; cancelFailed: boolean }> {
+async function cancelAnyRestingLimitSell(executor: BrokerExecutor, userId: string, tsym: string, action: 'Sell' | 'Buy' = 'Sell'): Promise<{ filledQty: number; cancelFailed: boolean; error?: string }> {
     // Looks at ONLY this executor's broker's pending orders, not all four merged
     // together - BulkPcrAutoStartStrategy can now hold simultaneous
     // ant+prism positions on the identical tsym (both Noren/Omnesys-family
@@ -495,6 +496,7 @@ async function cancelAnyRestingLimitSell(executor: BrokerExecutor, userId: strin
     const pending = executor.findPendingOrders(userId, tsym).filter((o) => o.action === action);
     let filledQty = 0;
     let cancelFailed = false;
+    let error: string | undefined; // why a cancel failed: the caller's retry back-off classifies it (util/brokerRetry.ts)
     const racedFill: string[] = [];
     for (const order of pending) {
         try {
@@ -513,6 +515,7 @@ async function cancelAnyRestingLimitSell(executor: BrokerExecutor, userId: strin
                 Log.log(`[order] cancelAnyRestingLimitSell: ${order.orderId} (${tsym}, ${userId}) already filled qty=${e.filledQuantity}/${order.quantity} - excluding filled portion from force-close`);
             } else {
                 cancelFailed = true;
+                error = errorText(e);
                 Log.log(`[order] cancelAnyRestingLimitSell: cancel failed for ${order.orderId} (${tsym}, ${userId}) - proceeding with force-close anyway:`, e);
             }
         }
@@ -522,7 +525,7 @@ async function cancelAnyRestingLimitSell(executor: BrokerExecutor, userId: strin
     // resting sells=455' while the 260 fill of the cancelled 455 was booked 9 s later). So wait, bounded, until none of the raced orders is
     // tracked any more (fill booked); on timeout say so and go on - the caller's own guard/retry then decides.
     if (racedFill.length > 0) await waitUntilNotResting(() => executor.findPendingOrders(userId, tsym), racedFill, `${tsym} (${userId})`);
-    return { filledQty, cancelFailed };
+    return { filledQty, cancelFailed, ...(error ? { error } : {}) };
 }
 
 // Shared by the drawdown-breach liquidation and the expiry-day sweep so the two can never both

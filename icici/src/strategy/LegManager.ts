@@ -1,3 +1,4 @@
+import { BrokerRetry } from '../util/brokerRetry';
 import { NonFiniteAlert } from './finiteGuard';
 import GateLogger from '../util/GateLogger';
 import { expiryDayOverrideOf } from '../util/expirySkip';
@@ -258,12 +259,13 @@ export class LegManager {
     private ignoredSellEchoes = new Map<string, { qty: number; expires: number }>();
     // A leg's sell refused: next attempt after 5/10/20/40/60 s (TripGuard), never on every tick. Keyed by token; cleared by a successful sell
     // or when the leg is closed neutral. One ALERT per leg per SELL_ALERT_EVERY_MS, the full error on the 1st and every 10th failure only.
-    private sellGuard = new TripGuard();
+    private sellGuard = new TripGuard(); // the 'closed outside the platform' grace only
+    private sellRetry = new BrokerRetry(); // back-off and broker pause of refused sells (util/brokerRetry.ts)
     private sellAlertAt = new Map<string, number>();
     private static readonly SELL_ALERT_EVERY_MS = 10 * 60_000;
 
-    private sellDue(leg: Leg): boolean {
-        return this.sellGuard.due(leg.token);
+    private sellDue(leg: Leg, urgent = false): boolean {
+        return this.sellRetry.due(leg.token, urgent);
     }
 
     // Quantity the BROKER holds of the leg's contract (its live net position); falls back to what the order side holds when the broker cannot
@@ -297,10 +299,11 @@ export class LegManager {
                 this.sellGuard.clearGone(leg.token);
             }
         }
-        const n = this.sellGuard.fail(leg.token);
-        if (this.sellGuard.shouldLogFailure(n)) Log.log(`[${this.deps.ownerType}] ${label} sell failed (failure ${n}), leg remains open, retried with back-off:`, e);
+        const f = this.sellRetry.fail(normalizeBrokerName(this.deps.getBroker?.()) || 'kite', leg.token, e);
+        const n = f.n;
+        if (f.log) Log.log(`[${this.deps.ownerType}] ${label} sell failed (failure ${n}), leg remains open, retried with back-off:`, e);
         const now = Date.now();
-        if (now - (this.sellAlertAt.get(leg.token) ?? 0) >= LegManager.SELL_ALERT_EVERY_MS) {
+        if (!f.permanent && now - (this.sellAlertAt.get(leg.token) ?? 0) >= LegManager.SELL_ALERT_EVERY_MS) {
             this.sellAlertAt.set(leg.token, now);
             Log.log(`[${this.deps.ownerType}] ALERT: ${label}: the sell of ${leg.tsym} (${leg.totalQuantity}) keeps failing (failure ${n}): ${msg.slice(0, 200)} - retried with back-off, next ALERT for this leg in 10 min`);
         }
@@ -419,6 +422,7 @@ export class LegManager {
         this.legsByToken.delete(leg.token);
         this.legQtySeen.delete(leg.token);
         this.sellGuard.forget(leg.token);
+        this.sellRetry.forget(leg.token);
         this.sellAlertAt.delete(leg.token);
         this.verifyAlertAt.delete(leg.tsym);
         Log.log(alert);
@@ -986,7 +990,7 @@ export class LegManager {
         const why = this.maxProfitTripped ? 'Max-profit' : this.maxLossTripped ? 'Max-loss' : 'End-of-day';
         for (const leg of Array.from(this.legsByToken.values())) {
             if (leg.status !== 'OPEN') continue; // already closing (this call, or a previous tick's)
-            if (!this.sellDue(leg)) continue; // a refused sell waits out its back-off; the other legs are still sold below
+            if (!this.sellDue(leg, true)) continue; // a refused sell waits out its back-off; the other legs are still sold below
             leg.status = 'CLOSING'; // synchronous, before any await
             const ltp = leg.lastLtp ?? leg.avgPrice;
             // Deleted BEFORE the sell await (not after) - see handleFillOrExternalSell's
@@ -1028,6 +1032,7 @@ export class LegManager {
         try {
             const res: any = await this.currentOps().sell(this.deps.userId, leg.tsym, leg.token, leg.totalQuantity, leg.exchange);
             this.sellGuard.forget(leg.token);
+            this.sellRetry.forget(leg.token);
             this.sellAlertAt.delete(leg.token);
             const px = Number(res?.avgPrice);
             return Number.isFinite(px) && px > 0 ? px : undefined;

@@ -1,3 +1,12 @@
+// The message of a thrown non-Error. The Kite SDK rejects with a plain object {message, error_type}: String() turned it into "[object Object]" and
+// the broker's reason was lost (live 2026-12-01 12:33).
+function plainMessage(e: unknown): string {
+    if (!e || typeof e !== 'object') return String(e);
+    const x = e as any;
+    const text = String(x.message ?? x.emsg ?? JSON.stringify(x));
+    return x.error_type ? `${text} (${x.error_type})` : text;
+}
+
 // Marks an error as a DEFINITE refusal: the order never reached the broker (or the broker answered with a rejection and nothing
 // filled), so it is safe to retry or re-arm. The order process turns this into the [NOT_PLACED] tag strategies look for. Both flag
 // names are set because older code paths read `orderNotPlaced` and newer ones `notPlaced`.
@@ -9,7 +18,7 @@ export function markNotPlaced(e: unknown): Error & { notPlaced: true; orderNotPl
             message: { value: e.message, writable: true, configurable: true },
             stack: { value: e.stack, writable: true, configurable: true },
         })
-        : new Error(String(e))) as Error & { notPlaced: true; orderNotPlaced: true };
+        : new Error(plainMessage(e))) as Error & { notPlaced: true; orderNotPlaced: true };
     err.notPlaced = true;
     err.orderNotPlaced = true;
     Object.defineProperty(err, 'cause', { value: e, writable: true, configurable: true });

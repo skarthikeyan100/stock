@@ -1,3 +1,4 @@
+import { brokerOrderAccepted } from '../util/brokerRetry';
 import { markNotPlaced, isNotPlaced, PRICE_BAND_REJECTION } from '../util/notPlaced';
 import { cancelThenRecheck, fillStateUnknownError } from '../util/fillWait';
 import { KiteConnect } from 'kiteconnect';
@@ -91,7 +92,8 @@ class Kite {
 
     // Every Kite order placement goes through the per-broker order queue (one at a time, one second apart; see util/brokerOrderQueue.ts).
     private queuedPlaceOrder(params: Parameters<KiteConnect['placeOrder']>[1]) {
-        return runOrderWrite('kite', `placeOrder ${params.transaction_type} ${params.tradingsymbol}`, () => this.kc.placeOrder('regular', params)).catch((e) => { throw classifyKitePlacementError(e); });
+        return runOrderWrite('kite', `placeOrder ${params.transaction_type} ${params.tradingsymbol}`, () => this.kc.placeOrder('regular', params))
+            .then((r) => { brokerOrderAccepted('kite'); return r; }, (e) => { throw classifyKitePlacementError(e); });
     }
 
     private assertBuysNotHalted(): void {

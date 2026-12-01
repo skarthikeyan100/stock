@@ -5,6 +5,7 @@ import { Strategy } from "./strategy";
 import OrderClient from '../processes/strategies/OrderClient'
 import moment from "moment";
 import configService from '../prism/ConfigService'
+import { retryBackoffMs } from '../util/brokerRetry'
 
 
 
@@ -28,6 +29,8 @@ class Contract {
     BUY = 'Buy'
     SELL = 'Sell'
     orderPlaced = false
+    sellRetryAt = 0 // a failed sell waits out the shared back-off (util/brokerRetry.ts)
+    sellFailures = 0
     status: OrderStatus = OrderStatus.PENDING;
     buyAt: number = 0;
     sellAt: number = 0;
@@ -105,13 +108,15 @@ class Contract {
             const canSell = this.qty > 0 && this.price > 0 && (quote.ltp - this.price) >= targetPrice
     
             if (this.token && this.token == quote.token &&
-                canSell == true && !this.orderPlaced) {
+                canSell == true && !this.orderPlaced && Date.now() >= this.sellRetryAt) {
                 this.orderPlaced = true
                 Log.log('SentimentStrategy: sell contract ', this.contract, ' at ', quote.ltp)
                 try {
                     await this.strategy.sellContract(this.contract, this.qty, quote.ltp)
+                    this.sellFailures = 0
                 } catch (e) {
-                    this.orderPlaced = false // the sell failed: retry on the next tick (the order process's never-short guard bounds an over-sell)
+                    this.orderPlaced = false // the sell failed: retried after the shared back-off (the order process's never-short guard bounds an over-sell)
+                    this.sellRetryAt = Date.now() + retryBackoffMs(++this.sellFailures)
                     Log.log('SentimentStrategy: sell failed, will retry:', e)
                 }
             }

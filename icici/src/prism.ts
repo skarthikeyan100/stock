@@ -1,5 +1,6 @@
 import Log from './util/Log';
 import { markNotPlaced } from './util/notPlaced';
+import { brokerOrderAccepted } from './util/brokerRetry';
 import { isPastMarketClose } from './util/marketHours';
 // Strategy:
 // If direction is sure, go for option else go for option plus
@@ -1247,6 +1248,7 @@ export default class Prism {
             const refusal = new Error(`Prism order for ${order?.tsym} was not accepted: ${reply?.emsg ?? JSON.stringify(reply) ?? 'no reply'}`);
             throw answered ? markNotPlaced(refusal) : refusal;
         }
+        brokerOrderAccepted('prism');
     }
 
     squareOffOrder = async (token, qty, user?: string, price?: number) => {

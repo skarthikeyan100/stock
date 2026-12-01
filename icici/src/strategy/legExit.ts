@@ -2,6 +2,7 @@
 // ExperimentalScaledStrategy (sellDrift): cancel the leg's resting sell(s), then sell what is left through the platform's central square-off (its own
 // LTP-intent pricing). The leg stays open until the sell's fill event closes it, and the strategy's normal follow-up runs from there. One instance per
 // strategy; both rules come through here, so a leg never has two exits out at once.
+import { BrokerRetry } from '../util/brokerRetry';
 import Log from '../util/Log';
 import OrderClient from '../processes/strategies/OrderClient';
 import { BrokerName } from '../util/brokerName';
@@ -53,6 +54,7 @@ interface Attempt {
 export class LegExits {
     // In memory throttle only (a restart re-derives from the legs and the broker).
     private attempts = new Map<string, Attempt>();
+    private retry = new BrokerRetry(); // back-off and broker pause of failed exits (util/brokerRetry.ts)
 
     private live(leg: ExitLeg): Attempt | undefined {
         const a = this.attempts.get(leg.id);
@@ -77,6 +79,7 @@ export class LegExits {
 
     async run<L extends ExitLeg>(host: ExitHost<L>, leg: L, why: ExitReason): Promise<void> {
         if (!host.mayContinue() || leg.status !== 'open' || host.busy.has(leg.id) || this.live(leg) || this.contractBusy(leg, host.openLegs())) return;
+        if (!this.retry.due(leg.id)) return;
         const hold = (ms: number, extra: Partial<Attempt> = {}) => this.attempts.set(leg.id, { until: Date.now() + ms, out: false, ...extra });
         const tag = `${host.tag} ${why.label}:`;
         host.busy.add(leg.id);
@@ -85,7 +88,12 @@ export class LegExits {
             if (leg.sellQty > 0 || (leg.sellShortfall ?? 0) > 0) {
                 const soldBefore = leg.soldQty;
                 const res = await OrderClient.getInstance().cancelRestingLimitSells(host.userId, { tradingSymbol: leg.tsym, broker: host.cancelBroker });
-                if (res.cancelFailed) { hold(host.retryMs); Log.log(`${tag} could not cancel the resting sell of ${leg.tsym}, retrying`); return; }
+                if (res.cancelFailed) {
+                    hold(host.retryMs);
+                    const f = this.retry.fail(host.cancelBroker, leg.id, res.error ?? 'cancel failed');
+                    if (f.log) Log.log(`${tag} could not cancel the resting sell of ${leg.tsym} (failure ${f.n}), retrying with back-off`);
+                    return;
+                }
                 // The cancel takes every resting sell of this user on the contract: other legs on it re-place theirs from their ticks.
                 for (const l of host.openLegs()) if (l.tsym === leg.tsym) { l.sellQty = 0; l.sellShortfall = 0; }
                 host.save();
@@ -106,14 +114,16 @@ export class LegExits {
             this.attempts.set(leg.id, { until: Number.MAX_SAFE_INTEGER, out: true, target: true });
             await chunkedLegSell(host.userId, leg.tsym, quantity, host.broker);
             hold(TRIP_FILL_WAIT_MS, { out: true, target: true });
+            this.retry.forget(leg.id);
         } catch (e) {
             this.attempts.delete(leg.id);
             if (await host.closeIfNotHeld(leg, e)) return;
             if (isCoveredByOthers(e)) { hold(COVERED_RETRY_MS); host.waitCovered(leg, leg.qty - leg.soldQty); return; }
             // 'unconfirmed': the order side still has a sell of the rest working, so nothing else is placed until its fills (or the wait) come.
             if (e instanceof PartialSellError && /unconfirmed/.test(e.message)) hold(TRIP_FILL_WAIT_MS, { out: true, target: true });
-            else hold(host.retryMs, { target: sending }); // a failed attempt is repeated after retryMs, not on every tick
-            Log.log(`${host.tag} ALERT: ${why.label} sell of ${leg.tsym} failed (retried every ${host.retryMs / 1000}s):`, e);
+            else hold(host.retryMs, { target: sending }); // a failed attempt is repeated after a back-off, not on every tick
+            const f = this.retry.fail(host.cancelBroker, leg.id, e);
+            if (f.log) Log.log(`${host.tag} ${f.alert ? 'ALERT: ' : ''}${why.label} sell of ${leg.tsym} failed (failure ${f.n}, retried with back-off):`, e);
         } finally {
             host.busy.delete(leg.id);
         }

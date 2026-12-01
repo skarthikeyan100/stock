@@ -1,4 +1,5 @@
 import { markNotPlaced, isNotPlaced } from '../util/notPlaced';
+import { brokerOrderAccepted } from '../util/brokerRetry';
 import { createHash } from 'crypto';
 import Log from '../util/Log';
 import fs from 'fs';
@@ -710,6 +711,7 @@ class ANT {
         if (!orderNo) {
             throw markNotPlaced(new Error(`ANT ${label} failed: ${JSON.stringify(resp.data)}`)); // the broker replied without an order id: nothing was placed
         }
+        brokerOrderAccepted('ant');
         this.placedOrderIds.add(String(orderNo));
         return { orderNo };
     }

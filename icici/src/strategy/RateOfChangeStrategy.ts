@@ -5,8 +5,8 @@ import OrderClient from '../processes/strategies/OrderClient';
 import * as niftyQuoteHistory from '../processes/strategies/niftyQuoteHistory';
 import { CALL, PUT } from '../constants';
 import configService from '../prism/ConfigService';
+import { retryBackoffMs } from '../util/brokerRetry';
 
-const SELL_RETRY_DELAY_MS = 5000;
 const round = (num: number) => Math.round(num * 100) / 100;
 
 export class RateOfChangeContract {
@@ -20,7 +20,8 @@ export class RateOfChangeContract {
     sellOrderPlaced: boolean = false;
     ltp: number = 0;
     timeoutRecorded = false; // the timeout outcome is recorded once per timeout exit, not once per retried sell
-    sellRetryAt = 0; // earliest Date.now() at which a failed timeout sell is retried
+    sellRetryAt = 0; // earliest Date.now() at which a failed timeout sell is retried (shared back-off, util/brokerRetry.ts)
+    sellFailures = 0;
     buyFailedAt = 0; // when buyContract returned null (the outcome is unknown: a timeout may still have placed the order)
 
     clear() {
@@ -36,6 +37,7 @@ export class RateOfChangeContract {
         this.buyFailedAt = 0;
         this.timeoutRecorded = false;
         this.sellRetryAt = 0;
+        this.sellFailures = 0;
     }
 
     async processOptionQuote(quote: OptionQuote, strategy: RateOfChangeStrategy): Promise<boolean> {
@@ -68,7 +70,7 @@ export class RateOfChangeContract {
                 await strategy.sellContract(this.contract, this.quantity, quote.ltp);
             } catch (e) {
                 this.sellOrderPlaced = false;
-                this.sellRetryAt = Date.now() + SELL_RETRY_DELAY_MS;
+                this.sellRetryAt = Date.now() + retryBackoffMs(++this.sellFailures);
                 // a failed timeout sell is retried on the next tick (the never-short guard bounds an over-sell)
                 Log.log('[RoC] timeout sell failed, will retry:', e);
             }

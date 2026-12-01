@@ -1,3 +1,4 @@
+import { isPermanentRejection } from '../../util/brokerRetry';
 import Log from '../../util/Log';
 import configService from '../../prism/ConfigService';
 import { configuredBrokersOf } from '../../util/brokerName';
@@ -177,13 +178,13 @@ export async function checkOne(userId: string, broker: string, cap: number, stat
             Log.log(`[GlobalMaxProfit] ${userId} ${broker}: resting sell ${t.tsym} qty=${qty} @${price} (locks ${cap})`);
         } catch (e) {
             const msg = String((e as any)?.message ?? e);
-            if (isNonTransientRejection(e)) {
+            if (isNonTransientRejection(e) && !isPermanentRejection(e)) {
                 const n = tripGuard.failNonTransient(key2, prev?.qty);
                 if (n <= MAX_NON_TRANSIENT) Log.log(`[GlobalMaxProfit] ALERT: ${userId} ${broker}: trip sell for ${t.tsym} (${num(t.quantity)} @${price}) REFUSED by the broker, not retryable as is (refusal ${n}/${MAX_NON_TRANSIENT}): ${msg}.` +
                     (tripGuard.exhausted(key2) ? ' No more cancel/replace while a resting sell is in place: manual review required.' : ` Next attempt in 2 min${prev ? ` sized to ${prev.qty}` : ''}.`));
             } else {
-                const n = tripGuard.fail(key2);
-                if (tripGuard.shouldLogFailure(n)) Log.log(`[GlobalMaxProfit] ALERT: ${userId} ${broker}: trip sell for ${t.tsym} @${price} failed (failure ${n}, retried with backoff):`, e);
+                const n = tripGuard.fail(key2, Date.now(), { broker, error: e });
+                if (tripGuard.shouldLogFailure(n)) Log.log(`[GlobalMaxProfit] ${isPermanentRejection(e) ? '' : 'ALERT: '}${userId} ${broker}: trip sell for ${t.tsym} @${price} failed (failure ${n}, retried with backoff):`, e);
             }
             // The replacement was refused: put the cancelled trip sell back (same quantity/price, accepted before) so the position keeps an exit. Not when some chunks already rest.
             if (prev && !placed.has(key) && !/after placing [1-9]\d*\//.test(msg)) {

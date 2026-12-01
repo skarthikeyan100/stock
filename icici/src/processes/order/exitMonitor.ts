@@ -6,6 +6,8 @@ import { BROKER_TO_FEED_SOURCE, DEFAULT_FEED_SOURCE } from '../../ipc/feedSource
 import { exchangeForTsym } from '../../util/underlyings';
 import type { BrokerName } from '../../util/brokerName';
 import { usesCalculatedStop } from '../../util/calculatedStop';
+import { BrokerRetry, RETRY_BASE_MS, RETRY_CAP_MS, retryBackoffMs } from '../../util/brokerRetry';
+import { isPastEodClose } from '../../util/eodClose';
 
 // In-app target/SL exit monitoring, for trades placed with useGTT=false (see
 // bookkeeping.getUserUseGTT / kiteExecutor.finalizeEntry, antExecutor.finalizeEntry).
@@ -112,17 +114,14 @@ export function onExitResolve(broker: Broker, handler: ExitHandler): void {
 }
 
 // Per position+broker retry gate for a failed squareoff. Without it a failure re-registered the watch and the very next tick fired the
-// squareoff again (live 2026-11-12 10:11: 279 refusals in 90 s, one ALERT and one broker read each). Exponential delay from 5 s to 60 s;
-// a refusal because the broker holds nothing sellable stops after NEVER_SHORT_MAX_ATTEMPTS (the position is gone at the broker, retrying
-// cannot help). Any other failure keeps retrying at the capped delay, since giving up would leave the position unprotected.
-interface RetryState { attempts: number; nextAt: number }
-const retryGate = new Map<string, RetryState>();
-export const RETRY_BASE_MS = 5_000;
-export const RETRY_MAX_MS = 60_000;
+// squareoff again (live 2026-11-12 10:11: 279 refusals in 90 s, one ALERT and one broker read each). Back-off and the pause on permanent
+// rejections: util/brokerRetry.ts. A refusal because the broker holds nothing sellable stops after NEVER_SHORT_MAX_ATTEMPTS (the position is
+// gone at the broker, retrying cannot help). Any other failure keeps retrying, since giving up would leave the position unprotected.
+const exitRetry = new BrokerRetry();
+export { RETRY_BASE_MS };
+export const RETRY_MAX_MS = RETRY_CAP_MS;
 export const NEVER_SHORT_MAX_ATTEMPTS = 3;
-export function retryDelayMs(attempts: number): number {
-    return Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.max(0, attempts - 1));
-}
+export const retryDelayMs = retryBackoffMs;
 
 export function onPriceUpdate(listener: PriceUpdateListener): void {
     priceUpdateListeners.push(listener);
@@ -192,7 +191,7 @@ export function registerTrade(trade: Trade, exchange: 'NFO' | 'BFO', broker: Bro
 // `retry`: the exit monitor itself putting a failed squareoff back on the watch list - keeps the retry gate and logs nothing per call.
 // An outside registration is new information about the position, so it clears the gate.
 function registerTradeInternal(trade: Trade, exchange: 'NFO' | 'BFO', broker: Broker, watchOnly: boolean, retry: boolean): void {
-    if (!retry) retryGate.delete(monitorKey(trade.user, trade.token, broker));
+    if (!retry) exitRetry.forget(monitorKey(trade.user, trade.token, broker));
     if (isSelfManagedTradeUser(trade.user)) {
         Log.log(`[order] exitMonitor: skipping ${trade.tsym} for ${trade.user} - self-managed strategy, never watched here`);
         return;
@@ -231,7 +230,7 @@ function unregisterTradeInternal(user: string, token: string, broker: Broker | u
         if (entry.trade.token !== token || (entry.trade.user || 'Default') !== (user || 'Default')) continue;
         if (broker !== undefined && entry.broker !== broker) continue;
         monitored.delete(key);
-        if (!keepRetry) retryGate.delete(key);
+        if (!keepRetry) exitRetry.forget(key);
         removed.push(entry);
     }
     // Only unsubscribe at the token level once nobody else is still
@@ -333,20 +332,20 @@ export async function handleOptionTick(quote: OptionQuote): Promise<void> {
             Log.log(`[order] exitMonitor: ${trade.tsym} (${trade.user}, ${broker}) has broker GTT ${trade.gttTriggerId ?? aggregate?.gttTriggerId} - switching to watch-only, no self squareoff`);
             continue;
         }
-        const gate = retryGate.get(monitorKey(trade.user, trade.token, broker));
+        const gateKey = monitorKey(trade.user, trade.token, broker);
         // A retried exit whose position has meanwhile left bookkeeping (another path sold the rest, e.g. a drawdown force-close raced this
         // squareoff's last chunk, live 2026-11-17 13:38) has nothing left to sell: drop the stale watch instead of retrying it every 60 s.
-        if (gate && aggregateResolver && !aggregate) {
+        if (exitRetry.failures(gateKey) > 0 && aggregateResolver && !aggregate) {
             Log.log(`[order] exitMonitor: ${trade.tsym} (${trade.user}, ${broker}) is no longer open in the books - dropping the stale watch and its retries`);
             unregisterTradeInternal(trade.user, trade.token, broker, true);
-            retryGate.delete(monitorKey(trade.user, trade.token, broker));
+            exitRetry.forget(gateKey);
             continue;
         }
-        if (gate && now < gate.nextAt) continue; // a failed squareoff is waiting out its backoff
 
         const hitTarget = trade.targetPrice != null && quote.ltp >= trade.targetPrice;
         const hitStopLoss = hardHit || (trade.stopLossPrice != null && quote.ltp <= trade.stopLossPrice);
         if (!hitTarget && !hitStopLoss) continue;
+        if (!exitRetry.due(gateKey, isPastEodClose(), now)) continue; // a failed squareoff is waiting out its back-off or its broker's pause
 
         // Unregister before awaiting the exit so a second tick arriving while the
         // squareoff is in flight can't trigger it twice. If the exit attempt
@@ -368,12 +367,11 @@ export async function handleOptionTick(quote: OptionQuote): Promise<void> {
         try {
             // Size the exit off the aggregate row (all chunks), falling back to the monitored trade.
             await exitHandler(aggregate ?? trade, exchange);
-            retryGate.delete(key);
+            exitRetry.forget(key);
         } catch (e) {
             // A transient failure here (network hiccup, broker rate limit, etc.) must not silently end target/SL protection on this
             // position for the rest of the day: put the watch back, but behind the retry gate (see retryGate above).
-            const state = retryGate.get(key) ?? { attempts: 0, nextAt: 0 };
-            state.attempts++;
+            const attempts = exitRetry.failures(key) + 1;
             const neverShort = /NEVER-SHORT GUARD: nothing sellable/.test(String((e as any)?.message ?? e));
             if (neverShort) {
                 // The broker holds nothing sellable: it already closed this position (GTT/bracket fired, a resting sell filled) or the
@@ -386,12 +384,12 @@ export async function handleOptionTick(quote: OptionQuote): Promise<void> {
                 const stillOpen = aggregateResolver ? aggregateResolver(trade, broker) !== undefined : true;
                 if (!stillOpen) {
                     Log.log(`[order] exitMonitor: ${trade.tsym} (${trade.user}, ${broker}) was already closed at the broker and is now booked - squareoff not needed`);
-                    retryGate.delete(key);
+                    exitRetry.forget(key);
                     continue;
                 }
-                if (state.attempts >= NEVER_SHORT_MAX_ATTEMPTS) {
-                    Log.log(`[order] ALERT: exitMonitor gave up squaring off ${trade.tsym} (${trade.user}, ${broker}) after ${state.attempts} refusals - the broker holds nothing sellable but the position is still open here; the next GTT poll or npm run sync (POST /sync) books it`);
-                    retryGate.delete(key);
+                if (attempts >= NEVER_SHORT_MAX_ATTEMPTS) {
+                    Log.log(`[order] ALERT: exitMonitor gave up squaring off ${trade.tsym} (${trade.user}, ${broker}) after ${attempts} refusals - the broker holds nothing sellable but the position is still open here; the next GTT poll or npm run sync (POST /sync) books it`);
+                    exitRetry.forget(key);
                     continue;
                 }
             }
@@ -399,14 +397,11 @@ export async function handleOptionTick(quote: OptionQuote): Promise<void> {
                 // The failed exit lost a race with another sell that closed the whole position (its fill was booked while this entry was
                 // unregistered in flight): nothing to retry, do not put the watch back.
                 Log.log(`[order] exitMonitor: ${trade.tsym} (${trade.user}, ${broker}) closed meanwhile by another path - not re-registering the watch`);
-                retryGate.delete(key);
+                exitRetry.forget(key);
                 continue;
             }
-            const delay = retryDelayMs(state.attempts);
-            state.nextAt = Date.now() + delay;
-            retryGate.set(key, state);
-            // A stop sell that cannot be placed is retried the same way, but alerted only on the first 3 attempts and every 10th.
-            if (restAt === undefined || state.attempts <= 3 || state.attempts % 10 === 0) Log.log(`[order] ALERT: exitMonitor squareoff failed for ${trade.tsym} (${trade.user}, ${broker}), attempt ${state.attempts} - retrying in ${delay / 1000}s:`, (e as any)?.message ?? e);
+            const f = exitRetry.fail(broker, key, e);
+            if (f.log) Log.log(`[order] ${f.alert ? 'ALERT: ' : ''}exitMonitor squareoff failed for ${trade.tsym} (${trade.user}, ${broker}), attempt ${f.n} - retrying in ${f.delayMs / 1000}s or later:`, (e as any)?.message ?? e);
             // The failed exit may have removed a Kite position's GTTs ahead of its sell (gttRelease.ts): with no broker exit left, watch it actively.
             const gttGone = broker === 'kite' && trade.gttTriggerId == null && aggregateResolver?.(trade, broker)?.gttTriggerId == null;
             registerTradeInternal(trade, exchange, broker, watchOnly && !gttGone, true);

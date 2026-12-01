@@ -376,12 +376,12 @@ class OrderClient {
         return this.call('restStopSell', userId, payload, OrderClient.CHUNKED_ORDER_TIMEOUT_MS);
     }
 
-    async cancelRestingLimitSells(userId: string, payload: { tradingSymbol: string; broker: BrokerName }): Promise<{ filledQty: number; cancelFailed: boolean }> {
+    async cancelRestingLimitSells(userId: string, payload: { tradingSymbol: string; broker: BrokerName }): Promise<{ filledQty: number; cancelFailed: boolean; error?: string }> {
         return this.call('cancelRestingLimitSells', userId, payload);
     }
 
     // Buy-side counterpart: filledQty is the quantity bought in the cancel window (orders found already filled at the recheck).
-    async cancelRestingLimitBuys(userId: string, payload: { tradingSymbol: string; broker: BrokerName }): Promise<{ filledQty: number; cancelFailed: boolean }> {
+    async cancelRestingLimitBuys(userId: string, payload: { tradingSymbol: string; broker: BrokerName }): Promise<{ filledQty: number; cancelFailed: boolean; error?: string }> {
         return this.call('cancelRestingLimitBuys', userId, payload);
     }
 

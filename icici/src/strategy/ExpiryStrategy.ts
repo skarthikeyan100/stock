@@ -210,8 +210,12 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         const tag = `${broker} cycle ${key}`;
         if (!leg || leg.filledQty <= 0) {
             const tries = b.retries ?? 0;
-            if (right && tries < MAX_ENTRY_RETRIES && !this.pastEntryWindow()) {
-                b.retries = tries + 1;
+            // A permanent rejection (IP, login, order parameters) placed nothing and uses up no retry: the entry waits out the broker's pause.
+            const refused = this.retry.permanent(`entry:${broker}`);
+            if (leg?.entryUnknown) {
+                Log.log(`[${this.logTag}] ALERT: ${tag}: the entry order's outcome is unknown (it may be live at the broker) - not bought again, no further entry today on ${broker}; check by hand`);
+            } else if (right && (refused || tries < MAX_ENTRY_RETRIES) && !this.pastEntryWindow()) {
+                b.retries = refused ? tries : tries + 1;
                 b.pending = { right, price: b.cyclePrice, strike: b.cyclePrice !== undefined ? b.cycleStrike : undefined, reason: 'entry not filled', at: Date.now() };
                 Log.log(`[${this.logTag}] ${tag} ended with nothing filled (entry refused, cancelled or unaffordable) - trying ${right} again (${b.retries}/${MAX_ENTRY_RETRIES})`);
             } else {
@@ -292,6 +296,12 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         } catch (e: any) { return drop(String(e?.message ?? e), true); }
         if (await isGlobalMaxProfitLatched(this.userId, normalizeBrokerName(broker))) return drop(`the global max profit is hit today on ${broker}`);
         if (b.pending !== p || this.legBusy(broker) || this.placingNext) return; // changed while awaiting
+        const retryKey = `entry:${broker}`;
+        if (!this.retry.due(retryKey)) { // a failed entry waits out its back-off or its broker's pause: not stale while it waits
+            p.at = Date.now();
+            if (this.retry.permanent(retryKey) && p.price !== undefined) { p.price = undefined; p.strike = undefined; this.save(); } // the old price is not used later
+            return;
+        }
         this.placingNext = true;
         try {
             b.seq = (b.seq ?? 0) + 1;

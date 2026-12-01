@@ -16,6 +16,7 @@
 //   NO STOP and NO ADD MODE: the class sells at entry + priceDiff through the resting sell and re-buys exactly like ScaledHedgedStrategy; `slDistance` has no
 //      effect here. `sellDrift` (ScaledHedgedStrategy rule H) applies: a leg whose resting sell is that many points above its price is sold at market.
 //
+import { BrokerRetry, isPermanentRejection } from '../util/brokerRetry';
 import { NonFiniteAlert, profitTotalOf, shouldTrip } from './finiteGuard';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -195,6 +196,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
     private settlingRoot = false;
     private lastRootSettle = 0;
     private lastSellAttempt = new Map<string, number>();
+    private brokerRetry = new BrokerRetry(); // back-off and broker pause of refused sells / buys (util/brokerRetry.ts)
     private exits = new LegExits(); // market exits by a price rule (in-memory throttle only: the fill event closes the leg)
     private lastEodAttempt = 0;
     private checkingFlat = false;
@@ -662,6 +664,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
     }
 
     private async openRoot(right: Right, ltp: number, qty: number, maxInvestment: number): Promise<void> {
+        if (!this.brokerRetry.due('root')) return; // a refused root buy waits out its back-off or its broker's pause
         const ops = brokerLegOps(() => this.cfg()?.broker);
         const contract = await ops.pickContract(this.userId, ltp, right, ROOT_MIN_PREMIUM, [], expiryDayOverrideOf(this.cfg()));
         // Scaled (A): the root is initialQuantity, whatever onePositionPerSide says. Whole lots, never above one exchange order.
@@ -688,6 +691,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
                 trade = await ops.buy(this.userId, contract.tradingSymbol, contract.token, qty, contract.exchange, contract.premium);
             } catch (e) {
                 Log.log(`${this.tag} root buy failed:`, e);
+                this.brokerRetry.fail(this.brokerOrKite(), 'root', e);
                 if (this.noteBuyError(e, `root buy ${contract.tradingSymbol}`, false)) { // definitely not placed: the next tick may try again, except for funds
                     if (isInsufficientFunds(e)) this.giveUpRoot(contract.tradingSymbol, e);
                     return;
@@ -709,6 +713,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
             }
             this.state.pendingRoot = undefined; // saved together with the new leg (addLeg)
             leg = this.addLeg(trade, contract, right, 'root', false);
+            this.brokerRetry.forget('root');
         } finally {
             this.rootInFlight = false;
             if (this.state.pendingRoot === pending) { this.state.pendingRoot = undefined; this.save(); }
@@ -864,11 +869,13 @@ export default class ExperimentalScaledStrategy extends Strategy {
                 tradingSymbol: leg.tsym, instrumentId: leg.token, quantity, price, broker: this.brokerOrKite(),
             });
             this.bookPlacedSell(leg, quantity, price, res);
+            this.brokerRetry.forget(`sell:${leg.id}`);
         } catch (e) {
             this.placing.delete(leg.id); // refused: nothing is known to rest
             if (await this.closeIfNotHeld(leg, e)) return;
             if (isCoveredByOthers(e)) { this.waitCovered(leg, quantity); return; }
-            Log.log(`${this.tag} ALERT: resting sell for ${leg.tsym} failed (retried every ${SELL_RETRY_MS / 1000}s):`, e);
+            const f = this.brokerRetry.fail(this.brokerOrKite(), `sell:${leg.id}`, e);
+            if (f.log) Log.log(`${this.tag} ${f.alert ? 'ALERT: ' : ''}resting sell for ${leg.tsym} failed (failure ${f.n}, retried with back-off):`, e);
         } finally {
             this.placing.delete(leg.id);
             this.busy.delete(leg.id);
@@ -906,6 +913,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
             const placed = Number(res?.placedQuantity);
             const got = Number.isFinite(placed) && placed >= 0 ? Math.min(placed, quantity) : quantity;
             noteRestingPlaced(leg, got, price, true);
+            this.brokerRetry.forget(`sell:${leg.id}`);
             leg.sellQty += got;
             leg.sellShortfall = quantity - got;
             this.save();
@@ -922,7 +930,8 @@ export default class ExperimentalScaledStrategy extends Strategy {
             } else if (isCoveredByOthers(e)) {
                 this.waitCovered(leg, quantity);
             } else {
-                Log.log(`${this.tag} ALERT: resting sell for the rest of ${leg.tsym} (${quantity}) failed (retried every ${SELL_RETRY_MS / 1000}s):`, e);
+                const f = this.brokerRetry.fail(this.brokerOrKite(), `sell:${leg.id}`, e);
+                if (f.log) Log.log(`${this.tag} ${f.alert ? 'ALERT: ' : ''}resting sell for the rest of ${leg.tsym} (${quantity}) failed (failure ${f.n}, retried with back-off):`, e);
             }
         } finally {
             this.placing.delete(leg.id);
@@ -945,9 +954,9 @@ export default class ExperimentalScaledStrategy extends Strategy {
         const why = sellDriftReason(leg, quote.ltp, pointsRule(this.cfg()?.sellDrift));
         if (why) { await this.exits.run(this.exitHost(), leg, why); return; }
         // A leg whose sell never got placed (placement failed, or a restart found none resting) is retried.
-        if (leg.sellQty === 0 && !this.busy.has(leg.id) && Date.now() - (this.lastSellAttempt.get(leg.id) ?? 0) > SELL_RETRY_MS) {
+        if (leg.sellQty === 0 && !this.busy.has(leg.id) && Date.now() - (this.lastSellAttempt.get(leg.id) ?? 0) > SELL_RETRY_MS && this.brokerRetry.due(`sell:${leg.id}`)) {
             await this.placeSell(leg);
-        } else if ((leg.sellShortfall ?? 0) > 0 && leg.sellQty > 0 && !this.busy.has(leg.id) && Date.now() - (this.lastSellAttempt.get(leg.id) ?? 0) > SELL_RETRY_MS) {
+        } else if ((leg.sellShortfall ?? 0) > 0 && leg.sellQty > 0 && !this.busy.has(leg.id) && Date.now() - (this.lastSellAttempt.get(leg.id) ?? 0) > SELL_RETRY_MS && this.brokerRetry.due(`sell:${leg.id}`)) {
             await this.placeShortfall(leg);
         }
         if (!leg.hedged && quote.ltp <= leg.entry - this.priceDiff()) {
@@ -1138,6 +1147,10 @@ export default class ExperimentalScaledStrategy extends Strategy {
             }
             return;
         }
+        if (!this.brokerRetry.due(`hedge:${leg.id}`)) { // a refused hedge buy waits out its back-off or its broker's pause
+            if (leg.status === 'closed' && !leg.hedgeWaiting) { leg.hedgeWaiting = true; leg.hedgeSame = same; this.save(); }
+            return;
+        }
         if (leg.hedgeWaiting) { leg.hedgeWaiting = false; if (!this.capHeld.has(leg.id)) Log.log(`${this.tag} hedge of ${leg.tsym} released (${reason})`); }
         leg.hedged = true; // synchronous, before any await: a second tick must not buy a second hedge
         if (this.onePerSide()) this.pendingSides.add(right); // same synchronous section as the sideBlocked check above
@@ -1174,6 +1187,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
                 if (this.noteBuyError(e, `hedge buy ${contract.tradingSymbol}`, false)) {
                     leg.pendingHedge = undefined;
                     if (isInsufficientFunds(e)) { this.giveUpHedge(leg, contract.tradingSymbol, e); return; }
+                    this.brokerRetry.fail(this.brokerOrKite(), `hedge:${leg.id}`, e);
                     leg.hedged = false; leg.hedgeWaiting = true; leg.hedgeSame = same; this.lastWaitingHedgeRetry = Date.now() + 25_000; /* ~30 s between retries of a failed hedge */ // nothing was placed: retried from the open leg's ticks, or (closed leg) the Nifty-tick retry
                     Log.log(`${this.tag} hedge buy failed (not placed, will retry):`, e);
                     this.save();
@@ -1185,6 +1199,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
                 if (res.kind === 'none') {
                     leg.pendingHedge = undefined;
                     if (isInsufficientFunds(e)) { this.giveUpHedge(leg, contract.tradingSymbol, e); return; }
+                    this.brokerRetry.fail(this.brokerOrKite(), `hedge:${leg.id}`, e);
                     leg.hedged = false; leg.hedgeWaiting = true; leg.hedgeSame = same; this.lastWaitingHedgeRetry = Date.now() + 25_000; /* ~30 s between retries of a failed hedge */ // cancelled with 0 filled: the hedge is retried (a closed leg only by the Nifty-tick retry)
                     Log.log(`${this.tag} hedge buy of ${contract.tradingSymbol} was cancelled with 0 filled - hedge flag of ${leg.tsym} cleared, will retry`);
                     this.save();
@@ -1209,10 +1224,12 @@ export default class ExperimentalScaledStrategy extends Strategy {
             }
             leg.pendingHedge = undefined; // saved together with the new leg (addLeg)
             const hedgeLeg = this.addLeg(trade, contract, right, 'hedge', false, leg.id);
+            this.brokerRetry.forget(`hedge:${leg.id}`);
             Log.log(`${this.tag} hedged ${leg.tsym} (${reason}) with ${hedgeLeg.tsym} qty=${hedgeLeg.qty} @${hedgeLeg.entry}`);
             await this.placeSell(hedgeLeg);
         } catch (e) {
             // pickContract failed before any order: allow a retry.
+            this.brokerRetry.fail(this.brokerOrKite(), `hedge:${leg.id}`, e);
             leg.hedged = false; leg.hedgeWaiting = true; leg.hedgeSame = same; this.lastWaitingHedgeRetry = Date.now() + 25_000; /* ~30 s between retries of a failed hedge */ // a closed leg gets no option ticks: the Nifty-tick retry picks this up
             this.save();
             Log.log(`${this.tag} hedge contract lookup failed, will retry:`, e);
@@ -1470,7 +1487,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
             }
             const res = await OrderClient.getInstance().cancelRestingLimitSells(this.userId, { tradingSymbol: leg.tsym, broker: this.brokerOrKite() });
             if (res.cancelFailed) {
-                const n = this.tripGuard.fail(leg.id);
+                const n = this.tripGuard.fail(leg.id, Date.now(), { broker: this.brokerOrKite(), error: res.error ?? 'cancel failed' });
                 if (this.tripGuard.shouldLogFailure(n)) Log.log(`${this.tag} MAX PROFIT: could not cancel the resting sell of ${leg.tsym} (it may still fill), retrying with backoff (failure ${n})`);
                 return;
             }
@@ -1550,7 +1567,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
                 // sell is not dropped: it is placed as soon as the guard lets it through.
                 const n = this.tripGuard.coveredByOthers(leg.id);
                 if (this.tripGuard.shouldLogCovered(n)) Log.log(`${this.tag} MAX PROFIT: the locked sell of ${quantity} ${leg.tsym} waits - the held lots are covered by another user's resting sell on the same ${this.brokerOrKite()} account; next try in ${COVERED_RETRY_MS / 60000} min (attempt ${n})`);
-            } else if (isNonTransientRejection(e)) {
+            } else if (isNonTransientRejection(e) && !isPermanentRejection(e)) {
                 // The broker refused the order itself (funds / limit / margin / RMS): the same order can never succeed on a retry. One ALERT, a slow bounded
                 // retry sized to what the broker accepted before (the sell just cancelled), and the cancelled sell is put back below so the leg is never bare.
                 const n = this.tripGuard.failNonTransient(leg.id, prev?.qty);
@@ -1558,8 +1575,8 @@ export default class ExperimentalScaledStrategy extends Strategy {
                     Log.log(`${this.tag} ALERT: MAX PROFIT locked sell for ${leg.tsym} (${quantity} @${price}, ${this.brokerOrKite()}) REFUSED by the broker, not retryable as is (refusal ${n}/${MAX_NON_TRANSIENT}): ${(e as any)?.message ?? e}.` +
                     (this.tripGuard.exhausted(leg.id) ? ' No more cancel/replace while a resting sell is in place: manual review required.' : ` Next attempt in 2 min${prev ? ` sized to ${prev.qty}` : ''}.`));
             } else {
-                const n = this.tripGuard.fail(leg.id);
-                if (this.tripGuard.shouldLogFailure(n)) Log.log(`${this.tag} ALERT: MAX PROFIT resting sell for ${leg.tsym} (${quantity} @${price}) failed (failure ${n}; retried with backoff, the price moves toward the live LTP):`, e);
+                const n = this.tripGuard.fail(leg.id, Date.now(), { broker: this.brokerOrKite(), error: e });
+                if (this.tripGuard.shouldLogFailure(n)) Log.log(`${this.tag} ${isPermanentRejection(e) ? '' : 'ALERT: '}MAX PROFIT resting sell for ${leg.tsym} (${quantity} @${price}) failed (failure ${n}; retried with backoff, the price moves toward the live LTP):`, e);
             }
             if (prev && !add && !partialPlaced && leg.status === 'open' && leg.sellQty <= 0) await this.restoreCancelledSell(leg, prev);
         }
@@ -1594,13 +1611,19 @@ export default class ExperimentalScaledStrategy extends Strategy {
         if (waiting.length > 0) void cancelBuysInFlight(this.userId, this.brokerOrKite(), waiting, `${this.tag} ${label}:`);
         for (const leg of this.openLegs()) {
             if (leg.status !== 'open' || this.busy.has(leg.id) || this.exits.awaiting(leg)) continue; // an exit sell already out is not sold again
+            const lock = label === 'MAX PROFIT' && cap > 0; // the locked sells have their own back-off (tripGuard)
+            if (!lock && !this.brokerRetry.due(`close:${leg.id}`, true)) continue;
             this.busy.add(leg.id);
             try {
-                if (label === 'MAX PROFIT' && cap > 0) { await this.lockProfitOnLeg(leg, cap); continue; }
+                if (lock) { await this.lockProfitOnLeg(leg, cap); continue; }
                 let filled = 0;
                 if (leg.sellQty > 0) {
                     const res = await OrderClient.getInstance().cancelRestingLimitSells(this.userId, { tradingSymbol: leg.tsym, broker: this.brokerOrKite() });
-                    if (res.cancelFailed) { Log.log(`${this.tag} ${label}: could not cancel the resting sell of ${leg.tsym}, retrying`); continue; }
+                    if (res.cancelFailed) {
+                        const f = this.brokerRetry.fail(this.brokerOrKite(), `close:${leg.id}`, res.error ?? 'cancel failed');
+                        if (f.log) Log.log(`${this.tag} ${label}: could not cancel the resting sell of ${leg.tsym} (failure ${f.n}), retrying with back-off`);
+                        continue;
+                    }
                     filled = res.filledQty;
                     leg.sellQty = 0;
                     leg.sellShortfall = 0;
@@ -1610,9 +1633,11 @@ export default class ExperimentalScaledStrategy extends Strategy {
                 leg.status = 'closed';
                 this.unwatch(leg);
                 this.save();
+                this.brokerRetry.forget(`close:${leg.id}`);
                 Log.log(`${this.tag} ${label}: closed ${leg.tsym}`);
             } catch (e) {
-                Log.log(`${this.tag} ${label} close of ${leg.tsym} failed, retrying:`, e);
+                const f = this.brokerRetry.fail(this.brokerOrKite(), `close:${leg.id}`, e);
+                if (f.log) Log.log(`${this.tag} ${f.alert ? 'ALERT: ' : ''}${label} close of ${leg.tsym} failed (failure ${f.n}), retrying with back-off:`, e);
             } finally {
                 this.busy.delete(leg.id);
             }

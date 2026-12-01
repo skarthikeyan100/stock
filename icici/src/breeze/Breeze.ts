@@ -6,6 +6,7 @@ import axios from 'axios';
 import { sleep } from '../util/sleep';
 import { runOrderWrite } from '../util/brokerOrderQueue';
 import { markNotPlaced } from '../util/notPlaced';
+import { brokerOrderAccepted } from '../util/brokerRetry';
 import { SessionValidityCache } from '../util/SessionValidityCache';
 
 // breezeconnect ships no TypeScript types and is a plain CommonJS export
@@ -490,6 +491,7 @@ class Breeze {
             throw new Error(`Breeze placeOrder returned no order_id: ${JSON.stringify(response)}`);
         }
         Log.log(`[Breeze] Order placed: ${orderId}`);
+        brokerOrderAccepted('breeze');
         this.placedOrderIds.add(String(orderId));
         return { orderId };
     }
@@ -516,6 +518,7 @@ class Breeze {
         if (!orderId) {
             throw new Error(`Breeze squareOff returned no order_id: ${JSON.stringify(response)}`);
         }
+        brokerOrderAccepted('breeze');
         this.placedOrderIds.add(String(orderId));
         return { orderId };
     }

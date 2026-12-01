@@ -7,6 +7,7 @@ import { acquireKeyLock } from '../../util/keyedLock';
 import { isPastEodClose } from '../../util/eodClose';
 import { isPastMarketClose } from '../../util/marketHours';
 import { sleep } from '../../util/sleep';
+import { BrokerRetry, errorText } from '../../util/brokerRetry';
 import type { BrokerName } from '../../util/brokerName';
 import bookkeeping from './bookkeeping';
 import { BrokerExecutor, OrderAlreadyFilledError, OptionExchange, waitUntilNotResting, withSellLock } from './BrokerExecutor';
@@ -106,29 +107,34 @@ export async function restStopSell(userId: string, broker: BrokerName, tsym: str
 }
 
 const keeping = new Set<string>();
-const deaths = new Map<string, number>(); // per position: broker cancels / refusals so far (throttle of the delay and the ALERT only)
+const keepRetry = new BrokerRetry();
+const lastDeath = new Map<string, number>();
+const DEATH_STREAK_MS = 10 * 60_000; // a stop sell that rested this long starts the back-off afresh
+export const keepWait = { stepMs: 5_000 };
 
-// The broker cancelled or rejected a stop sell (the platform's own cancels never come here): it is placed again at the same price, after 5 s,
-// 10 s ... up to 60 s, until it rests, the position is gone, or the end-of-day close is due. ALERT on the 1st and every 10th time.
+// The broker cancelled or rejected a stop sell (the platform's own cancels never come here): it is placed again at the same price, with the shared
+// back-off and broker pause (util/brokerRetry.ts), until it rests, the position is gone, or the end-of-day close is due.
 export async function keepStopSellResting(userId: string, broker: BrokerName, tsym: string, price: number, why: string): Promise<void> {
     const key = `${broker}:${userId}:${tsym}`;
     if (keeping.has(key)) return;
     keeping.add(key);
     try {
+        if (Date.now() - (lastDeath.get(key) ?? 0) > DEATH_STREAK_MS) keepRetry.forget(key);
+        let error: unknown = why;
         for (;;) {
             if (!(openOf(userId, broker, tsym) > 0)) return;
-            const n = (deaths.get(key) ?? 0) + 1;
-            deaths.set(key, n);
-            const log = n === 1 || n % 10 === 0;
-            if (log) Log.log(`[order] ALERT: stop sell of ${tsym} (${userId}, ${broker}) @ ${price} ${why} (time ${n}) - placing it again at the same price`);
-            await sleep(Math.min(60_000, 5_000 * 2 ** Math.min(n - 1, 4)));
-            if (isPastEodClose() || isPastMarketClose()) return;
+            lastDeath.set(key, Date.now());
+            const f = keepRetry.fail(broker, key, error);
+            if (f.log) Log.log(`[order] ${f.alert ? 'ALERT: ' : ''}stop sell of ${tsym} (${userId}, ${broker}) @ ${price} is not resting (${errorText(error)}, time ${f.n}) - placing it again at the same price`);
+            do {
+                await sleep(keepWait.stepMs);
+                if (isPastEodClose() || isPastMarketClose() || !(openOf(userId, broker, tsym) > 0)) return;
+            } while (!keepRetry.due(key));
             try {
                 await restStopSell(userId, broker, tsym, price);
                 return;
-            } catch (e: any) {
-                if (log) Log.log(`[order] ALERT: stop sell of ${tsym} (${userId}, ${broker}) @ ${price} could not be placed again, retrying: ${e?.message ?? e}`);
-                why = 'is still not resting';
+            } catch (e) {
+                error = e;
             }
         }
     } finally {

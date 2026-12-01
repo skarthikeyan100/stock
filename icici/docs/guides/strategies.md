@@ -75,6 +75,14 @@ ANT tokens: `Strategy.legTokenFeed`).
 
 ## Shared infrastructure
 
+### Broker retry back-off and pause (`util/brokerRetry.ts`, 2026-12-01)
+One rule for the loops that send a broker order again after a failure: the resting sells, root / hedge buys, price-rule exits (`legExit.ts`), end-of-day closes and max-profit lock sells of the continuous / scaled strategies and the global max-profit monitor; `LegManager` sells; the limit-entry engine (exit placement, top-up, target sell, stop sell, close, entry cancel, ExpiryStrategy entry); the in-app exit monitor; the calculated-stop re-placement.
+- Per leg / contract: 10 s, 20 s, 40 s ... capped at 5 min, forgotten on success. Past the end-of-day close a close / exit waits at most 1 min.
+- A permanent rejection (static IP, login / session / permission, invalid order parameters) is tried once more. The second in a row on a broker raises ONE `[brokerRetry] ALERT` and pauses that broker's retries until the broker accepts an order placement again (hooks in the four broker clients). Meanwhile one waiting retry per broker is tried every 5 min (every 1 min past the end-of-day close), the longest-waiting first, so the pause cannot deadlock. Timeouts, connection errors and 429 back off but never pause. First attempts are never held back; nothing is given up because of a pause.
+- A permanent rejection uses up no exit-placement attempt and no ExpiryStrategy entry retry; an Expiry entry that waited on a paused broker is bought at a fresh ATM best bid, not at the old price. An Expiry entry whose outcome is unknown (not a permanent rejection, not a definite refusal) is no longer bought again: `ALERT`, no further entry that day on that broker.
+- In memory (a restart clears it). Not on this rule (their own bounded or low-rate retries): locked-sell re-placement, lock profits, ANT exit re-price, Breeze square-off re-price attempts, refill cancel retries, waited-buy cancels, stranded-sell and unconfirmed-buy polls, entry target / stop attach, BulkPcr, Hourly. RateOfChange / Sentiment use only the back-off.
+- Late entry fills (limit-entry engine): quantity that fills after the earlier part was sold (a second freeze chunk) re-opens the leg; it gets its exit, or is closed too if the leg was closed at market.
+
 ### `strategy.ts` — the `Strategy` base class
 - `processNiftyQuote`/`processOptionQuote`/`receive` are abstract — every
   strategy implements its own entry trigger here.

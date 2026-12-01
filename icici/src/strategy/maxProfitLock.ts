@@ -1,3 +1,4 @@
+import { BrokerRetry } from '../util/brokerRetry';
 import { roundToTick, NFO_TICK_SIZE } from '../util/tick';
 
 // The maxProfit exit of SimpleContinuousStrategy / ScaledHedgedStrategy (user's rule, 2026-11-13: a trip must LOCK the cap, not book below it).
@@ -113,10 +114,13 @@ export class TripGuard {
     private fillSince = new Map<string, number>(); // a cancel reported a fill: the leg's fill events may not have arrived yet
     private goneSince = new Map<string, number>(); // the broker refused the sell as 'nothing sellable' and the order side holds nothing
 
+    private retry = new BrokerRetry();
     // A placement refused: the next attempt waits 5 s, 10 s, 20 s ... up to 60 s. Returns the failure count (callers log in full on 1, 10, 20 ...).
-    fail(id: string, now = Date.now()): number {
+    // With `refused` (the broker and its error) the shared rule applies instead: 10 s up to 5 min, and the broker pause (util/brokerRetry.ts).
+    fail(id: string, now = Date.now(), refused?: { broker: string; error: unknown }): number {
         const n = (this.failures.get(id)?.n ?? 0) + 1;
-        this.failures.set(id, { n, next: now + Math.min(TRIP_BACKOFF_MAX_MS, TRIP_BACKOFF_BASE_MS * 2 ** (n - 1)) });
+        const delay = refused ? this.retry.fail(refused.broker, id, refused.error, now).delayMs : Math.min(TRIP_BACKOFF_MAX_MS, TRIP_BACKOFF_BASE_MS * 2 ** (n - 1));
+        this.failures.set(id, { n, next: now + delay });
         return n;
     }
     // A non-transient refusal: slow retries, bounded. `safeQty` = a quantity the broker accepted before for this leg (the sell the trip cancelled): the next
@@ -142,10 +146,11 @@ export class TripGuard {
         if (nt && now < nt.next) return false;
         const cv = this.covered.get(id);
         if (cv && now < cv.next) return false;
+        if (this.retry.failures(id) > 0) return this.retry.due(id, false, now);
         const f = this.failures.get(id); return !f || now >= f.next;
     }
     attempts(id: string): number { return this.failures.get(id)?.n ?? 0; }
-    ok(id: string): void { this.failures.delete(id); this.nonTransient.delete(id); this.covered.delete(id); this.goneSince.delete(id); }
+    ok(id: string): void { this.retry.forget(id); this.failures.delete(id); this.nonTransient.delete(id); this.covered.delete(id); this.goneSince.delete(id); }
     shouldLogFailure(n: number): boolean { return n === 1 || n % 10 === 0; }
 
     markFill(id: string, now = Date.now()): void { if (!this.fillSince.has(id)) this.fillSince.set(id, now); }
@@ -159,5 +164,5 @@ export class TripGuard {
         return now - since > TRIP_FILL_WAIT_MS;
     }
     clearGone(id: string): void { this.goneSince.delete(id); }
-    forget(id: string): void { this.failures.delete(id); this.nonTransient.delete(id); this.covered.delete(id); this.fillSince.delete(id); this.goneSince.delete(id); }
+    forget(id: string): void { this.retry.forget(id); this.failures.delete(id); this.nonTransient.delete(id); this.covered.delete(id); this.fillSince.delete(id); this.goneSince.delete(id); }
 }
