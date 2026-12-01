@@ -2543,6 +2543,9 @@ class OrderBookkeeping {
             if (platformQty > brokerQty) short.push({ tsym, platformQty, brokerQty, shortfall: platformQty - brokerQty, ts, since, mixed });
         }
         if (short.length === 0) return [];
+        // The platform's tracked resting sells as of NOW: one of them may be booked (and untracked) while the trade book is read.
+        const restingSellIds = () => { try { return (this.pendingSource?.(broker) ?? []).filter((o) => o.action === 'Sell').map((o) => String(o.orderId)); } catch { return []; } };
+        const restingBefore = restingSellIds();
         const book = await this.readTimedFills(broker);
         if (!book) return null;
         const have = await this.mongoFillKeys(broker);
@@ -2566,7 +2569,16 @@ class OrderBookkeeping {
         }
         const isPlatform = (id: string) => have.keys.has(`Buy|${this.fk(broker, id)}`) || have.keys.has(`Sell|${this.fk(broker, id)}`) || owners.has(id) || this.processedFillIds.has(this.fk(broker, id)) || own(id) || (extraOwn?.(id) ?? false) || gttOwn.has(id);
         const graceFor = (x: { ts: Trade[] }) => x.ts.some((t) => t.gttTriggerId != null) ? Math.max(opts.graceMs ?? 0, GTT_EXIT_GRACE_MS) : (opts.graceMs ?? 0); // a GTT-triggered exit is booked by the GTT poll: its sell order id is unknown to the platform until then
-        return short.map((x) => {
+        // The platform's OWN sell that filled and is not booked yet (live 2026-12-01 11:41:24: a resting 1495 sell, booked 10 s later) leaves the broker
+        // short of the books for a moment: those lots are explained, whatever non-platform sells (or rows without a fill time) the book also holds.
+        const resting = new Set([...restingBefore, ...restingSellIds()]);
+        const unbookedOwn = (id: string) => resting.has(id) || ((own(id) || (extraOwn?.(id) ?? false)) && !this.processedFillIds.has(this.fk(broker, id)) && !have.keys.has(`Sell|${this.fk(broker, id)}`));
+        for (const x of short) {
+            const filled = [...book.fills, ...book.untimed].filter((f) => f.action === 'Sell' && belongs(x, f) && unbookedOwn(f.orderId)).reduce((sum, f) => sum + (Number(f.qty) || 0), 0);
+            x.shortfall -= filled;
+            if (filled > 0) Log.log(`[order] ${x.tsym} (${broker}): the broker is short of the books while ${filled} sold by the platform's own order(s) is not booked yet - those lots are explained`);
+        }
+        return short.filter((x) => x.shortfall > 0).map((x) => {
             const maxSellAt = Date.now() - graceFor(x);
             const mine = wanted.filter((f) => belongs(x, f));
             const canon = new Set(mine.filter((f) => f.tsym !== x.tsym && f.aliases?.includes(x.tsym)).map((f) => f.tsym));
