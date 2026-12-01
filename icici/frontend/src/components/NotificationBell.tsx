@@ -14,7 +14,9 @@ interface Notification {
 // Mounted individually in each page's existing header bar - there's no
 // shared layout component today, so this stays additive rather than
 // triggering a layout refactor.
-export default function NotificationBell() {
+// `format`: how a message is shown to this viewer (the trader pages pass orderErrorText so only admins see broker names; this component is also in
+// the contractor bundle, which must not load that list).
+export default function NotificationBell({ format }: { format?: (message: string) => string } = {}) {
   const { user } = useAuth();
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [open, setOpen] = useState(false);
@@ -101,7 +103,7 @@ export default function NotificationBell() {
                 onClick={() => markRead(n._id)}
                 title="Click to mark as read"
               >
-                <div className={n.type === 'drawdown_breach' ? 'text-danger fw-semibold' : ''}>{n.message}</div>
+                <div className={n.type === 'drawdown_breach' ? 'text-danger fw-semibold' : ''}>{format ? format(n.message) : n.message}</div>
                 <div className="text-muted" style={{ fontSize: '0.7rem' }}>{new Date(n.createdAt).toLocaleString()}</div>
               </div>
             ))

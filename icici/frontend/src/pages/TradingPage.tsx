@@ -57,7 +57,7 @@ export default function TradingPage() {
               </div>
               <ThemeToggle />
               <TradingFaq />
-              <NotificationBell />
+              <NotificationBell format={(message) => orderErrorText(message, isAdmin)} />
               <Button variant="outline-secondary" size="sm" onClick={() => navigate('/profile')}>Profile</Button>
               {isAdmin && (
                 <Button variant="outline-primary" size="sm" onClick={() => navigate('/admin')}>Admin</Button>

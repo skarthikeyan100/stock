@@ -9,7 +9,9 @@ import { optionRight } from '../utils/optionRight';
 // target/stop-loss controls and the pending-points hint while a fill waits for a price.
 export default function PositionCard({ trade, closed, demo }: { trade: Trade; closed?: boolean; demo?: boolean }) {
   const { squareOff, setTargetStopLoss, trades, locked, orderMode } = useTrading();
-  const { isAdmin } = useAuth();
+  const { isAdmin, user } = useAuth();
+  // A Beginner's target / stop are fixed (the server refuses a change), so nothing is offered to change them.
+  const canEditLevels = !!demo || isAdmin || user?.proficiencyLevel === 'advanced';
   // Broker tags are for admins only. On an open position: only when the same contract is open on more than one broker (each row is its own position).
   const onSeveralBrokers = !closed && !!trade.broker && trades.some((o) => o.token === trade.token && o.broker !== trade.broker);
   const [targetPoints, setTargetPoints] = useState('');
@@ -27,7 +29,7 @@ export default function PositionCard({ trade, closed, demo }: { trade: Trade; cl
   const [busy, setBusy] = useState(false);
   // The inputs are open while nothing is set yet, or after "Edit".
   const [editing, setEditing] = useState(false);
-  const showInputs = editing || (!hasTarget && !hasStopLoss);
+  const showInputs = canEditLevels && (editing || (!hasTarget && !hasStopLoss));
 
   // Prefilled with the current distance from the average price; a level on the other side of it is left empty (and stays unless replaced).
   const asPoints = (points: number) => (points > 0 ? String(Math.round(points * 100) / 100) : '');
@@ -170,7 +172,7 @@ export default function PositionCard({ trade, closed, demo }: { trade: Trade; cl
                   Stop Loss: <span className="fw-bold text-danger">{hasStopLoss ? <>&#8377;{trade.stopLossPrice?.toFixed(2)}</> : 'not set'}</span>
                   {demo && hasTargetSet && <DemoHelpTip text="The position auto-squares-off the moment a live price reaches the Target or Stop Loss level - no action needed from you." />}
                 </small>
-                {!showInputs && (
+                {canEditLevels && !showInputs && (
                   <Button variant="outline-primary" size="sm" className="ms-auto" onClick={startEditing}>
                     Edit
                   </Button>

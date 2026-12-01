@@ -343,7 +343,7 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
             <span className="fw-semibold">{selectedSymbol.label}</span>
             {quote && <span className="text-muted">{quote.tradingSymbol} · {new Date(quote.fetchedAt).toLocaleTimeString('en-IN')}</span>}
           </div>
-          {quoteError && <div className="text-danger">{quoteError}</div>}
+          {quoteError && <div className="text-danger">{orderErrorText(quoteError, isAdmin)}</div>}
           {!quote && !quoteError && <div className="text-muted">Loading quote…</div>}
           {quote && (
             <>

@@ -112,6 +112,13 @@ export function validateNumericRanges(label: string, obj: Record<string, any>): 
         if (!(typeof m === 'number' && Number.isFinite(m) && m > 0)) errors.push(`settings.combinedMaxProfit must be a positive number of rupees, e.g. 20000 (got ${JSON.stringify(m)}); remove the key for no combined cap`);
     }
 
+    // An old or misspelled profit-limit key (overAllMaxProfit, combinedMaxprofit, maxProfitCombined ...) would switch the limit off without a word.
+    if (label === 'settings') {
+        for (const key of Object.keys(obj)) {
+            if (/max_?profit|profit_?max/i.test(key) && key !== 'maxProfit' && key !== 'combinedMaxProfit') errors.push(`settings.${key} is not a known key - the profit limits are settings.maxProfit (per strategy and broker) and settings.combinedMaxProfit`);
+        }
+    }
+
     // settings.resetTripEnabled: global only; true releases a max-profit latch 10 minutes after its scope is flat (strategy/resetTrip.ts).
     if (obj.resetTripEnabled !== undefined && obj.resetTripEnabled !== null) {
         if (label !== 'settings') errors.push(`${label}.resetTripEnabled is a global setting - move it to settings.resetTripEnabled`);

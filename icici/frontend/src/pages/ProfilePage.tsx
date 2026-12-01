@@ -5,6 +5,7 @@ import MyTrades from '../components/MyTrades';
 import AccountLevelCard from '../components/AccountLevelCard';
 import { useAuth } from '../context/AuthContext';
 import NotificationBell from '../components/NotificationBell';
+import { orderErrorText } from '../utils/orderErrorText';
 import ThemeToggle from '../components/ThemeToggle';
 import { readError, apiFetch } from '../utils/api';
 import ChangePasswordCard from '../components/ChangePasswordCard';
@@ -30,7 +31,7 @@ function NumberBadge({ verified, hasValue }: { verified: boolean; hasValue: bool
 type DocType = 'pan' | 'aadhar';
 
 export default function ProfilePage() {
-  const { user, logout, refreshUser } = useAuth();
+  const { user, logout, refreshUser, isAdmin } = useAuth();
   const handleLogout = async () => {
     if (!(await logout())) window.alert('Logout could not be completed - please try again.');
   };
@@ -268,7 +269,7 @@ export default function ProfilePage() {
         <Container className="py-2 d-flex align-items-center gap-3">
           <span className="fw-bold">My Profile</span>
           <ThemeToggle />
-          <NotificationBell />
+          <NotificationBell format={(message) => orderErrorText(message, isAdmin)} />
           <Button variant="outline-secondary" size="sm" onClick={() => navigate('/trade')}>← Trading</Button>
           <Button variant="outline-secondary" size="sm" onClick={handleLogout}>Logout</Button>
         </Container>

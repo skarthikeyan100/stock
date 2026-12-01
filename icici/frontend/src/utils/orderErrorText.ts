@@ -1,5 +1,5 @@
 // Order error text as the viewer may see it: only admins are told which broker an order went to.
-// Import this from the trading page's components only: it spells broker names, which the bundle contractors load must not.
+// Import this from the trader pages (trading, profile) and their components only: it spells broker names, which the bundle contractors load must not.
 
 const KEY = '(?:ant|kite|breeze|prism)'; // as the server writes a broker in "<broker>: reason"
 const NAME = "(?:ANT|Alice\\s?Blue|Kite|Zerodha|Breeze|ICICI(?: Direct)?|Prism|Shoonya)\\b"; // as a reason spells it

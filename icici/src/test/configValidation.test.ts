@@ -185,6 +185,10 @@ async function main() {
         assert(ex({ enabled: false, right: undefined, brokers: undefined }).length === 0, 'a disabled ExpiryStrategy block is exempt');
     }
     assert(validateConfigFile({ settings: { maxProfit: 5000 }, strategies: [] }).length === 0, 'settings.maxProfit as one number of rupees is accepted');
+    assert(validateConfigFile({ settings: { maxProfit: 5000, combinedMaxProfit: 20000 }, strategies: [] }).length === 0, 'both profit limits are accepted');
+    for (const key of ['overAllMaxProfit', 'combinedMaxprofit', 'max_profit', 'profitMaxCombined']) {
+        assert(validateConfigFile({ settings: { [key]: 20000 }, strategies: [] }).some((e) => e.includes(`settings.${key} is not a known key`)), `settings.${key} is rejected: it would switch a limit off silently`);
+    }
     for (const bad of [{ kite: 5000 }, [5000], '5000', '5000%', 0, -5]) {
         assert(validateConfigFile({ settings: { maxProfit: bad }, strategies: [] }).some((e) => e.includes('settings.maxProfit must be a positive number of rupees')), `settings.maxProfit = ${JSON.stringify(bad)} is rejected`);
     }
