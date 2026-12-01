@@ -8,6 +8,8 @@ import bookkeeping from './bookkeeping';
 import { pickContractByPremium } from './priceRangeContract';
 import PrismContractMaster from '../../prism/PrismContractMaster';
 import AntContractMaster from '../../ant/AntContractMaster';
+import ANT from '../../ant/ANT';
+import { roundDownToTick } from '../../util/orderPriceCore';
 import * as exitMonitor from './exitMonitor';
 import { BuyRequest, BrokerPosition, cancelOrderWithFillRecheck, cancelRestingSellsAheadOfExit, neverShortSellable, emptyExitTrade } from './BrokerExecutor';
 import { setPendingPrismLimitOrderPrice, trackPendingPrismLimitOrder, untrackPendingPrismLimitOrder, findPendingOrdersForSymbol, beginCancelOfPendingPrismLimitOrders, endCancelOfPendingPrismLimitOrders, silenceListenersOfPendingPrismLimitOrders, prismRestingSells, awaitPrismBuy } from './pendingPrismLimitOrders';
@@ -71,15 +73,36 @@ function assertNoPrismCover(userId: string, tsym: string): void {
     }
 }
 
+// 1% under Prism's own quote of the contract. When Prism has no usable quote (live 2026-12-01 12:15 and 12:46: both replies to an NFO option were the
+// NIFTY index quote, and a stop exit failed) the exit is priced from ANT's quote of the same contract (the best bid), the source every Prism order priced
+// by the central order price uses. No usable quote from either: the Prism error is thrown and nothing is placed.
+async function exitPriceOnPrism(contract: string, exchange: 'NFO' | 'BFO'): Promise<number> {
+    try {
+        return roundToTick((await Prism.getInstance().getStockOptionQuote(contract)).ltp * 0.99);
+    } catch (e: any) {
+        let price = 0;
+        try {
+            const ant = AntContractMaster.getInstance().findByAnyBrokerTradingSymbol(contract, exchange);
+            if (ant) {
+                const q = await ANT.getInstance().getLiveQuote(exchange, ant.token);
+                price = roundDownToTick(q.bid > 0 ? q.bid : q.ltp * 0.99);
+            }
+        } catch (antError: any) { Log.log(`[order] ANT quote of ${contract} (Prism exit fallback) failed:`, antError?.message ?? antError); }
+        if (!(price > 0)) throw e;
+        Log.log(`[order] Prism quote of ${contract} unusable (${e?.message ?? e}) - the exit is priced from ANT's quote: ${price}`);
+        return price;
+    }
+}
+
 export async function sellContract(userId: string, contract: string, quantity: number, price?: number): Promise<any> {
     assertNoPrismCover(userId, contract);
     Log.log(`[order] Selling (Prism) ${contract} qty=${quantity} for ${userId}`);
     const prism = Prism.getInstance();
     // Marketable limit (1% under the quote) and a verified fill. This used to place at the exact LTP and record the sale as filled
     // after a flat delay with no status check, so an exit that never filled was booked as closed (a phantom close).
-    const limitPrice = price ?? roundToTick((await prism.getStockOptionQuote(contract)).ltp * 0.99);
-    const token = await prism.getToken(contract);
     const exchange: 'NFO' | 'BFO' = exchangeForTsym(contract);
+    const limitPrice = price ?? await exitPriceOnPrism(contract, exchange);
+    const token = await prism.getToken(contract);
     // Resting sells were cancelled by squareOffOnPrism, so none count against the live position.
     quantity = await neverShortSellable({ ...ownerFields('prism', contract, userId), label: `${contract} (${userId}, Prism)`, quantity, livePosition: () => liveNetQuantityOnPrism(contract), restingSellQuantity: 0, explainRefusal: () => bookkeeping.explainNeverShort('prism', contract) });
     const { orderId } = await prism.placeLimitSellBare(contract, token, quantity, limitPrice, userId, exchange);

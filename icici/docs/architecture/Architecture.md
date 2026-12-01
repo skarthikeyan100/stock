@@ -74,6 +74,7 @@ Shared dirs (`ant`, `model`, `util`, `prism`, `tools`, `ipc`) restart `trading` 
 - **stdout/stderr are plain logs** in every process now (the stdout tick pipes and the `console.log = console.error` redirects are gone). Ticks and feed commands only travel over the sockets above.
 - **Frontend has two meanings.** The React app (`frontend/src/`) builds into `public/` with `cd frontend && npm run build` and needs no process restart. The `frontend` *process* is `server.ts`; backend edits there do need a restart.
 - `npm run server` starts only the frontend-equivalent process. It cannot exercise orders or streaming.
+- **Prism can answer an option quote with the NIFTY index quote** (2026-11-19, 2026-12-01). `getStockOptionQuote` refuses a reply for another instrument; a Prism exit that has no usable Prism quote is priced from ANT's quote of the same contract (best bid, `prismExecutor.sellContract`).
 
 ## Decision record: merging into fewer processes (2026-10-25, superseded 2026-10-29)
 
