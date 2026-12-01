@@ -418,6 +418,24 @@ async function resolveOpenBreezeContract(tsym: string, existingToken: string | u
     throw new Error(`No open Breeze position found for ${tsym} - checked bookkeeping and live broker positions`);
 }
 
+// A square-off sell that could neither be cancelled nor confirmed closed: it may still rest at Breeze, and no tracker holds it, so the next
+// square-off of the position settles it first instead of selling beside it. In memory only: it guards the retries of the running process.
+const unsettledSells = new Map<string, { orderId: string; exchange: FnoRecord['exchange'] }>(); // key: breeze:<user>:<tsym>
+
+// Throws (may be live) while that earlier sell cannot be shown closed. Its fills, if any, are in the live position the never-short guard reads.
+async function settleUnsettledSell(key: string, tsym: string): Promise<void> {
+    const old = unsettledSells.get(key);
+    if (!old) return;
+    const closed = async () => !!(await getBreezeOrderFillInfo(old.orderId, old.exchange).catch(() => null))?.terminal;
+    if (!(await closed())) {
+        try { await cancelOrderOnBreeze(old.orderId, old.exchange); } catch (e) { Log.log(`[order] squareOffOnBreeze: cancel of the earlier sell ${old.orderId} failed:`, e); }
+        if (!(await closed())) {
+            throw Object.assign(new Error(`Square-off for ${tsym}: the earlier sell order ${old.orderId} may still be resting at Breeze (not cancelled, not confirmed closed) - not selling beside it`), { orderMayBeLive: true });
+        }
+    }
+    unsettledSells.delete(key);
+}
+
 export async function squareOffOnBreeze(userId: string, tsym: string, quantity: number): Promise<Trade> {
     const pendingKey = `breeze:${userId}:${tsym}`;
     if (bookkeeping.pendingSquareOffs.has(pendingKey)) {
@@ -427,6 +445,7 @@ export async function squareOffOnBreeze(userId: string, tsym: string, quantity: 
     bookkeeping.pendingSquareOffs.add(pendingKey);
 
     try {
+        await settleUnsettledSell(pendingKey, tsym);
         const existing = bookkeeping.trades.find((t) => t.tsym === tsym && t.user === userId);
         const contract = await resolveOpenBreezeContract(tsym, existing?.token);
 
@@ -619,6 +638,7 @@ export async function squareOffOnBreeze(userId: string, tsym: string, quantity: 
                             );
                             Log.log(`[order] Square-off for ${tsym}: ${(lastErr as Error).message}`);
                             stopReason = 'resting-order';
+                            unsettledSells.set(pendingKey, { orderId, exchange: contract.exchange });
                             break;
                         }
                         if (fillInfo.filledQuantity <= 0) throw new Error('not filled');
@@ -636,8 +656,16 @@ export async function squareOffOnBreeze(userId: string, tsym: string, quantity: 
                             stopReason = 'unbooked-fill';
                         }
                         if (stopReason) break;
-                    } catch {
-                        Log.log(`[order] Failed to cancel stale square-off order ${orderId} (and it did not actually fill):`, cancelErr);
+                    } catch (statusErr) {
+                        if ((statusErr as Error)?.message === 'not filled') {
+                            Log.log(`[order] Failed to cancel stale square-off order ${orderId}, which is closed with nothing filled:`, cancelErr);
+                        } else {
+                            // Neither cancelled nor readable: it may still rest, so no further sell goes beside it.
+                            lastErr = new Error(`order ${orderId} would not cancel and its status cannot be read - it may still be resting at the broker; stopping rather than risk a double-sell`);
+                            Log.log(`[order] ALERT: Square-off for ${tsym} (${userId}): ${(lastErr as Error).message}`, cancelErr);
+                            stopReason = 'resting-order';
+                            unsettledSells.set(pendingKey, { orderId, exchange: contract.exchange });
+                        }
                     }
                 }
             }
