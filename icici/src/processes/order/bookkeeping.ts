@@ -2038,7 +2038,8 @@ class OrderBookkeeping {
     // sync / `npm run sync` is what keeps Mongo equal to the brokers). Every (broker, token) with a Buy in the last `lookbackDays` goes through the
     // same per-user FIFO restore the broker-driven reconcile uses, with no broker quantity to cap against (restoreOpenTradesForTsym's `null` mode).
     // Contracts that expired before today are skipped (an expired contract still open per Mongo is a record that was never closed, not a position;
-    // the end-of-day sync reports it), as are docs without a token or whose token the contract master does not know (ALERT: not restored).
+    // the end-of-day sync reports it), as are unknown contracts with nothing open, and docs without a token or open ones whose token the contract master
+    // does not know (ALERT: not restored).
     // Idempotent: mergeRestored refuses a user+token+broker that is already tracked.
     async restoreOpenTradesFromMongo(opts: { lookbackDays?: number } = {}): Promise<MongoRestoreResult> {
         const result: MongoRestoreResult = { ok: false, restored: 0, contracts: 0, skippedExpired: [], skippedUnknownToken: [], skippedNoToken: [] };
@@ -2070,6 +2071,9 @@ class OrderBookkeeping {
                     // Only a tsym whose expiry cannot be read, or that is not yet past, is a live position that cannot be restored (ALERT).
                     const lastLive = lastLiveDayMs(g.newest);
                     if (lastLive !== undefined && lastLive < todayStartUtc) result.skippedExpired.push(`${g.broker}:${g.newest}`);
+                    // A tsym with no expiry in it (a Breeze row from before 2026-11-09) cannot say it expired - but with every user's lots sold there is
+                    // nothing to restore at all (live 2026-12-01: breeze NIFTY24950CE, expired 17 Nov and flat, ALERTed on every restart).
+                    else if (await this.mongoContractIsFlat(db, g.broker, g.token, since)) result.skippedExpired.push(`${g.broker}:${g.newest}`);
                     else result.skippedUnknownToken.push(`${g.broker}:${g.newest}(${g.token})`);
                     continue;
                 }
@@ -2093,6 +2097,19 @@ class OrderBookkeeping {
             Log.log('[order] ALERT: restore from Mongo failed - no trade was restored:', e);
         }
         return result;
+    }
+
+    // True when, per user, the stored Buys of (broker, token) since `since` are all matched by stored Sells. False when anything is open or it cannot be read.
+    private async mongoContractIsFlat(db: any, broker: BrokerKey, token: string, since: Date): Promise<boolean> {
+        try {
+            const fills: any[] = await db.collection('Trade').find({ token, broker: OrderBookkeeping.brokerFilter(broker), action: { $in: ['Buy', 'Sell'] }, entryTime: { $gte: since } }).project({ user: 1, action: 1, quantity: 1 }).toArray();
+            const net = new Map<string, number>();
+            for (const f of fills) net.set(String(f.user), (net.get(String(f.user)) ?? 0) + (f.action === 'Buy' ? 1 : -1) * (Number(f.quantity) || 0));
+            return fills.length > 0 && Array.from(net.values()).every((q) => q <= 0);
+        } catch (e: any) {
+            Log.log('[order] restore from Mongo: fills of an unknown contract not readable:', e?.message ?? e);
+            return false;
+        }
     }
 
     // ButterflyStrategy's short legs are not in `trades` and used to be lost on a restart (the expiry sweep and the drawdown buy-to-close loops
