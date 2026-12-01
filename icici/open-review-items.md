@@ -47,7 +47,7 @@ Done: `settings.target` / `settings.stopLoss` with per-strategy overrides, used 
 
 ## REVIEW_FINDINGS-2 Phase 2 leftovers (2026-10-29)
 
-67. [SEV: high, needs the user] The Shoonya/Prism credentials (user id, password, secret code, PAN, DOB, app keys, a session token) were hard-coded in tracked source until this phase and are still in git history. They now live in `.env`; rotate them with the broker (and, if the repo has ever been shared, treat them as exposed).
+67. [SEV: high, needs the user] The Shoonya/Prism/ICICI login credentials are gone from the current files but are still in git history on GitHub. The rewritten history is prepared and verified in `~/work-history-cleanup/` (not pushed, 2026-12-01, on your instruction). When you say to push: re-run `python3 -I scripts/claude/purge-history-secrets.py <new dir> ~/work-history-cleanup/git-filter-repo.sh` (so later commits are included), force-push that clone's `main`, move this repo onto it, delete the old objects, re-clone every other copy, and ask GitHub support to purge cached commits. Rotate the credentials with the brokers either way. Also in history and not covered by this item: old Kite / ANT session files and server / orchestrator logs holding access tokens.
 68. [SEV: low] Prism stays NFO-only (`assertPrismExchange`), so SENSEX cannot be traded there. (Live Prism limit buys, limit sells and cancels are in the logs up to 2026-12-01.)
 
 
