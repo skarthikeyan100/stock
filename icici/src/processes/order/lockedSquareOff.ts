@@ -14,10 +14,13 @@ import { defaultFreezeQty, squareOffLimitChunked } from './chunkedOrder';
 import { gttIdsOf, persistGttTriggerId, isReprotecting } from './kiteExecutor';
 import { removeGtts, saveExitRecord, userExitsCol as col, today, ExitRow, withGttSellLock, kiteSellOpen, placeSplitGtts, addGttIds } from './gttRelease';
 import { placeLimitSellBareOnAnt } from './antExecutor';
+import { getOrderPrice } from './orderPrice';
+import { roundDownToTick } from '../../util/orderPriceCore';
 import { LockedBroker, isLockedBroker, registerLockedOrder, allLockedOrders, kickPoll, notifyUser } from './lockedOrders';
 
-// A frontend user's square-off at the price they clicked: a resting LIMIT sell of the position at that price (rounded UP to the tick, so it never
-// sells below what was shown). Never short, never sold twice:
+// A frontend user's square-off: a LIMIT sell of the position that goes out at the best bid read at the moment of placing (user's rule 2026-12-01: it
+// sells at once; live 12:30 a sell resting at the clicked price never filled and the stop took the position). No usable bid: it rests at the clicked
+// price (rounded UP to the tick). Lock profits uses the same path with its own locked price (no bid is read). Never short, never sold twice:
 //  - one exit operation per position at a time (bookkeeping.pendingSquareOffs, the key the market exits use too);
 //  - a Kite GTT is deleted and confirmed gone BEFORE the sell is placed (gttRelease.ts: the same rule for every platform sell on Kite); the
 //    in-app exit monitor holds the same target / stop meanwhile, and a stop or target it hits cancels the resting sell first and then sells,
@@ -27,6 +30,28 @@ import { LockedBroker, isLockedBroker, registerLockedOrder, allLockedOrders, kic
 // When the sell ends without closing the position (cancelled, rejected, expired), sweepUserExits puts the Kite GTT back; until then the in-app
 // monitor protects it. State is durable (Mongo `userExitSells`, one row per user + broker + contract).
 // The sweep below also puts back the GTT that any other platform sell removed (gttRelease.releaseGttsForSell).
+
+// A quote slower than this does not hold the sell back: it goes at the clicked price.
+export const BID_QUOTE_TIMEOUT_MS = 3_000;
+
+// The price a square-off click sells at: the best bid of the position's contract (the central order price's quote), rounded down to the tick.
+// undefined: no usable bid.
+async function bestBidOf(broker: string, row: Trade, exchange: 'NFO' | 'BFO'): Promise<number | undefined> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+        const q = await Promise.race([
+            getOrderPrice({ side: 'SELL', tsym: row.tsym, token: String(row.token), exchange, broker }),
+            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no quote in ${BID_QUOTE_TIMEOUT_MS} ms`)), BID_QUOTE_TIMEOUT_MS); }),
+        ]);
+        const bid = roundDownToTick(q.bid);
+        return bid > 0 ? bid : undefined;
+    } catch (e: any) {
+        Log.log(`[order] square-off: no best bid for ${row.tsym} (${broker}):`, e?.message ?? e);
+        return undefined;
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
 
 /** The lowest tick at or above `price`: a sell never asks less than the price shown. */
 export function ceilToTick(price: number): number {
@@ -50,7 +75,8 @@ function sellExecutor(broker: LockedBroker, row: Trade): BrokerExecutor {
     return { ...base, squareOffLimit: (userId, tsym, token, quantity, exchange, price) => withSellLock('ant', userId, tsym, () => placeLimitSellBareOnAnt(userId, tsym, token, quantity, price, exchange as 'NFO' | 'BFO', row.product)) };
 }
 
-async function sellRowAtPrice(userId: string, row: Trade, price: number, requested: number | undefined): Promise<LockedSellResult> {
+async function sellRowAtPrice(userId: string, row: Trade, clicked: number, requested: number | undefined, atBestBid: boolean): Promise<LockedSellResult> {
+    let price = clicked;
     const brokerName = row.broker ?? 'kite';
     if (!isLockedBroker(brokerName)) throw refuse(`A square-off at a locked price is not supported on ${brokerName}`);
     const broker = brokerName;
@@ -79,7 +105,7 @@ async function sellRowAtPrice(userId: string, row: Trade, price: number, request
             },
             openQuantity: () => open(),
             requested: Math.min(requested ?? open(), open()),
-            label: `square-off at ${price} of ${tsym} (${userId})`,
+            label: `square-off of ${tsym} (${userId})`,
         });
         const stillTracked = executor.findPendingOrders(userId, tsym).filter((o) => o.action === 'Sell').map((o) => o.orderId);
         if (raced.length > 0 || stillTracked.length > 0) {
@@ -89,6 +115,13 @@ async function sellRowAtPrice(userId: string, row: Trade, price: number, request
         }
         const quantity = Math.min(settled.quantity, open());
         if (!(quantity > 0)) return { ...result, closed: true };
+        if (atBestBid) {
+            // Read last, after the GTT and any earlier sell are out of the way: the order follows the quote at once.
+            const bid = await bestBidOf(broker, row, exchange);
+            if (bid === undefined) Log.log(`[order] square-off of ${tsym} (${userId}, ${broker}): no usable bid - resting at the clicked price ${clicked}`);
+            price = bid ?? clicked;
+            result.limitPrice = price;
+        }
         // Lists the new order(s) for the trading page and stores them (the record is what restores the protection later).
         const record = async (orderIds: string[]): Promise<void> => {
             const orders = orderIds.map((orderId) => {
@@ -115,7 +148,7 @@ async function sellRowAtPrice(userId: string, row: Trade, price: number, request
         // A GTT attached while the sell was being placed (a buy that filled meanwhile) sells its own lot only, but re-check the whole position:
         // together with the resting sell it must not exceed what is held.
         if (broker === 'kite' && gttIdsOf(row).length > 0 && result.quantity >= open()) await withGttSellLock(userId, tsym, () => removeGtts(userId, row)).catch((e) => Log.log(`[order] ALERT: ${tsym} (${userId}) has a GTT beside its resting sell and it could not be removed - check Kite:`, e));
-        Log.log(`[order] square-off at the clicked price: ${tsym} qty=${result.quantity} @ ${price} for ${userId} on ${broker} resting as ${result.orderIds.join(',')}`);
+        Log.log(`[order] square-off: ${tsym} qty=${result.quantity} @ ${price}${price !== clicked ? ` (best bid; clicked ${clicked})` : ''} for ${userId} on ${broker} placed as ${result.orderIds.join(',')}`);
         return result;
     } finally {
         bookkeeping.pendingSquareOffs.delete(key);
@@ -132,22 +165,22 @@ export async function noteSellRepriced(userId: string, broker: string, tsym: str
     await col()?.updateOne({ userId, broker, tsym, 'orders.orderId': orderId }, { $set: { 'orders.$.price': price } });
 }
 
-/** Places the limit sell(s) for the user's open row(s) of `token` (one per broker; `broker` limits it to that one). A failing row does not stop the others. */
-export async function squareOffAtPrice(userId: string, p: { token: string; broker?: string; price: number; quantity?: number }): Promise<{ results: LockedSellResult[] }> {
+/** Places the limit sell(s) for the user's open row(s) of `token` (one per broker; `broker` limits it to that one), the rows at once. A failing row does
+ *  not stop the others. `atBestBid` (the page's square-off): each sell goes at its best bid, `price` only when there is none; else at `price`. */
+export async function squareOffAtPrice(userId: string, p: { token: string; broker?: string; price: number; quantity?: number; atBestBid?: boolean }): Promise<{ results: LockedSellResult[] }> {
     const asked = Number(p.price);
     if (!(Number.isFinite(asked) && asked > 0)) throw refuse('no usable price for this square-off - not placed');
     const price = ceilToTick(asked);
     const rows = bookkeeping.trades.filter((t) => t.user === userId && t.token === String(p.token) && t.quantity > 0 && (!p.broker || (t.broker ?? 'kite') === p.broker));
     if (rows.length === 0) throw refuse('No open position found for this square-off');
-    const results: LockedSellResult[] = [];
-    for (const row of rows) {
+    const results = await Promise.all(rows.map(async (row): Promise<LockedSellResult> => {
         try {
-            results.push(await sellRowAtPrice(userId, row, price, p.quantity));
+            return await sellRowAtPrice(userId, row, price, p.quantity, p.atBestBid === true);
         } catch (e: any) {
             if (rows.length === 1) throw e;
-            results.push({ broker: row.broker ?? 'kite', tsym: row.tsym, ok: false, quantity: 0, limitPrice: price, orderIds: [], error: e?.message ?? String(e) });
+            return { broker: row.broker ?? 'kite', tsym: row.tsym, ok: false, quantity: 0, limitPrice: price, orderIds: [], error: e?.message ?? String(e) };
         }
-    }
+    }));
     return { results };
 }
 

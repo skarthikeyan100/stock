@@ -142,8 +142,8 @@ router.post('/order/lock-profits', requireAdmin, async function (req, res) {
 });
 
 // ============================== Orders at the clicked price ==============================
-// The trading page's own buy and square-off: a resting LIMIT order at exactly the price the user saw when clicking (order/lockedEntry.ts,
-// lockedSquareOff.ts). Never a market order: anything missing or unusable is refused. The same level gating, daily trade limit and (in the order
+// The trading page's own buy and square-off, both LIMIT orders: the buy rests at exactly the price the user saw when clicking (order/lockedEntry.ts);
+// the square-off goes at once at the best bid, falling back to the price seen when there is none (order/lockedSquareOff.ts). Never a market order: anything missing or unusable is refused. The same level gating, daily trade limit and (in the order
 // process) risk limits as the market routes above. Paths of their own, so a server without them answers 404 instead of buying at market.
 
 const positive = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;

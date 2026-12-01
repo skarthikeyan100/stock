@@ -9,7 +9,8 @@ import { OrderSide, OrderPriceQuote, pickOrderPrice, priceLine } from '../../uti
 // (kite and prism price from ANT), Breeze getQuotes best_bid_price / best_offer_price for breeze. No refusal, guard or fallback: the order is
 // always placed and may simply not fill; a quote call that throws takes the caller's existing error path.
 // Not used by: stop / exit-monitor / EOD / POST /order/squareoff exits, lockProfits, max-profit latch sells, fixed-price orders (resting target
-// sells from the fill, Expiry's re-buy at the original price, BulkPcr rebuyLimit, manual limit orders).
+// sells from the fill, Expiry's re-buy at the original price, BulkPcr rebuyLimit, manual limit buys).
+// The page's square-off (lockedSquareOff.ts, 2026-12-01) uses this quote but sells at its best BID, so that it fills at once.
 export interface OrderPriceRequest { side: OrderSide; tsym: string; token: string; exchange: 'NFO' | 'BFO'; broker: string }
 
 export async function getOrderPrice(r: OrderPriceRequest): Promise<OrderPriceQuote> {
