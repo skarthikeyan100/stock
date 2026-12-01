@@ -41,6 +41,10 @@ export abstract class Strategy {
     // Set by strategiesProcess; a strategy whose reconcile() threw stays false (and is retried) rather than trading blind.
     stateLoaded = false
 
+    // True for a strategy whose reconcile() is safe on a running instance and books the platform's own sells it was not told about
+    // (bookPlatformSoldLegs): a disabled strategy is told of no fill, so re-enabling it runs that reconcile before it receives anything again.
+    readonly reconcilesOnEnable: boolean = false;
+
     // What the dispatcher checks before delivering a tick, fill or cancellation: enabled in config.yml, inside the trading window,
     // and state loaded. The window is a read-only clock test, so `enabled` stays equal to config.yml (it used to be force-cleared in
     // memory at 15:25 and never restored, which silently disabled a strategy that config still said was on).

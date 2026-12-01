@@ -10,6 +10,13 @@ class Strategies {
     private list : Array<Strategy> = [];
     private expandedConfigs: Map<string, StrategyInstanceConfig> = new Map();
 
+    private reenabled?: (strategy: Strategy) => void;
+
+    // The strategies process's hook for a strategy that must reconcile when it is enabled again (Strategy.reconcilesOnEnable).
+    onReenabled(listener: (strategy: Strategy) => void) {
+        this.reenabled = listener;
+    }
+
     addToList(strategy: Strategy) {
         this.list.push(strategy);
     }
@@ -40,7 +47,13 @@ class Strategies {
             this.expandedConfigs.set(userId, cfg);
             if (syncEnabled) {
                 const strategy = this.list.find(s => s.userId === userId);
-                if (strategy) strategy.enabled = cfg.enabled;
+                if (!strategy) continue;
+                const turnedOn = !strategy.enabled && !!cfg.enabled;
+                strategy.enabled = cfg.enabled;
+                if (turnedOn && strategy.reconcilesOnEnable && this.reenabled) {
+                    strategy.stateLoaded = false; // synchronous: no tick or fill reaches it before the reconcile has run
+                    this.reenabled(strategy);
+                }
             }
         }
         if (syncEnabled) {

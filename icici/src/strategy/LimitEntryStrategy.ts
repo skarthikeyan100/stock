@@ -118,6 +118,7 @@ export interface ResolvedEntry {
 }
 
 export abstract class LimitEntryStrategy extends Strategy {
+    readonly reconcilesOnEnable = true; // sells filled while disabled are booked when it is enabled again
     protected state: State = { day: localDayKey(), keys: [], legs: {}, sellIdsTracked: true, seenSells: [] };
     private loaded = false;
     private busy = false;

@@ -9,6 +9,9 @@ when `Strategy.receivesEvents()` is true: `enabled` in `config.yml` (always
 mirrored, never cleared in memory), inside the 09:15-15:25 trading window (09:15 = the NSE open; pre-open ticks are indicative and are never delivered) (a clock
 test), and `stateLoaded` (set once the startup restore has run for it: positions from Mongo, then its own `reconcile()` inside `OrderClient.withNoOrders`, which never places an
 order; see `strategiesProcess.startupReconcile`).
+A disabled strategy is told of no fill. Enabling it again (config reload) runs its `reconcile()` first, still placing no order, for the types with `reconcilesOnEnable`
+(SimpleContinuous, ScaledHedged, ExperimentalScaled and every `LimitEntryStrategy` type): the platform's own sells it missed are booked as normal closes, and it receives
+nothing until that has succeeded (retried; `strategiesProcess.reconcileReenabled`, 2026-12-01). The other types still need `POST /reconcile` after being enabled.
 
 **Armable today** (a `config.yml` block exists; all `enabled: false` unless the
 operator turns one on): `SentimentStrategy`, `ContinuousStrategy` (three

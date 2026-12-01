@@ -157,6 +157,7 @@ const opposite = (r: Right): Right => (r === 'CE' ? 'PE' : 'CE');
 export default class ScaledHedgedStrategy extends Strategy {
     name = 'ScaledHedgedStrategy';
     legTokenFeed = 'ant' as const; // legs carry ANT tokens whatever broker places the orders
+    readonly reconcilesOnEnable = true; // sells filled while disabled are booked when it is enabled again
 
     private state: State = { day: '', legs: {}, seq: 0, pnlStarted: true, realizedPnl: 0, profitTripped: false };
     private loaded = false;

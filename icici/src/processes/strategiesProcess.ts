@@ -8,6 +8,7 @@ import Mongo from '../tools/mongo';
 import { readJsonLines, writeJsonLine } from '../ipc/jsonLines';
 import { STRATEGIES_SOCKET_PATH, StrategiesRequest, StrategiesResponse } from '../ipc/strategiesProtocol';
 import strategies from '../strategy/strategies';
+import type { Strategy } from '../strategy/strategy';
 import OrderClient from './strategies/OrderClient';
 import { DataLink } from '../ipc/DataLink';
 import { registerTrade, unregisterTrade, optionTickTargets, deliverOptionTick, holdExternal, releaseExternal } from './strategies/tokenRouter';
@@ -57,7 +58,8 @@ async function onFill(userId: string, raw: any, openQuantity?: number) {
         return;
     }
     // A disabled strategy takes no action at all: it is not told about fills, so it cannot refill, re-buy, re-place an exit or
-    // update leg state. (Fills are still booked by the order process.) Enable it and POST /reconcile to pick positions back up.
+    // update leg state. (Fills are still booked by the order process.) Enabling it again reconciles a strategy with reconcilesOnEnable;
+    // for the others POST /reconcile picks positions back up.
     if (!strategy.receivesEvents()) {
         Log.log(`[strategies] ${userId} is disabled (or outside the trading window) - fill for ${raw?.tsym} not delivered`);
         return;
@@ -158,6 +160,16 @@ async function reconcileStrategies(onlyUnloaded = false): Promise<void> {
         if (onlyUnloaded && strategy.stateLoaded) continue; // a retry pass touches only the strategies whose reconcile failed
         // Runs for disabled strategies too: reconcile restores state. A strategy that would place an order while reconciling (BulkPcr's
         // exit re-placement and lockout close) checks `enabled` itself.
+        await reconcileStrategy(strategy);
+    }
+    Log.log(`[strategies] Reconciled - ${strategies.getList().length} strategies.`);
+}
+
+// One strategy's reconcile; two of the same strategy (a run over all of them and a re-enable) never overlap. Never rejects: a failure is logged
+// and leaves the strategy unloaded.
+const strategyReconciles = new WeakMap<object, Promise<void>>();
+function reconcileStrategy(strategy: Strategy): Promise<void> {
+    const run = (strategyReconciles.get(strategy) ?? Promise.resolve()).then(async () => {
         try {
             // No order of any kind may go out from a reconcile (OrderClient.withNoOrders refuses it and logs RECONCILE-NO-ORDERS).
             await OrderClient.withNoOrders(`reconcile ${strategy.userId}`, async () => { await (strategy as any).reconcile?.(); });
@@ -165,8 +177,21 @@ async function reconcileStrategies(onlyUnloaded = false): Promise<void> {
         } catch (e) {
             Log.log(`[strategies] ALERT: reconcile() failed for ${strategy.userId} - it receives no ticks or fills until a reconcile succeeds:`, e);
         }
+    });
+    strategyReconciles.set(strategy, run);
+    return run;
+}
+
+// A strategy enabled again was told of no fill while disabled: its reconcile books the platform's own sells it missed (placing nothing) before it
+// receives ticks or fills. Retried like the startup restore while it fails.
+async function reconcileReenabled(strategy: Strategy): Promise<void> {
+    Log.log(`[strategies] ${strategy.userId} enabled again - reconciling (no order) before it receives ticks or fills`);
+    for (let attempt = 1; attempt <= 10; attempt++) {
+        await reconcileStrategy(strategy);
+        if (strategy.stateLoaded) return;
+        await new Promise((r) => setTimeout(r, STARTUP_RECONCILE_IPC_RETRY_MS * attempt));
     }
-    Log.log(`[strategies] Reconciled - ${strategies.getList().length} strategies.`);
+    Log.log(`[strategies] ALERT: ${strategy.userId} was enabled again but its reconcile keeps failing - it receives nothing until POST /reconcile succeeds`);
 }
 
 // Brings every strategy to a loaded state once, at startup. User's design (2026-11-11): a restart does not read any broker and needs no login.
@@ -472,6 +497,8 @@ export async function startStrategiesProcess() {
     dataLink.connect();
 
     await strategies.initialize();
+    // In this user's fill queue, so a fill that arrives during the reconcile is delivered after it (an order it already booked is ignored).
+    strategies.onReenabled((strategy) => { void enqueueFifo(`fill:${strategy.userId}`, () => reconcileReenabled(strategy)); });
 
     // Restore today's max-profit / max-loss latches right away (not only inside reconcile(), which runs on demand).
     for (const strategy of strategies.getList()) {
