@@ -41,6 +41,7 @@ const INTERVAL_MS = 5000;
 const REPRICE_AFTER_MS = 20_000;
 
 const placed = new Map<string, { qty: number; price: number; at: number }>(); // key user|broker|tsym: the trip sell this monitor rests
+const lockFloor = new Map<string, number>(); // same key: the highest trip price rested since the trip; a later trip sell is never placed below it
 const tripGuard = new TripGuard(); // backoff of refused trip sells (in memory throttle only)
 let running = false;
 
@@ -80,6 +81,7 @@ function forgetTripSells(userId: string, broker: string, tsyms: string[]): void 
     for (const key of new Set([...placed.keys(), ...tsyms.map((t) => `${userId}|${broker}|${t}`)])) {
         if (!key.startsWith(`${userId}|${broker}|`)) continue;
         placed.delete(key);
+        lockFloor.delete(key);
         tripGuard.forget(key);
     }
 }
@@ -151,14 +153,21 @@ export async function checkOne(userId: string, broker: string, cap: number, stat
         if (!tripGuard.due(key2)) continue; // a refused placement is retried with a growing delay, not every cycle
         const clear = clearPrice(leg, [...legs.values()], realized, cap);
         // Never below the marketable floor (last price less 5%, tightening after a refusal): a clearPrice far under the market is refused by the exchange band.
-        const price = tripSellPrice(clear, marks.get(t), tripGuard.attempts(key2));
+        let price = Math.max(tripSellPrice(clear, marks.get(t), tripGuard.attempts(key2)), lockFloor.get(key) ?? 0);
         let prev: { qty: number; price: number } | undefined; // the trip sell this pass cancels: put back if its replacement is refused
         try {
             const rec = placed.get(key);
             const instrumentId = String(t.token);
             if (rec) {
                 if (tripGuard.exhausted(key2)) continue; // refused by the broker MAX_NON_TRANSIENT times: the resting sell stays, no more cancel/replace
-                if (Date.now() - rec.at < REPRICE_AFTER_MS || keepTripSell(rec.price, clear, marks.get(t))) continue;
+                // The monitor's own trip sell only ever moves up (it is re-placed only when it locks less than the cap). price 0 = adopted, price unknown.
+                if (Date.now() - rec.at < REPRICE_AFTER_MS) continue;
+                const resting = await OrderClient.getInstance().getPendingSells(userId, broker, t.tsym);
+                if (resting.some((p) => p.stop)) continue; // a calculated-stop sell rests now: it is not moved
+                if (keepTripSell(rec.price, clear, marks.get(t), lockFloor.get(key))) {
+                    if (resting.length === 0) placed.delete(key); // nothing rests any more: placed again next cycle, still not below the floor
+                    continue;
+                }
                 const res = await OrderClient.getInstance().cancelRestingLimitSells(userId, { tradingSymbol: t.tsym, broker: broker as any });
                 if (res.cancelFailed) { Log.log(`[GlobalMaxProfit] ${userId} ${broker}: could not cancel the resting sell of ${t.tsym}, retrying`); continue; }
                 if (rec.price > 0) prev = { qty: rec.qty, price: rec.price };
@@ -168,13 +177,25 @@ export async function checkOne(userId: string, broker: string, cap: number, stat
                 // A sell from before a restart of this monitor may still rest (its price is unknown): it is ADOPTED with price 0, which counts as stale, so after
                 // REPRICE_AFTER_MS the next cycle cancels every resting sell of the contract (a strategy's own target/stop sell included) and re-places the lock price.
                 const pending = await OrderClient.getInstance().getPendingSells(userId, broker, t.tsym);
-                if (pending.reduce((s, p) => s + num(p.quantity), 0) >= num(t.quantity)) { placed.set(key, { qty: num(t.quantity), price: 0, at: Date.now() }); continue; }
+                // A calculated-stop sell is the position's exit already and is never moved. A locked sell (from before a restart, or lock profits') is
+                // adopted at its own price, so it too only ever moves up.
+                if (pending.some((p) => p.stop)) continue;
+                const locks = pending.filter((p) => p.locked && num(p.price) > 0);
+                const covered = pending.reduce((s, p) => s + num(p.quantity), 0) >= num(t.quantity);
+                if (locks.length > 0) {
+                    const low = Math.min(...locks.map((p) => num(p.price)));
+                    lockFloor.set(key, Math.max(low, lockFloor.get(key) ?? 0));
+                    price = Math.max(price, low);
+                    if (covered) { placed.set(key, { qty: num(t.quantity), price: low, at: Date.now() }); continue; }
+                }
+                if (covered) { placed.set(key, { qty: num(t.quantity), price: 0, at: Date.now() }); continue; }
             }
             const safe = tripGuard.safeQty(key2);
             const qty = safe !== undefined && safe > 0 && safe < num(t.quantity) ? safe : num(t.quantity); // refused whole once (funds/margin), accepted this much before
             await OrderClient.getInstance().chunkedSquareOffLimit(userId, { tradingSymbol: t.tsym, instrumentId, quantity: qty, price, broker: broker as any, locked: true });
             tripGuard.ok(key2);
             placed.set(key, { qty, price, at: Date.now() });
+            lockFloor.set(key, price);
             Log.log(`[GlobalMaxProfit] ${userId} ${broker}: resting sell ${t.tsym} qty=${qty} @${price} (locks ${cap})`);
         } catch (e) {
             const msg = String((e as any)?.message ?? e);

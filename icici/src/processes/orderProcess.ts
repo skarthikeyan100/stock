@@ -934,7 +934,9 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
                 // orders, filter to SELL generically here (not per-tracker) since all four
                 // trackers already share the same {quantity, action, ...} shape.
                 // An unknown broker throws rather than answering "nothing resting": callers read an empty list as safe to place another exit.
-                const result = getExecutorByBroker(req.payload.broker, 'getPendingSells').findPendingOrders(req.userId, req.payload.tradingSymbol).filter((o) => o.action === 'Sell');
+                // `locked`: a locked-price sell (a max-profit trip's or lock profits'), which nothing may move lower.
+                const result = getExecutorByBroker(req.payload.broker, 'getPendingSells').findPendingOrders(req.userId, req.payload.tradingSymbol).filter((o) => o.action === 'Sell')
+                    .map((o) => ({ ...o, locked: isLockedSell(req.payload.broker ?? 'kite', o.orderId) || Number((o as { lockPrice?: number }).lockPrice) > 0 }));
                 return { kind: 'response', id: req.id, ok: true, result };
             }
 

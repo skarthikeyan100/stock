@@ -13,6 +13,7 @@ export interface LockLeg {
     lastLtp?: number;
     sellQty: number;
     sellPrice: number;
+    lockPrice?: number; // the price of the trip sell this leg rests (or rested) since the trip: a later one is never placed below it
 }
 
 const remaining = (l: LockLeg): number => l.qty - l.soldQty;
@@ -69,14 +70,17 @@ export function tripSellPrice(clear: number, lastLtp: number | undefined, attemp
     return floor === undefined ? clear : Math.max(clear, floor);
 }
 
-// Is a resting trip sell at `sellPrice` fine as it is? Yes when it sits at clearPrice, or above it but at or below the market (it is marketable:
-// it locks at least the cap and fills at the bid). One above the market with a price above clearPrice sits out of reach (the market fell
-// under it) and is re-priced; one below clearPrice locks less than the cap and is raised. This is what stops a floored price from being
-// cancelled and re-placed on every tick as the LTP moves.
-export function keepTripSell(sellPrice: number, clear: number, lastLtp: number | undefined): boolean {
+// A trip sell never moves lower (user's rule 2026-12-01; live 10:24:20: a 520 lock sell at 110 was cancelled and re-placed at 108.95 after another leg
+// booked more than assumed). Is a resting sell at `sellPrice` fine as it is?
+//  - the trip's own sell (`lockPrice` set, resting at or above it): yes unless it is below clearPrice (then it locks less than the cap and is raised),
+//    wherever the market is - a lock sell the market fell under simply stays unfilled;
+//  - any other sell found resting at the trip (the leg's target sell): yes when it sits at clearPrice, or above it but at or below the market (it is
+//    marketable: it locks at least the cap and fills at the bid). Anything else is replaced by the lock sell.
+export function keepTripSell(sellPrice: number, clear: number, lastLtp: number | undefined, lockPrice?: number): boolean {
     if (!(sellPrice > 0)) return false;
     if (Math.abs(sellPrice - clear) < NFO_TICK_SIZE / 2) return true;
     if (sellPrice < clear) return false;
+    if (Number(lockPrice) > 0 && sellPrice >= Number(lockPrice) - NFO_TICK_SIZE / 2) return true;
     const ltp = Number(lastLtp);
     return ltp > 0 && sellPrice <= ltp + NFO_TICK_SIZE / 2;
 }

@@ -136,6 +136,7 @@ export interface SimpleLeg {
     sellShortfall?: number; // quantity of the leg with NO resting sell although others rest (a placement the broker clamped, or a restart that found fewer resting sells than the leg holds): placed from the leg's ticks
     sellPrice: number;
     resting?: RestingSell[]; // what rests, per placement price: the max-profit total values that quantity at no more than it (restingCover.ts)
+    lockPrice?: number; // since a max-profit trip: the price of its locked sell, never moved lower (maxProfitLock.ts). Persisted; cleared by the next trip
     niftyAt?: number;    // Nifty LTP when this leg was bought (the stacking guard's reference; absent on adopted / older legs)
     hedgeSame?: boolean; // the held-back hedge follows the leg's direction (it closed at a profit) instead of going opposite
     hedgeWaiting?: boolean; // the hedge for this leg is held back by the stacking guard (retried from Nifty ticks once the leg is closed)
@@ -282,6 +283,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
         const total = this.profitTotal();
         if (!shouldTrip(this.userId, total, cap, this.nonFiniteAlert)) return; // total >= cap, and only for a finite total (NaN must not trip)
         this.state.profitTripped = true; // synchronous, before any await: only one caller runs the close
+        for (const leg of Object.values(this.state.legs)) delete leg.lockPrice; // a new trip locks its own prices
         this.save();
         Log.log(`${this.tag} MAX PROFIT TRIPPED - total=${Math.round(total)} threshold=${cap} (realized=${Math.round(this.state.realizedPnl)}) - closing every open leg of ${this.userId}, no new orders ${profitLockoutText()}`);
         await this.closeAllLegs('MAX PROFIT');
@@ -1473,7 +1475,8 @@ export default class ExperimentalScaledStrategy extends Strategy {
         let prev: { qty: number; price: number } | undefined; // the resting sell this pass cancels: put back if its replacement is refused
         if (leg.sellQty > 0 && this.tripGuard.exhausted(leg.id)) return; // refused by the broker MAX_NON_TRANSIENT times: the resting sell stays, no more cancel/replace
         if (leg.sellQty > 0) {
-            if (keepTripSell(leg.sellPrice, clear, leg.lastLtp)) { // a retry pass never churns
+            if (keepTripSell(leg.sellPrice, clear, leg.lastLtp, leg.lockPrice)) { // a retry pass never churns
+                if (!(Number(leg.lockPrice) > 0)) { leg.lockPrice = leg.sellPrice; this.save(); } // the sell kept at the trip is its lock sell from here on
                 const missing = Math.min(leg.sellShortfall ?? 0, this.remaining(leg) - leg.sellQty);
                 if (missing > 0) await this.placeTripSell(leg, missing, leg.sellPrice, true, cap); // the unplaced rest rests at the same price
                 return;
@@ -1529,7 +1532,8 @@ export default class ExperimentalScaledStrategy extends Strategy {
         const safe = this.tripGuard.safeQty(leg.id);
         if (safe !== undefined && safe > 0 && safe < quantity) quantity = safe; // the broker refused the whole leg once (funds/margin) but accepted this much before
         const attempt = this.tripGuard.attempts(leg.id);
-        const price = tripSellPrice(clearPrice(leg, this.lockView(leg), this.state.realizedPnl, cap), leg.lastLtp, attempt);
+        // Never below the trip's own earlier lock price (its sell may have been cancelled after a part fill).
+        const price = Math.max(tripSellPrice(clearPrice(leg, this.lockView(leg), this.state.realizedPnl, cap), leg.lastLtp, attempt), Number(leg.lockPrice) || 0);
         await this.placeTripSell(leg, quantity, price, false, cap, prev);
     }
 
@@ -1549,6 +1553,8 @@ export default class ExperimentalScaledStrategy extends Strategy {
                 leg.sellShortfall = quantity - got;
                 this.save();
             } else this.bookPlacedSell(leg, quantity, price, res);
+            leg.lockPrice = price;
+            this.save();
             Log.log(`${this.tag} MAX PROFIT: resting sell ${leg.tsym} qty=${quantity} @${price} (locks ${cap})`);
         } catch (e) {
             const nothingSellable = /nothing sellable/.test(String((e as any)?.message ?? e));
