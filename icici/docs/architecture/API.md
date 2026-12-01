@@ -54,7 +54,7 @@ A user is **Beginner** (default) or **Advanced**; Advanced is permanent. The num
 | `GET /admin/capital-requests?status=` | admin | Same shape as the upgrade list, plus `amount`. |
 | `POST /admin/capital-requests/:id/decision` | admin | Body `{ decision, amount?, note? }`: approve sets the capital (the requested amount unless `amount` overrides it). 409 if already decided. |
 
-**Gating (server-side).** `POST /order/buy`: a Beginner gets 403 for a buy that names a `contract` (Search & Buy is Advanced-only) and the global target / stop-loss apply whatever the request carries. The per-trade loss budget (`maxLossPerTradePercent` x `accountCapital`, `investmentAmount` mode) does NOT shrink a manual buy: it is enforced as an exit (the stop is held to budget / quantity per share; see `bookkeeping.lossBudgetStopPoints` / `tightenStopToLossBudget`, `src/levelLimits.ts`).
+**Gating (server-side).** `POST /order/buy`: a Beginner gets 403 for a buy that names a `contract` (Search & Buy is Advanced-only) or a `strikePrice` and the global target / stop-loss apply whatever the request carries. The per-trade loss budget (`maxLossPerTradePercent` x `accountCapital`, `investmentAmount` mode) does NOT shrink a manual buy: it is enforced as an exit (the stop is held to budget / quantity per share; see `bookkeeping.lossBudgetStopPoints` / `tightenStopToLossBudget`, `src/levelLimits.ts`).
 
 ## Salaries and offer letters (employees, 2026-11-30)
 

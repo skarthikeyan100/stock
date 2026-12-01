@@ -135,11 +135,15 @@ async function main() {
 
     console.log('(8) same-day realized reconcile on the P25700 scenario');
     cols.Trade.length = 0; cols.closedTrades.length = 0;
+    b.trades.length = 0; // the earlier sections' open lots are no part of this day (their cost counts in the cash identity)
     const T0 = new Date(); T0.setHours(13, 0, 0, 0);
     cols.Trade.push({ _id: 'x1', user: 'SimpleContinuousStrategy-Prism', tsym: 'NIFTY01DEC26P25700', action: 'Buy', broker: 'prism', brokerOrderId: ID, brokerOrderKey: `prism:${ID}`, quantity: 195, entryTime: T0 });
     cols.Trade.push({ _id: 'x2', user: 'SimpleContinuousStrategy-ANT', tsym: 'NIFTY01DEC26P25700', action: 'Sell', broker: 'ant', brokerOrderId: '26112500162000', brokerOrderKey: 'ant:26112500162000', quantity: 195, entryTime: T0 });
     cols.closedTrades.push({ _id: 'c0', user: 'SimpleContinuousStrategy-ANT', tsym: 'NIFTY01DEC26P25700', broker: 'ant', quantity: 195, entryPrice: 212.8, exitPrice: 222.8, realizedPnL: 1950, entryTime: new Date(T0.getTime() - 60000), exitTime: new Date(T0.getTime() + 60000) });
     const at = (m: number) => T0.getTime() + m * 60000;
+    // The check covers the platform's own orders only (2026-12-01): the owner ledger written at placement says the four ANT orders are its own.
+    cols.orderOwners.length = 0;
+    for (const orderId of [ID, '26112500162000', 'B2', 'S2']) cols.orderOwners.push({ _id: `o-${orderId}`, orderId, broker: 'ant', user: 'SimpleContinuousStrategy-ANT', brokerOrderKey: `ant:${orderId}`, day: new Date().toLocaleDateString('en-CA'), createdAt: new Date() });
     b.readTimedFills = async () => ({
         fills: [
             { orderId: ID, tradeId: ID, action: 'Buy', tsym: 'NIFTY', token: '47836', qty: 195, price: 204.3, at: at(-3) },

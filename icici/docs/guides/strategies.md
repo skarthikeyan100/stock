@@ -69,6 +69,11 @@ login needed for the restore; the end-of-day sync reads Prism's order book and p
 (`marketBuy`) go through `buyOnPrism`: a limit at the option LTP with a polled, cancel-and-recheck fill. Prism has no post-fill
 target/stop primitive (`attachProtection` refuses it), so NiftyChange falls back to a resting target sell plus a tick-driven stop.
 `PrismContractMaster` carries no lot size, so sizing from a rupee budget uses the NIFTY lot size (65).
+A target / stop attached to a filled limit buy (`attachProtection`) is stored on the Buy document, so a restart arms it again;
+`cancelProtection` removes it (a calculated stop is kept until sold). LegManager's resting refills and a root refill deferred behind
+open nested legs survive a restart. The profit limits are exactly `settings.maxProfit` and `settings.combinedMaxProfit`: any other
+max-profit-looking key in `settings` is rejected by the validator.
+
 `ContinuousStrategy`/`SupportResistanceStrategy` pass the derived broker to `brokerLegOps(() => cfg.broker)`; the
 `tokenRouter.resolveSource` feed choice reads it too (LegManager strategies always use the ANT feed, since their legs carry
 ANT tokens: `Strategy.legTokenFeed`).
@@ -80,6 +85,8 @@ One rule for the loops that send a broker order again after a failure: the resti
 - Per leg / contract: 10 s, 20 s, 40 s ... capped at 5 min, forgotten on success. Past the end-of-day close a close / exit waits at most 1 min.
 - A permanent rejection (static IP, login / session / permission, invalid order parameters) is tried once more. The second in a row on a broker raises ONE `[brokerRetry] ALERT` and pauses that broker's retries until the broker accepts an order placement again (hooks in the four broker clients). Meanwhile one waiting retry per broker is tried every 5 min (every 1 min past the end-of-day close), the longest-waiting first, so the pause cannot deadlock. Timeouts, connection errors and 429 back off but never pause. First attempts are never held back; nothing is given up because of a pause.
 - A permanent rejection uses up no exit-placement attempt and no ExpiryStrategy entry retry; an Expiry entry that waited on a paused broker is bought at a fresh ATM best bid, not at the old price. An Expiry entry whose outcome is unknown (not a permanent rejection, not a definite refusal) is no longer bought again: `ALERT`, no further entry that day on that broker.
+- A strategy's `reset()` (SimpleContinuous, ScaledHedged, ExperimentalScaled, LegManager strategies, limit-entry engine) forgets its back-offs: the next order is a first attempt.
+- A square-off sell that could neither be cancelled nor confirmed closed is never sold beside: Breeze holds it in memory and settles it before the next square-off; Prism puts it on its pending list (cancelled first, its fill booked by the poller).
 - In memory (a restart clears it). Not on this rule (their own bounded or low-rate retries): locked-sell re-placement, lock profits, ANT exit re-price, Breeze square-off re-price attempts, refill cancel retries, waited-buy cancels, stranded-sell and unconfirmed-buy polls, entry target / stop attach, BulkPcr, Hourly. RateOfChange / Sentiment use only the back-off.
 - Late entry fills (limit-entry engine): quantity that fills after the earlier part was sold (a second freeze chunk) re-opens the leg; it gets its exit, or is closed too if the leg was closed at market.
 
