@@ -125,12 +125,15 @@ export async function sellContract(userId: string, contract: string, quantity: n
     try {
         fillPrice = await waitForPrismBuyFill(orderId, contract, userId);
     } catch (e: any) {
-        // A partial fill before the cancel is real money: book it, then fail the rest so the caller retries what is still open.
-        const booked = e?.partial && e.filledQuantity > 0 && e.averagePrice > 0 ? Number(e.filledQuantity) : 0;
-        if (booked > 0) await book(booked, e.averagePrice);
-        // Not known to have ended (the cancel failed, or its status cannot be read): it may still rest, so it goes on the pending list - the next
-        // square-off cancels it before selling, and the poller books its fill.
-        if (!e?.orderTerminal && quantity - booked > 0) trackPendingPrismLimitOrder({ orderId, userId, tradingSymbol: contract, instrumentId: String(token), quantity: quantity - booked, exchange: exchangeForTsym(contract), action: 'Sell', price: limitPrice });
+        if (e?.orderTerminal) {
+            // Over after a partial fill: that part is real money - book it, then fail the rest so the caller retries what is still open.
+            if (e.partial && e.filledQuantity > 0 && e.averagePrice > 0) await book(Number(e.filledQuantity), e.averagePrice);
+        } else {
+            // Not known to have ended (the cancel failed, or its status cannot be read): it may still rest and fill. Nothing is booked (an order id books
+            // once) and the whole order goes on the pending list - the next square-off cancels it before selling, and the poller books its fill when it ends.
+            trackPendingPrismLimitOrder({ orderId, userId, tradingSymbol: contract, instrumentId: String(token), quantity, exchange: exchangeForTsym(contract), action: 'Sell', price: limitPrice });
+            if (e && typeof e === 'object') Object.assign(e, { partial: false, filledQuantity: undefined, averagePrice: undefined }); // callers count these as sold and booked
+        }
         throw e;
     }
     return book(quantity, fillPrice);
@@ -310,6 +313,7 @@ export async function buyOnPrism(request: BuyRequest): Promise<Trade> {
                 partial.user = userId;
                 partial.broker = 'prism';
                 partial.brokerOrderId = orderId;
+                partial.partOfLiveOrder = !e.orderTerminal; // the poller books what fills after this
                 await bookkeeping.recordFill(partial);
                 // Booked and over at the broker: nothing is left for the poller.
                 if (e.orderTerminal) untrackPendingPrismLimitOrder(orderId);

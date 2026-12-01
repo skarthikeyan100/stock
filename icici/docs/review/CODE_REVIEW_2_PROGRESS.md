@@ -115,4 +115,5 @@ Report only, range `52d6366..53e3d8e` (151 commits, includes 0637868). All 17 ch
 Findings ranked in `CR3-SUMMARY.md`, details in `CR3-C1.md` ... `CR3-C17.md`. Tests were checked only where they could hide behaviour (C17, targeted); the
 limits of the coverage are listed in the summary. Uncommitted work looked at: `config.yml`, `CLAUDE.md`, strategy state dotfiles. Commit 5864008 on top of
 the range was not reviewed.
-Last reviewed commit: `53e3d8e`. No fixes yet.
+Last reviewed commit: `53e3d8e`. Fixed the same day, in the commit "Fix review findings C6-1, C5-1, C11-2, C8-1, C9-1 / C10-1" (not reviewed yet): C6-1,
+C5-1 (with C5-2), C11-2, C8-1, C9-1 / C10-1. The rest is open.

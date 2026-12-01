@@ -67,6 +67,15 @@ async function main() {
         assert(sells.filter((s) => s === 'STUCK').length === 40, 'retried once per back-off window');
         const alerts = lines.filter((l) => l.includes('ALERT')).length;
         assert(alerts >= 1 && alerts <= 5, `ALERTs are rate-limited (${alerts} in 40 min)`);
+
+        // An admin reset forgets the back-off: a new leg on the same contract is sold at once.
+        ({ lm, sells } = await run(195));
+        await lm.closeAllLegsAndCancelReEntriesInner();
+        lm.reset();
+        lm.maxProfitTripped = true;
+        lm.getLegsByToken().set('1', leg('1', 'STUCK', 195));
+        await lm.closeAllLegsAndCancelReEntriesInner();
+        assert(sells.filter((s) => s === 'STUCK').length === 2, `after reset() the sell is tried again at once (tried ${sells.filter((s) => s === 'STUCK').length})`);
     } finally {
         Date.now = origNow;
         (Log as any).log = origLog;

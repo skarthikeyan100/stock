@@ -157,6 +157,8 @@ export class Trade {
     prismCoverOrderNo?: string // Shoonya/Noren cover-order (prd 'H') entry order number, if a cover order was placed at entry - see prism.ts's placeCoverOrder/exitCoverOrder
     product?: 'INTRADAY' | 'LONGTERM' // ANT only: the product the entry was placed under, so exits are placed under the same one (a mismatched product would open a new position instead of closing). Unset = INTRADAY.
     brokerOrderId?: string // broker's own order id for this specific fill, when the caller has one - used by bookkeeping.recordFill to dedup a redelivered fill event (reconnect replay, webhook retry)
+    partOfLiveOrder?: boolean // a Buy booked while its order could still fill: a later report of the order's cumulative fill books only the rest (bookkeeping.recordFill); stored on the fill doc
+    bookedBefore?: number // set by recordFill on such a rest: the quantity of the order booked before it (the strategies' duplicate filter tells the parts apart by it)
     broker?: BrokerName // which broker executed this specific fill (see BrokerExecutor.brokerName) - set by the broker-specific executor/poller that constructed this Trade, never derived centrally. Needed so bookkeeping can tell apart two brokers' fills for the identical (tsym, user) pair - e.g. BulkPcrStrategy trading the same contract on both Kite and Breeze under one strategy identity.
     entryTime?: Date // set once, at the first fill that opens the position
     exitTime?: Date // set when the position is closed

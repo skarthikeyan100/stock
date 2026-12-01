@@ -195,6 +195,9 @@ class OrderBookkeeping {
     private processedFillIds: Set<string> = new Set();
     // Fill ids whose booking threw after the raw doc may have been written (see recordFill).
     private failedBookingFillIds: Set<string> = new Set();
+    // Buys booked in part while their order could still fill (Trade.partOfLiveOrder): the quantity and value of the order booked so far, so a later
+    // report of its cumulative fill books only the rest. After a restart the stored fill docs say the same (storedLiveBuy).
+    private livePartialBuys: Map<string, { quantity: number; value: number }> = new Map();
     // Fill ids whose Sell/Buy was verifiably applied to the in-memory position in this process (set only after _processTradeEvent returned). The ONLY
     // proof a parked-Sell entry may be cleared by id on an early return: "processed" (id claimed, possibly mid-booking) or "stored in Mongo" (raw doc
     // exists, memory not proven) are not. When unsure the entry stays parked: an extra ALERT is acceptable, a lost one is not.
@@ -1340,6 +1343,29 @@ class OrderBookkeeping {
         }
     }
 
+    // The stored fill docs of a buy that was booked in part while its order could still fill: their total. Undefined for any other order, or when
+    // Mongo cannot be read (the order then counts as booked, as before).
+    private async storedLiveBuy(tradeEvent: Trade): Promise<{ quantity: number; value: number } | undefined> {
+        try {
+            const db = Mongo.getInstance()?.db;
+            if (!db || tradeEvent.action !== 'Buy' || !tradeEvent.brokerOrderId) return undefined;
+            const docs: any[] = await db.collection('Trade').find({ action: 'Buy', ...orderIdFilter(tradeEvent.broker, tradeEvent.brokerOrderId) }).toArray();
+            if (!docs.some((d) => d.partOfLiveOrder)) return undefined;
+            return docs.reduce((a, d) => ({ quantity: a.quantity + (Number(d.quantity) || 0), value: a.value + (Number(d.quantity) || 0) * (Number(d.price) || 0) }), { quantity: 0, value: 0 });
+        } catch (e) {
+            Log.log('[order] storedLiveBuy: Mongo lookup failed:', tradeEvent.brokerOrderId, e);
+            return undefined;
+        }
+    }
+
+    // The part of a cumulative fill report that is not booked yet, priced so that the order's average price stays its own.
+    private restOfOrder(report: Trade, booked: { quantity: number; value: number }): Trade {
+        const quantity = report.quantity - booked.quantity;
+        const price = (report.quantity * report.price - booked.value) / quantity;
+        Log.log(`[order] Broker order ${report.brokerOrderId} (${report.tsym}) filled further: ${report.quantity} in all, ${booked.quantity} booked before - booking the other ${quantity}`);
+        return Object.assign(new Trade(), report, { quantity, price: price > 0 ? price : report.price, bookedBefore: booked.quantity });
+    }
+
     // Records a fill directly (used by the Kite buy/GTT-trigger path, which
     // doesn't go through Prism's websocket 'om' message shape at all).
     async recordFill(tradeEvent: Trade): Promise<void> {
@@ -1380,18 +1406,27 @@ class OrderBookkeeping {
         if (id && tradeEvent.broker !== 'paper') noteOrderId(tradeEvent.broker, id); // INFO line when another broker used this id string today
         // Paper broker (in-memory only): nothing is read from or written to Mongo; the id is still claimed so a redelivered fill is ignored.
         const paper = tradeEvent.broker === 'paper';
+        // `report` is what the caller delivered (the order's cumulative fill); `earlier` is the part of it already booked, when only the rest is booked.
+        const report = tradeEvent;
+        const total = { quantity: Number(report.quantity), value: Number(report.quantity) * Number(report.price) };
+        let earlier: { quantity: number; value: number } | undefined;
         if (id && paper) {
             if (this.processedFillIds.has(key)) { this.clearParkedSellById(tradeEvent); return; }
             this.processedFillIds.add(key);
-        } else if (id) {
-            if (this.processedFillIds.has(key)) {
+        } else if (id && this.processedFillIds.has(key)) {
+            const booked = tradeEvent.action === 'Buy' ? this.livePartialBuys.get(key) : undefined;
+            if (!booked || !(total.quantity > booked.quantity)) {
                 Log.log(`[order] Ignoring redelivered fill for broker order ${id} (${tradeEvent.tsym}) - already processed`);
                 this.clearParkedSellById(tradeEvent);
                 return;
             }
+            earlier = booked;
+            this.livePartialBuys.set(key, total); // claimed before any await, like the id itself
+        } else if (id) {
             // Claim the id BEFORE the first await: the Mongo lookup below yields, and two concurrent deliveries of the same
             // order (exit path + poller) would otherwise both pass has() and both book it.
             this.processedFillIds.add(key);
+            if (tradeEvent.action === 'Buy' && tradeEvent.partOfLiveOrder) this.livePartialBuys.set(key, total);
             try {
                 // Let an in-flight raw-doc insert for this order settle so the lookup below does not race the write (bounded: a hung
                 // driver call must not wedge the claimed id).
@@ -1400,25 +1435,33 @@ class OrderBookkeeping {
                 // processedFillIds dies with the process; the raw fill doc does not. A restart used to forget it, so the same broker
                 // order was booked a second time (real 2026-10-27: one Kite sell sat in Mongo under two users).
                 if (await this.fillAlreadyStored(tradeEvent)) {
-                    if (!this.failedBookingFillIds.has(key)) {
+                    const stored = this.failedBookingFillIds.has(key) ? undefined : await this.storedLiveBuy(tradeEvent);
+                    if (stored && total.quantity > stored.quantity) {
+                        earlier = stored; // after a restart: only a part of this order is stored, book the rest
+                        this.livePartialBuys.set(key, total);
+                    } else if (!this.failedBookingFillIds.has(key)) {
+                        if (stored) this.livePartialBuys.set(key, stored); else this.livePartialBuys.delete(key);
                         // The stored raw doc does not prove THIS process's memory was reduced (the restore never replaces a tracked row), so a
                         // parked entry is cleared here ONLY when bookedFillIds has the id (a restore never adds ids); otherwise it stays until booked or flat.
                         this.clearParkedSellById(tradeEvent);
                         Log.log(`[order] Ignoring fill for broker order ${id} (${tradeEvent.tsym}) - already stored in Mongo`);
                         return; // id stays claimed
+                    } else {
+                        // A previous attempt wrote the raw doc then threw before the in-memory update: this retry must update memory
+                        // but not insert the doc a second time (restore nets Buy docs, a duplicate would double the position).
+                        skipInsert = true;
                     }
-                    // A previous attempt wrote the raw doc then threw before the in-memory update: this retry must update memory
-                    // but not insert the doc a second time (restore nets Buy docs, a duplicate would double the position).
-                    skipInsert = true;
                 }
                 // First writer wins: resting orders were recorded at placement, so this only fills in the owner of orders that fill
                 // in the same call that placed them.
                 recordOrderOwner(id, tradeEvent.user, tradeEvent.broker ?? 'kite');
             } catch (e) {
                 this.processedFillIds.delete(key);
+                this.livePartialBuys.delete(key);
                 throw e;
             }
         }
+        if (earlier) tradeEvent = this.restOfOrder(report, earlier);
         // hadRow: an OPEN row (quantity > 0) existed, so this Sell reduced a position; a zero-quantity row proves nothing about flatness.
         // Matches tsym ONLY, on purpose: _processTradeEvent reduces a row by tsym+user+broker, so a token-only match (different tsym) would not
         // reduce anything and must not count as proof. (The sync paths build their event from the holder's own tsym, so their token match is safe.)
@@ -1428,8 +1471,11 @@ class OrderBookkeeping {
         } catch (e) {
             // Not booked in memory: release the id so a retry is processed instead of silently dropped as a duplicate, and
             // remember that the raw doc may already exist so the retry does not mistake it for a completed booking.
-            if (id) {
+            if (earlier) {
+                this.livePartialBuys.set(key, earlier); // only the rest failed: the earlier part stays booked and the id claimed
+            } else if (id) {
                 this.processedFillIds.delete(key);
+                this.livePartialBuys.delete(key);
                 this.failedBookingFillIds.add(key);
             }
             throw e;
@@ -1609,7 +1655,8 @@ class OrderBookkeeping {
 
         if (tradeEvent.action == 'Buy') {
             // A resting buy's own reservation first (by order id); otherwise the FIFO/in-context release as before.
-            if (!(tradeEvent.brokerOrderId && this.releaseReservationForOrder(tradeEvent.brokerOrderId, tradeEvent.broker))) {
+            // The rest of an order already booked in part releases no other order's reservation.
+            if (!(tradeEvent.brokerOrderId && this.releaseReservationForOrder(tradeEvent.brokerOrderId, tradeEvent.broker)) && !tradeEvent.bookedBefore) {
                 this.releasePending(tradeEvent.user || 'Default', tradeEvent.broker, tradeEvent.quantity * tradeEvent.price);
             }
             const index = this.trades.findIndex((t) => t.tsym == tradeEvent.tsym && t.user == tradeEvent.user && t.broker == tradeEvent.broker);
@@ -1620,7 +1667,7 @@ class OrderBookkeeping {
                 this.trades.push(Object.assign(new Trade(), tradeEvent, tradeEvent.brokerOrderId ? { buyOrderIds: [String(tradeEvent.brokerOrderId)] } : {}));
             } else {
                 const trade = this.trades[index];
-                if (tradeEvent.brokerOrderId) trade.buyOrderIds = [...(trade.buyOrderIds ?? []), String(tradeEvent.brokerOrderId)];
+                if (tradeEvent.brokerOrderId && !(trade.buyOrderIds ?? []).includes(String(tradeEvent.brokerOrderId))) trade.buyOrderIds = [...(trade.buyOrderIds ?? []), String(tradeEvent.brokerOrderId)];
                 const traded = trade.quantity * trade.price;
                 const newTraded = tradeEvent.quantity * tradeEvent.price;
                 trade.quantity += tradeEvent.quantity;

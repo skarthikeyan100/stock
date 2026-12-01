@@ -99,6 +99,8 @@ async function waitForBreezeFillBooking(orderId: string, exchange: BreezeExchang
                 status: 'COMPLETE',
                 broker: 'breeze',
                 brokerOrderId: orderId,
+                // An entry buy stays on the pending list (awaitBreezeBuy): a later, larger fill of the order is booked by the poller.
+                ...(buy ? { partOfLiveOrder: true } : {}),
             });
             await record(t);
         }
@@ -418,24 +420,6 @@ async function resolveOpenBreezeContract(tsym: string, existingToken: string | u
     throw new Error(`No open Breeze position found for ${tsym} - checked bookkeeping and live broker positions`);
 }
 
-// A square-off sell that could neither be cancelled nor confirmed closed: it may still rest at Breeze, and no tracker holds it, so the next
-// square-off of the position settles it first instead of selling beside it. In memory only: it guards the retries of the running process.
-const unsettledSells = new Map<string, { orderId: string; exchange: FnoRecord['exchange'] }>(); // key: breeze:<user>:<tsym>
-
-// Throws (may be live) while that earlier sell cannot be shown closed. Its fills, if any, are in the live position the never-short guard reads.
-async function settleUnsettledSell(key: string, tsym: string): Promise<void> {
-    const old = unsettledSells.get(key);
-    if (!old) return;
-    const closed = async () => !!(await getBreezeOrderFillInfo(old.orderId, old.exchange).catch(() => null))?.terminal;
-    if (!(await closed())) {
-        try { await cancelOrderOnBreeze(old.orderId, old.exchange); } catch (e) { Log.log(`[order] squareOffOnBreeze: cancel of the earlier sell ${old.orderId} failed:`, e); }
-        if (!(await closed())) {
-            throw Object.assign(new Error(`Square-off for ${tsym}: the earlier sell order ${old.orderId} may still be resting at Breeze (not cancelled, not confirmed closed) - not selling beside it`), { orderMayBeLive: true });
-        }
-    }
-    unsettledSells.delete(key);
-}
-
 export async function squareOffOnBreeze(userId: string, tsym: string, quantity: number): Promise<Trade> {
     const pendingKey = `breeze:${userId}:${tsym}`;
     if (bookkeeping.pendingSquareOffs.has(pendingKey)) {
@@ -445,7 +429,6 @@ export async function squareOffOnBreeze(userId: string, tsym: string, quantity: 
     bookkeeping.pendingSquareOffs.add(pendingKey);
 
     try {
-        await settleUnsettledSell(pendingKey, tsym);
         const existing = bookkeeping.trades.find((t) => t.tsym === tsym && t.user === userId);
         const contract = await resolveOpenBreezeContract(tsym, existing?.token);
 
@@ -491,6 +474,12 @@ export async function squareOffOnBreeze(userId: string, tsym: string, quantity: 
         const recordSellFill = async (orderId: string, exitPrice: number, filledQty: number): Promise<void> => {
             await bookkeeping.recordFill(buildSellTrade(orderId, exitPrice, filledQty));
         };
+
+        // A sell that could neither be cancelled nor confirmed closed may still rest and fill. Nothing of it is booked here (an order id books once): it
+        // goes on the pending list, so every later sell counts or cancels it first and the poller books its fill when it ends. Quiet: no strategy
+        // placed it as a resting order, so its cancel is not reported to them.
+        const keepUnsettled = (orderId: string, qty: number, price: number): void => trackPendingBreezeLimitOrder(
+            { orderId, userId, tradingSymbol: tsym, antToken: contract.token, quantity: qty, exchange: contract.exchange, action: 'Sell', price, quiet: true });
 
         const maxAttempts = 4;
         let lastErr: unknown;
@@ -618,27 +607,14 @@ export async function squareOffOnBreeze(userId: string, tsym: string, quantity: 
                             // through to the catch below instead, which
                             // treated it as "safe to place a fresh order" -
                             // exactly the double-order risk this branch
-                            // exists to prevent. Record whatever's already
-                            // confirmed filled (real money, must not be
-                            // dropped) and stop placing new orders; surface
-                            // the stuck order for manual review instead of
-                            // guessing further.
-                            if (fillInfo.filledQuantity > 0) {
-                                totalFilledQty += fillInfo.filledQuantity;
-                                totalFilledValue += fillInfo.filledQuantity * fillInfo.avgPrice;
-                                remainingQty -= fillInfo.filledQuantity;
-                                try {
-                                    await recordSellFill(orderId, fillInfo.avgPrice, fillInfo.filledQuantity);
-                                } catch (bookErr) {
-                                    bookingFailure = bookErr; // surfaced after the loop; never falls into the cancel-failure catch below
-                                }
-                            }
+                            // exists to prevent. The order is handed to the
+                            // pending poller and no further order is placed.
                             lastErr = new Error(
-                                `order ${orderId} would not cancel and is still resting live at the broker (filled so far: ${fillInfo.filledQuantity}/${remainingQty + fillInfo.filledQuantity}) - stopping rather than risk a double-sell with a fresh order`
+                                `order ${orderId} would not cancel and is still resting live at the broker (filled so far: ${fillInfo.filledQuantity}/${remainingQty}) - stopping rather than risk a double-sell with a fresh order`
                             );
                             Log.log(`[order] Square-off for ${tsym}: ${(lastErr as Error).message}`);
                             stopReason = 'resting-order';
-                            unsettledSells.set(pendingKey, { orderId, exchange: contract.exchange });
+                            keepUnsettled(orderId, remainingQty, bestBid);
                             break;
                         }
                         if (fillInfo.filledQuantity <= 0) throw new Error('not filled');
@@ -664,7 +640,7 @@ export async function squareOffOnBreeze(userId: string, tsym: string, quantity: 
                             lastErr = new Error(`order ${orderId} would not cancel and its status cannot be read - it may still be resting at the broker; stopping rather than risk a double-sell`);
                             Log.log(`[order] ALERT: Square-off for ${tsym} (${userId}): ${(lastErr as Error).message}`, cancelErr);
                             stopReason = 'resting-order';
-                            unsettledSells.set(pendingKey, { orderId, exchange: contract.exchange });
+                            keepUnsettled(orderId, remainingQty, bestBid);
                         }
                     }
                 }
@@ -1187,6 +1163,7 @@ async function enterManualBreezeBuy(userId: string, contract: FnoRecord, request
                     entryPrice = await waitForBreezeFillBooking(orderId, contract.exchange, {}, async (t) => {
                         // The partial's own price/qty come from the broker; rebuild with the exit levels so it is protected like a full fill.
                         partial = build(t.quantity, t.price);
+                        partial.partOfLiveOrder = t.partOfLiveOrder;
                         await book(partial);
                     }, true);
                 } catch (e: any) {

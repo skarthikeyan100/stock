@@ -76,7 +76,9 @@ async function getFillBookingPartial(kite: Kite, orderId: string, mk: (qty: numb
         return await (waitMs ? kite.getFillPrice(orderId, undefined, undefined, undefined, waitMs) : kite.getFillPrice(orderId));
     } catch (e: any) {
         if (e?.driftCancelled && e.filledQuantity > 0) {
-            await record(mk(e.filledQuantity, e.averagePrice));
+            const part = mk(e.filledQuantity, e.averagePrice);
+            if (part.action === 'Buy' && e.orderMayBeLive) part.partOfLiveOrder = true; // the cancel failed: the poller books what fills after this
+            await record(part);
         }
         throw e;
     }
@@ -680,6 +682,7 @@ export async function buyResolvedOnKite(request: BuyRequest): Promise<Trade> {
             // buyChunked to fold into its own running total.
             if (e?.driftCancelled && e.filledQuantity > 0) {
                 const partialTrade = buildTrade(e.filledQuantity, e.averagePrice, orderId);
+                if (e.orderMayBeLive) partialTrade.partOfLiveOrder = true; // the cancel failed: the poller books what fills after this
                 await finalizeEntry(partialTrade, request.userId, exchange, request.targetPoints ?? 0, request.stopLossPoints ?? 0);
             }
             throw e;

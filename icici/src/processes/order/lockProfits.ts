@@ -66,6 +66,7 @@ export interface LockProfitsEntry {
     lockedPnl: number | null;  // (limitPrice - entryAvg) over the filled and resting quantity
     orderIds: string[];
     status: 'filled' | 'resting' | 'partial' | 'failed';
+    exitAtBroker?: boolean;    // every lot's exit is held at the broker (ANT bracket, Prism cover order): the lock cannot take it
     note?: string;
 }
 export interface LockProfitsResult {
@@ -220,7 +221,12 @@ async function lockPosition(deps: LockDeps, timings: typeof LOCK_TIMINGS, inTurn
 
     const loop = async (): Promise<void> => {
         ex = deps.executor(user, broker);
-        if (broker === 'ant' && rows.some((t) => t.antOrderNo)) { note = 'ANT bracket position: its exit lives at the broker, so it is not covered'; return; }
+        const heldAtBroker = (t: Trade) => (broker === 'ant' && !!t.antOrderNo) || (broker === 'prism' && !!t.prismCoverOrderNo);
+        if (rows.some(heldAtBroker)) {
+            entry.exitAtBroker = rows.every(heldAtBroker);
+            note = `${broker === 'ant' ? 'ANT bracket' : 'Prism cover-order'} position: its exit lives at the broker, so it is not covered`;
+            return;
+        }
         const started = Date.now();
         let sends = 0;
         // An earlier lock whose sell still rests keeps its price: a repeat call never lowers it.

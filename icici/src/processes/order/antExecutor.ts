@@ -888,9 +888,10 @@ function isTerminalOrderStatus(status: string): boolean {
 }
 
 // Books a sell order's fills from the broker's trade book. Shared by every path that closes out a sell.
-async function bookSellFills(orderId: string, userId: string, tsym: string): Promise<number> {
+// `atLeast`: the filled quantity the order status reports - a trade book behind it is not booked at all (an order id books once).
+async function bookSellFills(orderId: string, userId: string, tsym: string, atLeast = 0): Promise<number> {
     const book = await ANT.getInstance().getFilledFromTradeBook(orderId);
-    if (book.quantity > 0) {
+    if (book.quantity > 0 && book.quantity >= atLeast) {
         const sold = new Trade();
         sold.tsym = tsym;
         sold.quantity = book.quantity;
@@ -938,7 +939,7 @@ async function cancelRestingSellForExit(orderId: string, userId: string, tsym: s
     }
     let sold: number;
     try {
-        sold = await bookSellFills(orderId, userId, tsym);
+        sold = await bookSellFills(orderId, userId, tsym, st.filledQuantity ?? 0);
     } catch (e: any) {
         Log.log(`[order] ALERT: resting sell ${orderId} for ${tsym} (${userId}) is cancelled but its fills could not be read: ${e?.message ?? e} - check the broker`);
         // Back on the poller's book: it sees the terminal order and books the partial fill from the trade book on a later poll,

@@ -12,13 +12,15 @@ export async function disableAllAndLockProfits(orderClient: OrderClient, opts: {
     const toDisable = (cfg.strategies || []).filter((s: any) => s.enabled && s.type !== FRONTEND_STRATEGY_TYPE);
     const disabledStrategies = toDisable.map((s: any) => s.userId || s.type);
     toDisable.forEach((s: any) => { s.enabled = false; });
-    try {
-        configService.writeConfig(cfg);
-    } catch (writeErr) {
-        toDisable.forEach((s: any) => { s.enabled = true; }); // the file was not changed: this process's copy must not claim it was
-        throw writeErr;
+    if (toDisable.length) { // nothing to disable (a repeat call): config.yml is left as it is
+        try {
+            configService.writeConfig(cfg);
+        } catch (writeErr) {
+            toDisable.forEach((s: any) => { s.enabled = true; }); // the file was not changed: this process's copy must not claim it was
+            throw writeErr;
+        }
+        configService.reloadNow();
     }
-    configService.reloadNow();
     if (disabledStrategies.length) Log.log(`[lockProfits] disabled in config.yml: ${disabledStrategies.join(', ')}`);
     const lock = await orderClient.lockProfits({ broker: opts.broker });
     return { disabledStrategies, lock };

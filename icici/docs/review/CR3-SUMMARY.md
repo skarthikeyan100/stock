@@ -5,6 +5,11 @@ below). Nothing was changed but files under `docs/review/`. None of the numbered
 the chunk files). Paths are under `icici/src/` unless they start with `frontend/` or `.`. `npx tsc --noEmit -p .` passes; no test, process or broker call
 was run, so "CONFIRMED" means confirmed by reading the code.
 
+## Fixed 2026-12-01 (after this review)
+C6-1, C5-1, C8-1, C9-1 / C10-1 and C11-2, on the user's request. C5-2 is fixed with C5-1 (the unsettled Breeze sell is on the pending list, persisted), and
+the C1-3 partial paths no longer book a tracked sell. C1-7 (a sync booking part of a still-resting sell) is NOT fixed and now also applies to the sells the
+C6-1 / C5-1 changes leave unbooked while they rest. The other findings are open. The fixes have not run live and have not been reviewed.
+
 ## High
 
 **C6-1 (CONFIRMED) A partly booked order that stays tracked loses its later fills, and the next Prism square-off sells too little or nothing.**

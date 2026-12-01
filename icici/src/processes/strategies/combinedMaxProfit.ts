@@ -7,6 +7,7 @@ import { localDayKey } from '../../strategy/dayKey';
 import { frontendUsers, isLockOwner } from '../../util/frontendUsers';
 import { NonFiniteAlert } from '../../strategy/finiteGuard';
 import { disableAllAndLockProfits } from '../lockAllProfits';
+import type { LockProfitsResult } from '../order/lockProfits';
 import OrderClient from './OrderClient';
 import { markPrice } from './markPrice';
 import { restingByContract, cappedMarks } from './restingMarks';
@@ -19,7 +20,8 @@ import type { RestingSell } from '../../strategy/restingCover';
 // shares are booked under the admin's email, so a listed admin's include them) and the lock sells their positions. Every other real user's
 // trades (util/realUser.ts) are no part of it: not counted, not sold, their resting orders not cancelled.
 // One trip per day, durable in Mongo (strategyLatches, ownerType 'CombinedMaxProfit'): re-enabling strategies afterwards does not trip it again
-// the same day. A trip whose lock failed (`locked` false) is retried every cycle.
+// the same day. A trip whose lock failed, or left anything open (leftUnlocked; stored on the latch as `unlocked`), keeps `locked` false and is retried
+// every cycle - which disables the strategies again - until nothing is left or the setting is removed.
 export const COMBINED_MAX_PROFIT_OWNER = 'CombinedMaxProfit';
 // The ownerType written before the rename of 2026-11-27: a day's trip stored under it still counts (read and marked locked, never newly written),
 // so a restart onto the new name cannot re-arm the limit.
@@ -60,7 +62,19 @@ async function readLatch(): Promise<{ locked: boolean } | null> {
     return doc ? { locked: doc.locked === true } : null;
 }
 
-async function runOnce(orderClient: OrderClient): Promise<void> {
+// What a lock left open: a position neither sold nor resting at its locked price, and a resting buy that filled first or could not be cancelled.
+// Not waited for: a position whose exit is held at the broker (it cannot be locked) and paper positions.
+export function leftUnlocked(lock: LockProfitsResult | undefined): string[] {
+    if (!lock || !Array.isArray(lock.positions)) return ['the order process returned no lock result'];
+    return [
+        ...lock.positions.filter((p) => (p.status === 'failed' || p.status === 'partial') && !p.exitAtBroker && p.broker !== 'paper')
+            .map((p) => `${p.tsym} (${p.user}, ${p.broker}) ${p.status}`),
+        ...(lock.cancelledBuys ?? []).filter((b) => (b.error || Number(b.filledQty) > 0) && b.broker !== 'paper')
+            .map((b) => `resting buy ${b.orderId} ${b.tsym} (${b.user}, ${b.broker}) ${b.error ? 'not cancelled' : 'had filled'}`),
+    ];
+}
+
+export async function checkCombinedMaxProfit(orderClient: OrderClient): Promise<void> {
     if (running || !isWithinTradingWindow()) return;
     const cap = combinedMaxProfit();
     if (!(cap > 0)) return;
@@ -84,8 +98,10 @@ async function runOnce(orderClient: OrderClient): Promise<void> {
         } else if (latch.locked) return;
         const res = await disableAllAndLockProfits(orderClient);
         const col = Mongo.getInstance()?.db.collection('strategyLatches');
-        await col?.updateOne(trippedLatchFilter(), { $set: { locked: true, updatedAt: new Date() } });
-        Log.log(`[CombinedMaxProfit] lock-profits done: disabled ${res.disabledStrategies.length} strategies, locked P&L ${Math.round(num(res.lock?.totalLockedPnl))}`);
+        const unlocked = leftUnlocked(res.lock);
+        await col?.updateOne(trippedLatchFilter(), { $set: { locked: unlocked.length === 0, unlocked, updatedAt: new Date() } });
+        if (unlocked.length) Log.log(`[CombinedMaxProfit] ALERT: lock-profits left ${unlocked.length} item(s) open, tried again next cycle (the strategies stay disabled): ${unlocked.join('; ')}`);
+        else Log.log(`[CombinedMaxProfit] lock-profits done: disabled ${res.disabledStrategies.length} strategies, locked P&L ${Math.round(num(res.lock?.totalLockedPnl))}`);
     } catch (e) {
         Log.log('[CombinedMaxProfit] ALERT: cycle failed (retried next cycle):', e);
     } finally {
@@ -95,5 +111,5 @@ async function runOnce(orderClient: OrderClient): Promise<void> {
 
 export function startCombinedMaxProfitMonitor(): void {
     const client = OrderClient.getInstance();
-    setInterval(() => { void runOnce(client); }, INTERVAL_MS).unref?.();
+    setInterval(() => { void checkCombinedMaxProfit(client); }, INTERVAL_MS).unref?.();
 }

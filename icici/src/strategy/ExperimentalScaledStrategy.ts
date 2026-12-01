@@ -599,7 +599,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
         if (!this.enabled) { this.gateLog.log('disabled'); return; }
         await this.cancelStrandedSells();
         await this.settlePendingHedges(false); // an unconfirmed hedge buy is settled even at EOD / after the max-profit trip (a fill is then closed with the rest)
-        await this.settlePendingRoot(); // a root buy a restart left in flight
+        await this.settlePendingRoot(); // a root buy a restart left in flight, or one whose outcome was unknown
         if (this.isStopped()) {
             if (await this.releaseTripWhenFlat()) return; // released: the next tick runs the normal entry path
             if (Date.now() - this.lastEodAttempt > EOD_RETRY_MS) {
@@ -614,7 +614,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
         if (this.blocked || !this.stateLoaded) { this.gateLog.log('state not loaded / open trades unreadable'); return; }
         await this.retryWaitingHedges();
         if (this.entering) return;
-        if (this.state.pendingRoot) { this.gateLog.log('a root buy recorded before a restart is not settled yet'); return; }
+        if (this.state.pendingRoot) { this.gateLog.log('an earlier root buy is not settled yet'); return; }
         const cfg = this.cfg();
         const qty = Number(cfg.initialQuantity);
         const maxInvestment = Number(cfg.maxInvestment);
@@ -687,6 +687,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
         this.rootInFlight = true;
         this.save();
         let leg: SimpleLeg;
+        let unsettled = false; // the outcome is unknown: the record stays, so no second root is bought and settlePendingRoot settles this order later
         try {
             let trade: Trade;
             try {
@@ -707,6 +708,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
                     return;
                 }
                 if (res.kind === 'unknown') {
+                    unsettled = true;
                     this.manualReview = true;
                     Log.log(`${this.tag} ALERT: root buy ${contract.tradingSymbol} may be live at the broker (${res.why}) - no new buys until it is reviewed and the strategy is reset`);
                     return;
@@ -719,7 +721,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
             this.brokerRetry.forget('root');
         } finally {
             this.rootInFlight = false;
-            if (this.state.pendingRoot === pending) { this.state.pendingRoot = undefined; this.save(); }
+            if (!unsettled && this.state.pendingRoot === pending) { this.state.pendingRoot = undefined; this.save(); }
         }
         this.setPair({ [right]: { tradingSymbol: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, premium: contract.premium } });
         this.save();
@@ -727,7 +729,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
         await this.placeSell(leg);
     }
 
-    // A root buy recorded as in flight that no call is waiting on (a restart in the middle of its wait): left alone while it still rests inside the
+    // A root buy recorded as in flight that no call is waiting on (a restart in the middle of its wait, or an outcome that was unknown): left alone while it still rests inside the
     // wait, then settled from the broker like an unconfirmed hedge buy (nothing bought: a new root may be tried; bought: adopted as the root).
     private async settlePendingRoot(): Promise<void> {
         const p = this.state.pendingRoot;
