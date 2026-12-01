@@ -31,6 +31,7 @@ const tracker = new PendingOrderTracker<PendingLimitOrder, KiteSnapshot, 'kite'>
     bookAtAnyPrice: true,
     tokenOf: (order) => order.instrumentToken,
     ready: () => Kite.getInstance().hasValidSession(),
+    notReadyCause: () => Kite.getInstance().lastSessionError,
     fetchSnapshot: async (): Promise<KiteSnapshot> => {
         try {
             const orders: KiteOrderRow[] = await Kite.getInstance().getKiteConnect().getOrders() as any;

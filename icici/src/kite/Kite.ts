@@ -1,3 +1,4 @@
+import { errorText } from '../util/brokerRetry';
 import { brokerOrderAccepted } from '../util/brokerRetry';
 import { markNotPlaced, isNotPlaced, PRICE_BAND_REJECTION } from '../util/notPlaced';
 import { cancelThenRecheck, fillStateUnknownError } from '../util/fillWait';
@@ -200,16 +201,27 @@ class Kite {
     }
 
     private sessionValidity = new SessionValidityCache();
+    // Why the last session check said no (undefined after a good one), for the callers' ALERT lines.
+    lastSessionError: string | undefined;
+    private sessionErrorLoggedAt = 0;
 
     async hasValidSession(): Promise<boolean> {
         try {
-            if (!this.accessToken) return false;
+            if (!this.accessToken) { this.lastSessionError = 'no access token (not logged in)'; return false; }
             if (this.sessionValidity.isValid(this.accessToken)) return true;
             await this.kc.getProfile();
             this.sessionValidity.markValid(this.accessToken);
+            this.lastSessionError = undefined;
             return true;
-        } catch {
+        } catch (e) {
             this.sessionValidity.invalidate();
+            const cause = errorText(e);
+            // One line per new cause, and at most once a minute: callers ask on every poll.
+            if (cause !== this.lastSessionError || Date.now() - this.sessionErrorLoggedAt >= 60_000) {
+                this.sessionErrorLoggedAt = Date.now();
+                Log.log(`[Kite] session check failed: ${cause}`);
+            }
+            this.lastSessionError = cause;
             return false;
         }
     }

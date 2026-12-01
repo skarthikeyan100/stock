@@ -56,6 +56,8 @@ export interface BrokerOrderAdapter<T extends PendingOrder, Snapshot, B extends 
     tokenOf(order: T): string;
     /** False skips the whole poll tick with an ALERT (re-logged every 30 min): the broker cannot be read, e.g. no valid session. */
     ready?(): Promise<boolean>;
+    /** Why the last ready() said no, for the ALERT (undefined = unknown). */
+    notReadyCause?(): string | undefined;
     /** Log prefix, e.g. 'Prism'. */
     label: string;
     /** One broker read per poll tick, shared by every pending order. Throwing skips the tick. */
@@ -109,6 +111,7 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
     // Orders whose executor is waiting for the fill right now (awaitBuy): the poll leaves them to it, so one place books the fill, with its target / stop.
     private readonly held = new Set<string>();
     private notReadyAlertedAt = 0;
+    private notReadySince = 0; // 0 = ready: the first good poll after a failed one says so in the log
     // Price of every stop sell seen by this process; kept after untrack, so the cancelled listener can still tell what the order was.
     private readonly stopSells = new Map<string, number>();
     private readonly written = new Map<string, Promise<unknown>>(); // per order: its latest Mongo write
@@ -239,19 +242,24 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
     private async pollOnce(): Promise<void> {
         if (this.pending.size === 0) {
             this.notReadyAlertedAt = 0;
+            this.notReadySince = 0;
             return;
         }
         const { label } = this.adapter;
         try {
             if (this.adapter.ready && !(await bounded('ready', this.adapter.ready()))) {
+                this.notReadySince = this.notReadySince || Date.now();
                 if (Date.now() - this.notReadyAlertedAt >= NOT_READY_REALERT_MS) {
                     this.notReadyAlertedAt = Date.now();
-                    Log.log(`[order] ALERT: ${label} not ready (no valid session?) - ${this.pending.size} pending limit order(s) are NOT being monitored`);
+                    Log.log(`[order] ALERT: ${label} not ready (${this.adapter.notReadyCause?.() ?? 'no valid session?'}) - ${this.pending.size} pending limit order(s) are NOT being monitored`);
                 }
                 return;
             }
+            if (this.notReadySince) Log.log(`[order] ${label} ready again after ${Math.round((Date.now() - this.notReadySince) / 1000)}s - monitoring of ${this.pending.size} pending limit order(s) resumed`);
+            this.notReadySince = 0;
             this.notReadyAlertedAt = 0;
         } catch (e) {
+            this.notReadySince = this.notReadySince || Date.now();
             if (Date.now() - this.notReadyAlertedAt >= NOT_READY_REALERT_MS) {
                 this.notReadyAlertedAt = Date.now();
                 Log.log(`[order] ALERT: poll pending ${label} limit orders: readiness check failed - ${this.pending.size} order(s) NOT monitored:`, e);
