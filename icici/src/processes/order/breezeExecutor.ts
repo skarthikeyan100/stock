@@ -1,3 +1,4 @@
+import { fitToBudget } from '../../util/buyBudget';
 import { ownerFields } from './neverShortClass';
 import Log from '../../util/Log';
 import Breeze from '../../breeze/Breeze';
@@ -836,11 +837,12 @@ function parseTsym(tradingSymbol: string): { shortName: string; expiryDate?: str
 // Kite bare path (see LegManager.ts's "ANT token, not Kite's instrumentToken"
 // comment) - trade.token is deliberately set to antToken, not contract.token, since
 // live option ticks and LegManager's legsByToken map are keyed by ANT's token.
-export async function marketBuyBareOnBreeze(userId: string, tradingSymbol: string, antToken: string, quantity: number, _exchange: 'NFO' | 'BFO' = 'NFO'): Promise<Trade> {
+export async function marketBuyBareOnBreeze(userId: string, tradingSymbol: string, antToken: string, quantity: number, _exchange: 'NFO' | 'BFO' = 'NFO', maxCost?: number): Promise<Trade> {
     const breeze = Breeze.getInstance();
     if (!(await breeze.hasValidSession())) throw new Error('Breeze session not active - complete /breeze/login first.');
     const contract = await resolveBreezeContract(tradingSymbol, antToken);
     const buyPrice = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: antToken, exchange: contract.exchange as 'NFO' | 'BFO', broker: 'breeze' });
+    quantity = fitToBudget(tradingSymbol, quantity, buyPrice, maxCost);
     Log.log(`[order] Bare Breeze limit buy (at the best bid) ${tradingSymbol} qty=${quantity} @ ${buyPrice} for ${userId}`);
     const { orderId } = await placeLimitOptionOrder(contract, 'buy', quantity, buyPrice);
     // Tracked from placement until the fill is booked - same restart-window reasoning as marketBuyBareOnKite.

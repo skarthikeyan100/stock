@@ -1,3 +1,4 @@
+import { fitToBudget } from '../../util/buyBudget';
 import { ownerFields } from './neverShortClass';
 import Log from '../../util/Log';
 import { cancelThenRecheck, fillStateUnknownError, buyPollMs, BUY_FILL_WAIT } from '../../util/fillWait';
@@ -215,7 +216,8 @@ async function waitForPrismBuyFill(orderId: string, tradingSymbol: string, userI
 }
 
 export async function buyOnPrism(request: BuyRequest): Promise<Trade> {
-    const { userId, tradingSymbol, brokerToken: instrumentId, quantity, stopLossPoints, exchange } = request;
+    const { userId, tradingSymbol, brokerToken: instrumentId, stopLossPoints, exchange } = request;
+    let quantity = request.quantity;
     if (stopLossPoints && stopLossPoints > 0) {
         Log.log(`[order] Buying (Prism) ${tradingSymbol} qty=${quantity} for ${userId} via cover order (sl=${stopLossPoints})`);
         const coverPrice = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: instrumentId, exchange: (exchange as 'NFO' | 'BFO') ?? 'NFO', broker: 'prism' });
@@ -253,6 +255,7 @@ export async function buyOnPrism(request: BuyRequest): Promise<Trade> {
     Log.log(`[order] Buying (Prism) ${tradingSymbol} qty=${quantity} for ${userId} via verified limit order`);
     const prism = Prism.getInstance();
     const limitPrice = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: instrumentId, exchange: (exchange as 'NFO' | 'BFO') ?? 'NFO', broker: 'prism' });
+    quantity = fitToBudget(tradingSymbol, quantity, limitPrice, request.maxCost);
     const { orderId } = await prism.placeLimitBuyBare(tradingSymbol, instrumentId, quantity, limitPrice, userId, (exchange as 'NFO' | 'BFO') ?? 'NFO');
     // On the pending list from placement (awaitPrismBuy): lock-profits and the stop cancels find it, a restart does not orphan it.
     return awaitPrismBuy({ orderId, userId, tradingSymbol, instrumentId, quantity, exchange: (exchange as 'NFO' | 'BFO') ?? 'NFO' }, async () => {

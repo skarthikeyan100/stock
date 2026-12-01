@@ -87,8 +87,8 @@ export const AntExecutor: BrokerExecutor = {
 
     enterShort: antExecutor.enterShortPosition,
     buyToClose: antExecutor.buyToClosePosition,
-    marketBuy: (userId, tradingSymbol, instrumentToken, quantity, exchange) =>
-        antExecutor.enterPosition(userId, tradingSymbol, instrumentToken, quantity, exchange, 0, 0, 'target-only'),
+    marketBuy: (userId, tradingSymbol, instrumentToken, quantity, exchange, maxCost) =>
+        antExecutor.enterPosition(userId, tradingSymbol, instrumentToken, quantity, exchange, 0, 0, 'target-only', undefined, undefined, false, maxCost),
     marketSell: (userId, tradingSymbol, _instrumentToken, quantity, exchange) => withSellLock('ant', userId, tradingSymbol, () => antExecutor.squareOffOnAnt(userId, tradingSymbol, quantity, exchange)),
     placeLimitBuy: antExecutor.placeLimitBuyBareOnAnt,
     getLiveQuantity: antExecutor.getLiveNetQuantity,
@@ -128,8 +128,8 @@ export const PrismExecutor: BrokerExecutor = {
     // The verified path: a limit order at the option LTP whose fill is polled (cancel + re-check on timeout), booking the real fill and
     // returning a Trade. prismExecutor.buyContract (kept for the legacy 'buyContract' action) returns Prism's raw response and books COMPLETE
     // on acceptance, which the Bare family (marketBuyBareChunked) cannot use.
-    marketBuy: (userId, tradingSymbol, instrumentToken, quantity, exchange) =>
-        prismExecutor.buyOnPrism({ userId, tradingSymbol, brokerToken: instrumentToken, quantity, exchange }),
+    marketBuy: (userId, tradingSymbol, instrumentToken, quantity, exchange, maxCost) =>
+        prismExecutor.buyOnPrism({ userId, tradingSymbol, brokerToken: instrumentToken, quantity, exchange, maxCost }),
     marketSell: (userId, tradingSymbol, _instrumentToken, quantity) => prismExecutor.sellContract(userId, tradingSymbol, quantity),
     placeLimitBuy: prismExecutor.placeLimitBuyBareOnPrism,
     getLiveQuantity: async (tradingSymbol) => Number((await prismExecutor.getPositionsOnPrism()).find((p) => p.tradingSymbol === tradingSymbol)?.quantity ?? 0),

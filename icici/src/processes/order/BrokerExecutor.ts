@@ -354,6 +354,7 @@ export interface BuyRequest {
     brokerToken: string; // broker-specific contract id (ANT token / Kite instrument_token / Prism token) - already resolved by the caller, opaque here
     quantity: number;
     exchange: Exchange;
+    maxCost?: number; // see BrokerExecutor.marketBuy
     // Optional protection - when both are set, the implementation protects the
     // position however that broker natively can:
     //   Kite: places a GTT after entry (or registers an in-app exitMonitor
@@ -395,7 +396,8 @@ export interface BrokerExecutor {
     // `instrumentToken` is the ANT common token carried on Trade.token (brokers that need their own id resolve it).
     enterShort(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO'): Promise<Trade>;
     buyToClose(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO'): Promise<Trade>;
-    marketBuy(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO'): Promise<Trade>;
+    // maxCost: the order is cut to the whole lots that fit in it at the order price (util/buyBudget.ts), or refused when not even one does.
+    marketBuy(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO', maxCost?: number): Promise<Trade>;
     marketSell(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO'): Promise<Trade>;
     placeLimitBuy(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, price: number, exchange: 'NFO' | 'BFO'): Promise<{ orderId: string }>;
 

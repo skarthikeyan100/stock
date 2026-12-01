@@ -153,7 +153,9 @@ export async function marketBuyBareChunked(
     instrumentToken: string,
     quantity: number,
     exchange: 'NFO' | 'BFO',
-    freezeQty: number = defaultFreezeQty(tradingSymbol, exchange)
+    freezeQty: number = defaultFreezeQty(tradingSymbol, exchange),
+    // The whole request's cost cap: each chunk gets what the earlier chunks' fills left of it.
+    maxCost?: number
 ): Promise<Trade> {
     const chunks = splitIntoFreezeQtyChunks(quantity, freezeQty);
     let filledQty = 0;
@@ -162,13 +164,16 @@ export async function marketBuyBareChunked(
     for (let i = 0; i < chunks.length; i++) {
         if (chunks.length > 1) await throttleOrderPlacement(executor.brokerName);
         try {
-            const trade = await executor.marketBuy(userId, tradingSymbol, instrumentToken, chunks[i], exchange);
+            const trade = maxCost == null
+                ? await executor.marketBuy(userId, tradingSymbol, instrumentToken, chunks[i], exchange)
+                : await executor.marketBuy(userId, tradingSymbol, instrumentToken, chunks[i], exchange, maxCost - filledValue);
             filledQty += trade.quantity;
             filledValue += trade.quantity * trade.price;
             last = trade;
             if (chunks.length > 1) Log.log(`[order] marketBuyBareChunked: ${tradingSymbol} chunk ${i + 1}/${chunks.length} filled qty=${trade.quantity} @ ${trade.price} for ${userId} (bought ${filledQty}/${quantity})`);
         } catch (e: any) {
             if (filledQty === 0) throw e;
+            if (e?.overBudget) { Log.log(`[order] marketBuyBareChunked: ${tradingSymbol} stops at ${filledQty}/${quantity} for ${userId}: ${e.message}`); break; }
             Log.log(`[order] ALERT: marketBuyBareChunked: ${tradingSymbol} chunk ${i + 1}/${chunks.length} failed after filling ${filledQty}/${quantity} for ${userId} - returning the filled part so it is tracked; ${quantity - filledQty} qty NOT bought: ${e?.message ?? e}`);
             break;
         }

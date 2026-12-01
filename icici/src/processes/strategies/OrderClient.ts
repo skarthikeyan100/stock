@@ -528,8 +528,9 @@ class OrderClient {
     // same per-user convention buyIndex/manualBuy/squareOff already use for
     // real users, so this class stays entirely broker-agnostic.
     // opts.hedgeRebuy: see placeLimitBuyBare (BulkPcr's hedge top-up buys lots of a slot the cap already counted).
-    async buyContractBare(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO', price?: number, broker?: BrokerName, opts?: { hedgeRebuy?: boolean }): Promise<any> {
-        return this.call('buyContractBare', userId, { tradingSymbol, instrumentToken, quantity, exchange, price, broker, ...(opts?.hedgeRebuy ? { hedgeRebuy: true } : {}) }, buyRequestTimeoutMs(quantity));
+    // maxCost: the order process cuts the order to what fits in it at the order price (a maxInvestment cap).
+    async buyContractBare(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO', price?: number, broker?: BrokerName, opts?: { hedgeRebuy?: boolean; maxCost?: number }): Promise<any> {
+        return this.call('buyContractBare', userId, { tradingSymbol, instrumentToken, quantity, exchange, price, broker, ...(opts?.hedgeRebuy ? { hedgeRebuy: true } : {}), ...(opts?.maxCost != null ? { maxCost: opts.maxCost } : {}) }, buyRequestTimeoutMs(quantity));
     }
 
 

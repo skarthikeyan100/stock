@@ -1,3 +1,4 @@
+import { fitToBudget } from '../../util/buyBudget';
 import { ownerFields } from './neverShortClass';
 import type { MirrorHook } from './mirror';
 import Log from '../../util/Log';
@@ -244,7 +245,9 @@ export async function enterPosition(
     knownLtp?: { ltp: number; atMs: number },
     marketEntry?: { underlyingOpen: number; marketProtectionPercent: string; product?: 'INTRADAY' | 'LONGTERM' },
     // One chunk of a split manual buy: no broker bracket (see enterManualPositionChunked), target/stop are watched in-app.
-    inAppExit = false
+    inAppExit = false,
+    // The plain (strategy) buy only: cut to the whole lots that fit in this cost at the order price (util/buyBudget.ts).
+    maxCost?: number
 ): Promise<Trade> {
     if (marketEntry && !(marketEntry.underlyingOpen > 0)) {
         throw new Error(`enterPosition ${tradingSymbol}: invalid underlyingOpen ${marketEntry.underlyingOpen} - order not placed`);
@@ -305,6 +308,7 @@ export async function enterPosition(
         // Same fix: a marketable LIMIT 1% above LTP, fills immediately like
         // a market order would from the caller's point of view.
         const limitPrice = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: instrumentId, exchange, broker: 'ant' });
+        quantity = fitToBudget(tradingSymbol, quantity, limitPrice, maxCost);
         Log.log(`[order] Buying ${tradingSymbol} qty=${quantity} for ${userId} via ANT regular order (limit=${limitPrice} at the best bid)`);
         ({ orderNo } = await ant.placeOrder({
             exchange,

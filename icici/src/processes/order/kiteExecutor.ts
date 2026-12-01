@@ -1,3 +1,4 @@
+import { fitToBudget } from '../../util/buyBudget';
 import type { MirrorHook } from './mirror';
 import Log from '../../util/Log';
 import { getSpotLtp } from './spotQuote';
@@ -706,7 +707,7 @@ export async function buyResolvedOnKite(request: BuyRequest): Promise<Trade> {
 // call sites as part of this change - see the BrokerExecutor plan's
 // migration notes.
 
-export async function marketBuyBareOnKite(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO' = 'NFO'): Promise<Trade> {
+export async function marketBuyBareOnKite(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO' = 'NFO', maxCost?: number): Promise<Trade> {
     const kite = Kite.getInstance();
     if (!(await kite.hasValidSession())) {
         throw new Error('Kite session not active - complete /kite/login first.');
@@ -717,6 +718,7 @@ export async function marketBuyBareOnKite(userId: string, tradingSymbol: string,
     // token, not Kite's own instrumentToken), which is what
     // getMarketableKitePrice needs to query ANT for a live quote.
     const buyPrice = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: String(instrumentToken), exchange, broker: 'kite' });
+    quantity = fitToBudget(tradingSymbol, quantity, buyPrice, maxCost);
     const { orderId } = await kite.placeLimitBuyOption(tradingSymbol, quantity, buyPrice, exchange);
     // awaitKiteBuy: tracked (persisted, owner-ledgered) from placement until its fill is booked: this call waits for the fill in-process, so
     // an order-process restart in that window used to lose the fill - a real broker position with no Buy doc, which reconcile can only

@@ -1294,7 +1294,7 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
             case 'buyContractBare': {
                 const estimatedValue = req.payload.price && req.payload.quantity ? req.payload.price * req.payload.quantity : undefined;
                 return await placeOrderWithPendingGuard(req, estimatedValue, () =>
-                    marketBuyBareChunked(getBrokerExecutor(req.userId, req.payload.broker), req.userId, req.payload.tradingSymbol, req.payload.instrumentToken, req.payload.quantity, req.payload.exchange),
+                    marketBuyBareChunked(getBrokerExecutor(req.userId, req.payload.broker), req.userId, req.payload.tradingSymbol, req.payload.instrumentToken, req.payload.quantity, req.payload.exchange, undefined, req.payload.maxCost),
                 );
             }
 

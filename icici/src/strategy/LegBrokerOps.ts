@@ -23,7 +23,7 @@ export interface LegContract {
 
 export interface LegBrokerOps {
     pickContract(userId: string, underlyingLtp: number, optionType: 'CE' | 'PE', minPremium: number, excludeStrikes: number[], skipNearestExpiryDay?: boolean): Promise<LegContract>;
-    buy(userId: string, tradingSymbol: string, token: string, quantity: number, exchange: 'NFO' | 'BFO', premiumHint: number): Promise<Trade>;
+    buy(userId: string, tradingSymbol: string, token: string, quantity: number, exchange: 'NFO' | 'BFO', premiumHint: number, maxCost?: number): Promise<Trade>;
     sell(userId: string, tradingSymbol: string, token: string, quantity: number, exchange: 'NFO' | 'BFO'): Promise<unknown>;
     cancel(userId: string, orderId: string, exchange?: 'NFO' | 'BFO'): Promise<void>;
     buyLimit(userId: string, tradingSymbol: string, token: string, quantity: number, exchange: 'NFO' | 'BFO', price: number): Promise<{ orderId: string }>;
@@ -62,9 +62,9 @@ export function brokerLegOps(brokerOf: () => unknown = () => undefined): LegBrok
             const c = await OrderClient.getInstance().getContractByPriceRangeBare(userId, underlyingLtp, optionType, minPremium, 'NIFTY', excludeStrikes, broker(), skipNearestExpiryDay);
             return { tradingSymbol: c.tradingSymbol, token: String(c.antToken), exchange: c.exchange, strike: c.strike, premium: c.premium };
         },
-        async buy(userId, tradingSymbol, token, quantity, exchange, premiumHint) {
+        async buy(userId, tradingSymbol, token, quantity, exchange, premiumHint, maxCost) {
             try {
-                return await OrderClient.getInstance().buyContractBare(userId, tradingSymbol, token, quantity, exchange, premiumHint, broker());
+                return await OrderClient.getInstance().buyContractBare(userId, tradingSymbol, token, quantity, exchange, premiumHint, broker(), maxCost != null ? { maxCost } : undefined);
             } catch (e: any) {
                 const message = typeof e?.message === 'string' ? e.message : String(e);
                 // "fill status unresolved" is resolveUnconfirmedAntBuy's actual thrown message for every genuinely ambiguous outcome

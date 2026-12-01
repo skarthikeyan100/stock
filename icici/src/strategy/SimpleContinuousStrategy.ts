@@ -613,7 +613,8 @@ export default class SimpleContinuousStrategy extends Strategy {
         try {
             let trade: Trade;
             try {
-                trade = await ops.buy(this.userId, contract.tradingSymbol, contract.token, qty, contract.exchange, contract.premium);
+                // The cap applies again at the order price: the premium this was sized from can be lower than the price the order goes in at.
+                trade = await ops.buy(this.userId, contract.tradingSymbol, contract.token, qty, contract.exchange, contract.premium, maxInvestment - this.invested());
             } catch (e) {
                 Log.log(`${this.tag} root buy failed:`, e);
                 this.brokerRetry.fail(this.brokerOrKite(), 'root', e);

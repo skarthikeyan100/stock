@@ -672,7 +672,8 @@ export default class ScaledHedgedStrategy extends Strategy {
         try {
             let trade: Trade;
             try {
-                trade = await ops.buy(this.userId, contract.tradingSymbol, contract.token, qty, contract.exchange, contract.premium);
+                // The cap applies again at the order price: the premium this was sized from can be lower than the price the order goes in at.
+                trade = await ops.buy(this.userId, contract.tradingSymbol, contract.token, qty, contract.exchange, contract.premium, maxInvestment - this.invested());
             } catch (e) {
                 Log.log(`${this.tag} root buy failed:`, e);
                 this.brokerRetry.fail(this.brokerOrKite(), 'root', e);
@@ -1006,13 +1007,17 @@ export default class ScaledHedgedStrategy extends Strategy {
         return resolveUnconfirmedBuyShared(this.userId, this.brokerOrKite(), contract, heldBefore);
     }
 
+    // The part of maxInvestment still free. Hedge buys waiting for their fill count too: their cost is not in the open legs yet.
+    private investmentRoom(): number {
+        const buying = Object.values(this.state.legs).reduce((sum, l) => sum + (this.hedging.has(l.id) && l.pendingHedge ? l.pendingHedge.qty * l.pendingHedge.premium : 0), 0);
+        return Number(this.cfg()?.maxInvestment) - this.invested() - buying;
+    }
+
     // Scaled (F): the quantity of a buy of `contract` that fits under maxInvestment (whole lots), at most `qty`; 0 = not even one lot.
     private capQuantity(qty: number, contract: { token: string; premium: number }): number {
         const lot = INDEX_LOT_SIZE.NIFTY;
         const price = this.pairPx.get(String(contract.token)) ?? contract.premium;
-        // Hedge buys still waiting for their fill count too: their cost is not in the open legs yet.
-        const buying = Object.values(this.state.legs).reduce((sum, l) => sum + (this.hedging.has(l.id) && l.pendingHedge ? l.pendingHedge.qty * l.pendingHedge.premium : 0), 0);
-        const room = Number(this.cfg()?.maxInvestment) - this.invested() - buying;
+        const room = this.investmentRoom();
         if (!(price > 0)) return qty;
         const lots = Math.floor(room / (price * lot));
         return Math.max(0, Math.min(qty, lots * lot));
@@ -1132,12 +1137,13 @@ export default class ScaledHedgedStrategy extends Strategy {
             }
             this.capHeld.delete(leg.id);
             if (hedgeQty < wanted) Log.log(`${this.tag} hedge quantity of ${contract.tradingSymbol} cut ${wanted} -> ${hedgeQty} by maxInvestment`);
+            const room = this.investmentRoom(); // before this hedge is recorded as pending: its own cost is not taken off twice
             // Recorded before the buy (it waits up to BUY_FILL_WAIT), so a restart mid-wait settles this order instead of buying a second hedge.
             leg.pendingHedge = { tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, right, premium: contract.premium, qty: hedgeQty, same, at: Date.now(), inFlight: true };
             this.save();
             let trade: Trade;
             try {
-                trade = await OrderClient.getInstance().buyContractBare(this.userId, contract.tradingSymbol, contract.token, hedgeQty, contract.exchange, contract.premium, this.broker());
+                trade = await OrderClient.getInstance().buyContractBare(this.userId, contract.tradingSymbol, contract.token, hedgeQty, contract.exchange, contract.premium, this.broker(), { maxCost: room });
             } catch (e) {
                 if (this.noteBuyError(e, `hedge buy ${contract.tradingSymbol}`, false)) {
                     leg.pendingHedge = undefined;
