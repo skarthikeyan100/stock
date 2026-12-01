@@ -2490,7 +2490,8 @@ export default class BulkPcrStrategy extends Strategy {
 
         // Ignore if this notification doesn't match an open/selling position we care about. Also
         // ignored once the EOD force-close has started - its own cancellations must not be re-placed.
-        if (!pos || pos.phase !== 'selling' || pos.heldTsym !== notification.tradingSymbol) {
+        // A cancelled BUY on a contract being sold is not our resting sell: nothing to re-place or flag.
+        if (!pos || notification.action === 'Buy' || pos.phase !== 'selling' || pos.heldTsym !== notification.tradingSymbol) {
             return;
         }
         if (this.eodDone) {

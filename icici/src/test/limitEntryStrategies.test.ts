@@ -274,7 +274,29 @@ const last = (fn: string) => calls.filter((c) => c.fn === fn).pop();
     await rec.processNiftyQuote({ ltp: 22740 });
     assert(buys().length === 2 && buys()[1].args[1] === 'NIFTY22750PE', `opposite right at the ATM strike (got ${buys()[1]?.args[1]})`);
 
-    for (const id of ['Rec-rr', 'Rec-r1', 'Rec-r2', 'Rec-r3', 'Rec-v1', 'Rec-test', 'Rec-test-b', 'Rec-test-c', 'NC-test', 'NC-test-b', 'NC-test-c', 'NC-test-d', 'NC-test-e', 'Rec-test-e', 'Rec-test-f']) {
+    console.log('Rest of an entry whose filled part was already sold');
+    const partSold = async (userId: string) => {
+        calls = [];
+        const st = make(RecommendationStrategy, { ...recCfg, userId });
+        await st.processNiftyQuote({ ltp: 22700 });
+        await st.updateTrade(fill('NIFTY22750CE', 'Buy', 65, 115));
+        await st.updateTrade(fill('NIFTY22750CE', 'Sell', 65, 145));
+        assert(st.legs()[0].status === 'closed' && !st.legs()[0].entryCancelled, 'part filled and sold: leg closed, the rest of the entry still resting');
+        return st;
+    };
+    let ps = await partSold('Rec-ps1');
+    (configService.getConfig().settings as any).eodCloseTime = '00:00';
+    ps.lastHousekeeping = 0; // the once-a-second throttle
+    await ps.processNiftyQuote({ ltp: 22700 });
+    (configService.getConfig().settings as any).eodCloseTime = '23:59';
+    assert(calls.filter((c) => c.fn === 'cancelRestingLimitBuys').length === 1, 'end of day: the rest of the entry is cancelled');
+    assert(ps.legs()[0].status === 'closed' && ps.legs()[0].entryCancelled === true, 'the leg stays closed');
+    ps = await partSold('Rec-ps2');
+    calls = [];
+    await ps.onOrderCancelled({ action: 'Buy', tradingSymbol: 'NIFTY22750CE', broker: 'kite', orderId: 'B1', reason: 'CANCELLED' });
+    assert(ps.legs()[0].status === 'closed' && !calls.some((c) => c.fn === 'attachProtection' || c.fn === 'brokerPlaceLimitSellBare'), 'a broker cancel of the rest does not reopen the sold leg or place an exit');
+
+    for (const id of ['Rec-rr', 'Rec-r1', 'Rec-r2', 'Rec-r3', 'Rec-v1', 'Rec-test', 'Rec-test-b', 'Rec-test-c', 'NC-test', 'NC-test-b', 'NC-test-c', 'NC-test-d', 'NC-test-e', 'Rec-test-e', 'Rec-test-f', 'Rec-ps1', 'Rec-ps2']) {
         try { require('fs').unlinkSync(`/tmp/limit-entry-test-${id}-${process.pid}.json`); } catch { /* none written */ }
     }
     process.exit(process.exitCode ?? 0); // config watcher / singletons keep the loop alive

@@ -29,9 +29,6 @@ assert(gateSettings({ role: 'user', level: 'beginner' }).allowed === true, 'begi
 assert(gateSettings({ role: 'user', level: 'advanced', investmentMode: 'lotCount', targetPoints: 5, stopLossPoints: 5 }).allowed === true, 'advanced: all allowed');
 assert(gateSettings({ role: 'admin', level: 'beginner', investmentMode: 'lotCount', targetPoints: 5 }).allowed === true, 'admin: all allowed');
 
-if (!failed) console.log('ALL PASS');
-process.exit(process.exitCode ?? 0);
-
 console.log('review fixes');
 const a0 = gateBuy({ role: 'user', level: 'advanced', stopLossPoints: 0, targetPoints: 5, ...globals });
 assert(a0.allowed && a0.stopLossPoints === 10 && a0.targetPoints === 5, 'advanced stop-loss 0 falls back to the global stop (never an unprotected full-capital buy)');
@@ -41,4 +38,9 @@ assert(gateSetTarget({ role: 'user', level: 'advanced', targetPoints: 5, stopLos
 assert(gateSetTarget({ role: 'admin', level: 'beginner', targetPoints: 5, stopLossPoints: 0 }).allowed === true, 'admin unrestricted');
 assert(gateLevelChange('advanced', 'beginner').allowed === false, 'advanced -> beginner refused');
 assert(gateLevelChange('beginner', 'advanced').allowed === true && gateLevelChange('beginner', 'beginner').allowed === true && gateLevelChange('advanced', 'advanced').allowed === true, 'other transitions allowed');
+const bk = gateBuy({ role: 'user', level: 'beginner', strikePrice: '25500', ...globals });
+assert(!bk.allowed && bk.error === 'Choosing a strike is available at the Advanced level', 'beginner cannot choose a strike');
+assert(gateBuy({ role: 'user', level: 'advanced', strikePrice: '25500', ...globals }).allowed && gateBuy({ role: 'admin', level: 'beginner', strikePrice: '25500', ...globals }).allowed, 'advanced and admin may choose a strike');
 
+if (!failed) console.log('ALL PASS');
+process.exit(process.exitCode ?? 0);

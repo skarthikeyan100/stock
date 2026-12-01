@@ -1122,6 +1122,8 @@ export abstract class LimitEntryStrategy extends Strategy {
             return;
         }
         leg.qty = leg.filledQty; // nothing more will fill
+        // The filled part was already sold: the leg stays closed (reopening it would place an exit for a position that is gone).
+        if (leg.status === 'closed' && leg.soldQty >= leg.filledQty) { this.save(); await this.endIfIdle(); return; }
         leg.status = 'filled';
         this.save();
         await this.entryComplete(leg);
@@ -1130,7 +1132,8 @@ export abstract class LimitEntryStrategy extends Strategy {
     // Cancels a resting entry. The cancel reports quantity that filled in its window; those fills are still delivered through
     // updateTrade, so the leg is only finished once they have all arrived.
     protected async cancelEntry(leg: Leg, why: string): Promise<void> {
-        if ((leg.status !== 'resting' && leg.status !== 'filled') || leg.entryCancelled) return;
+        // A 'closed' leg (its filled part was sold) can still have the rest of its entry resting: that rest is cancelled like any other.
+        if ((leg.status !== 'resting' && leg.status !== 'filled' && leg.status !== 'closed') || leg.entryCancelled || !this.entryOpen(leg)) return;
         const key = `cancel:${leg.broker}|${leg.tsym}`;
         if (!this.retry.due(key, isPastEodClose())) return;
         try {
@@ -1146,6 +1149,7 @@ export abstract class LimitEntryStrategy extends Strategy {
             Log.log(`[${this.logTag}] ${leg.broker} ${leg.tsym}: entry cancelled (${why}); filled ${leg.filledQty}${res.filledQty ? ' + ' + res.filledQty + ' in the cancel window' : ''}`);
             if (leg.qty <= 0) { leg.status = 'cancelled'; this.save(); await this.endIfIdle(); return; }
             this.save();
+            if (leg.status === 'closed') { await this.endIfIdle(); return; } // fills from the cancel window reopen it when delivered (reopenIfLeft)
             if (leg.filledQty >= leg.qty) { leg.status = 'filled'; await this.entryComplete(leg); }
         } catch (e: any) {
             const f = this.retry.fail(leg.broker, key, e);
@@ -1252,8 +1256,10 @@ export abstract class LimitEntryStrategy extends Strategy {
         const now = Date.now();
         await this.endIfIdle();
         for (const leg of this.legs()) {
-            // The entry order is still open (possibly part-filled, in which case status is already 'filled').
-            const entryOpen = (leg.status === 'resting' || leg.status === 'filled') && !leg.entryCancelled && leg.filledQty < leg.qty;
+            // The entry order is still open: resting, part-filled ('filled'), or part-filled and already sold again ('closed'). The cancel is by
+            // contract and broker, so a closed leg's rest is left alone while a newer leg of the same contract has its own entry or position.
+            const entryOpen = leg.status !== 'placing' && this.entryOpen(leg)
+                && (leg.status !== 'closed' || !this.legs().some((o) => o !== leg && o.tsym === leg.tsym && o.broker === leg.broker && (this.isActive(o) || this.entryOpen(o))));
             // The global max-profit latch is judged PER BROKER (each strategy instance on each broker against the cap): when it is set for (this
             // strategy, this leg's broker) the entry still resting on THAT broker is cancelled, so no fill after the trip opens a position nothing
             // locks (2026-11-16: an ANT entry placed 10:50:02 filled at 10:52 after the Prism trip at 10:50:10, which the then broker-wide cancel

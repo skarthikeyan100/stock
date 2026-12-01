@@ -74,6 +74,7 @@ router.post('/order/buy', requireAuth, async function (req: express.Request, res
         const settings = configService.getConfig().settings as any;
         const gate = gateBuy({
             role: buyer?.role, level: buyer?.proficiencyLevel, contract: contract as string | undefined,
+            strikePrice, // refused for a Beginner: Flash Trade lets the server pick the strike
             targetPoints: targetPoints ? parseFloat(targetPoints as string) : undefined,
             stopLossPoints: stopLossPoints ? parseFloat(stopLossPoints as string) : undefined,
             globalTarget: Number(settings?.targetPoints), globalStopLoss: Number(settings?.stopLossPoints),

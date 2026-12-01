@@ -613,7 +613,8 @@ export default class HourlyStrategy extends Strategy {
         const broker = notification.broker as BrokerName | undefined;
         if (!broker) return;
         const pos = this.positions.get(broker);
-        if (!pos || pos.phase !== 'selling' || pos.heldTsym !== notification.tradingSymbol || pos.squaringOff) return;
+        // A cancelled BUY on a contract being sold is not our resting sell.
+        if (!pos || notification.action === 'Buy' || pos.phase !== 'selling' || pos.heldTsym !== notification.tradingSymbol || pos.squaringOff) return;
 
         const rejectReason: string | undefined = notification.rejectReason;
         if (notification.reason === 'REJECTED') {
