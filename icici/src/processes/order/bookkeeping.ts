@@ -697,7 +697,7 @@ class OrderBookkeeping {
     // intentionally want the whole-user total).
     getCurrentInvestment(user: string, broker?: string): number {
         return this.trades
-            .filter((t) => t.user === user && (broker === undefined || t.broker === broker))
+            .filter((t) => t.user === user && (broker === undefined || (t.broker ?? 'kite') === broker)) // an untagged trade is a kite one, as in getTradedLots
             .reduce((sum, t) => sum + t.price * t.quantity, 0);
     }
 

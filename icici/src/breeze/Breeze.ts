@@ -14,7 +14,13 @@ import { SessionValidityCache } from '../util/SessionValidityCache';
 // via an ambient .d.ts like kiteconnect.d.ts - matches the existing
 // convention for other untyped libs in this codebase (see payout.ts,
 // functions.ts).
+// breezeconnect sets NODE_TLS_REJECT_UNAUTHORIZED='0' when it is loaded (breezeConnect.js), which turns certificate verification off for every
+// HTTPS and WebSocket connection of the process - all brokers included. The earlier value is put back right after the load: the ICICI hosts it uses
+// pass normal verification (checked 2026-12-01).
+const tlsSetting = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
 const { BreezeConnect } = require('breezeconnect');
+if (tlsSetting === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+else process.env.NODE_TLS_REJECT_UNAUTHORIZED = tlsSetting;
 const BREEZE_API_URL = 'https://api.icicidirect.com/breezeapi/api/v1/';
 
 // breezeconnect's own error handling destroys the real HTTP error body: its
