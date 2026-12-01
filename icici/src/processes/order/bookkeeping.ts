@@ -1627,9 +1627,10 @@ class OrderBookkeeping {
                 trade.price = (traded + newTraded) / trade.quantity;
                 // A later buy that brought its own GTT: the merged row can hold only one primary id, and dropping the other would leave
                 // that trigger live with nothing ever deleting it (it sells without the never-short guard).
-                if (tradeEvent.gttTriggerId != null) {
-                    if (trade.gttTriggerId == null) trade.gttTriggerId = tradeEvent.gttTriggerId;
-                    else if (trade.gttTriggerId !== tradeEvent.gttTriggerId) trade.extraGttTriggerIds = [...(trade.extraGttTriggerIds ?? []), tradeEvent.gttTriggerId];
+                for (const id of [tradeEvent.gttTriggerId, ...(tradeEvent.extraGttTriggerIds ?? [])]) {
+                    if (id == null) continue;
+                    if (trade.gttTriggerId == null) trade.gttTriggerId = id;
+                    else if (trade.gttTriggerId !== id && !(trade.extraGttTriggerIds ?? []).includes(id)) trade.extraGttTriggerIds = [...(trade.extraGttTriggerIds ?? []), id];
                 }
             }
             // A buy that fills after a breach (a pending order) must not stay open
@@ -3459,7 +3460,7 @@ class OrderBookkeeping {
             trade.stopLossPrice = row.stopLossPrice;
             this.capRestoredStop(trade);
             // Every surviving lot may carry its own GTT (separate buys): keep them ALL so each is released on the exit, not just the newest lot's.
-            const gttIds = Array.from(new Set(rows.map((r: any) => r.gttTriggerId).filter((g: any) => g != null)));
+            const gttIds = Array.from(new Set(rows.flatMap((r: any) => [r.gttTriggerId, ...(r.extraGttTriggerIds ?? [])]).filter((g: any) => g != null)));
             trade.gttTriggerId = row.gttTriggerId ?? (gttIds[0] as any);
             const extraGtts = gttIds.filter((g: any) => g !== trade.gttTriggerId);
             if (extraGtts.length > 0) trade.extraGttTriggerIds = extraGtts as number[];

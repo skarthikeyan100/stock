@@ -7,7 +7,8 @@ import * as exitMonitor from './exitMonitor';
 import { exchangeForTsym } from '../../util/underlyings';
 import { persistGttTriggerId, persistExitLevels, isGttGoneError, gttIdsOf, settleGtts } from './kiteExecutor';
 import { usesCalculatedStop } from '../../util/calculatedStop';
-import { withGttSellLock, kiteSellBusy, modifyPositionGtts } from './gttRelease';
+import { withGttSellLock, kiteSellBusy, modifyPositionGtts, uncoveredByGtts, placeSplitGtts, addGttIds } from './gttRelease';
+import { defaultFreezeQty } from './chunkedOrder';
 import type { BrokerName } from '../../util/brokerName';
 
 // Attaches an absolute target / stop-loss to a position that is ALREADY open (a filled limit buy), unlike finalizeEntry which runs
@@ -53,18 +54,20 @@ export async function attachProtection(
             if (kiteSellBusy(userId, trade.tsym) || !bookkeeping.trades.includes(trade)) return undefined;
             try {
                 // Already GTT-protected (an earlier lot, a repeated call): a further GTT over the whole quantity would make them add up to more
-                // than is held, so the existing ones take the new levels.
-                if (gttIdsOf(trade).length > 0) {
-                    await modifyPositionGtts(userId, trade, target, stop);
-                } else {
-                    trade.gttTriggerId = await Kite.getInstance().placeTargetStopLossGTT(
-                        trade.tsym, exchange, trade.quantity, entry, target - entry, entry - stop, entry, usesCalculatedStop(userId),
-                    );
+                // than is held, so the existing ones take the new levels. A position above the freeze quantity is covered by several GTTs: the
+                // part no GTT covers yet (a later lot) gets its own.
+                const covered = gttIdsOf(trade).length > 0;
+                if (covered) await modifyPositionGtts(userId, trade, target, stop);
+                const uncovered = !covered ? trade.quantity : trade.quantity > defaultFreezeQty(trade.tsym, exchange) ? await uncoveredByGtts(trade) : 0;
+                if (uncovered > 0) {
+                    addGttIds(trade, await placeSplitGtts({ tsym: trade.tsym, exchange, quantity: uncovered, entry, targetPoints: target - entry, stopPoints: entry - stop, last: entry, stopAtTrigger: usesCalculatedStop(userId) }));
                     persistGttTriggerId(trade); // the Buy document was inserted before this GTT existed; a restart must learn its id
+                    if (covered) trade.hardStopPrice = undefined; // the whole position is at the broker again
                 }
                 exitMonitor.registerTrade(trade, exchange, 'kite', true);
                 return trade.gttTriggerId;
-            } catch (e) {
+            } catch (e: any) {
+                if (e?.liveGttIds?.length) { addGttIds(trade, e.liveGttIds); persistGttTriggerId(trade); }
                 // Earlier GTTs left at their old levels keep the monitor watch-only: the new stop is held as its hard stop.
                 if (gttIdsOf(trade).length > 0) trade.hardStopPrice = Math.max(trade.hardStopPrice ?? 0, stop);
                 Log.log(`[order] attachProtection: GTT placement failed for ${tradingSymbol} (${userId}) - falling back to in-app target/SL monitoring:`, e);
@@ -126,6 +129,7 @@ export async function cancelProtection(
         // poll finds it missing and falls back to an in-app watch that re-arms the exits the caller just cancelled.
         try {
             await Mongo.getInstance()?.db.collection('Trade').updateMany({ tsym: trade.tsym, user: trade.user, action: 'Buy', gttTriggerId: { $in: deleted } }, { $unset: { gttTriggerId: '' } });
+            await Mongo.getInstance()?.db.collection('Trade').updateMany({ tsym: trade.tsym, user: trade.user, action: 'Buy', extraGttTriggerIds: { $in: deleted } }, { $pull: { extraGttTriggerIds: { $in: deleted } } } as any);
         } catch (e) { Log.log(`[order] cancelProtection: could not clear the stored GTT id of ${tradingSymbol} (${userId}):`, e); }
     }
     // Drop the in-app watch and refresh the target/SL view BEFORE surfacing a delete failure: the caller is told to stop, and a monitor left

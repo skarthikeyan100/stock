@@ -12,7 +12,7 @@ import { getExecutorByBroker } from './brokerExecutors';
 import { BrokerExecutor, OrderAlreadyFilledError, cancelRestingSellsAheadOfExit, waitUntilNotResting, withSellLock } from './BrokerExecutor';
 import { defaultFreezeQty, squareOffLimitChunked } from './chunkedOrder';
 import { gttIdsOf, persistGttTriggerId, isReprotecting } from './kiteExecutor';
-import { removeGtts, saveExitRecord, userExitsCol as col, today, ExitRow, withGttSellLock, kiteSellOpen } from './gttRelease';
+import { removeGtts, saveExitRecord, userExitsCol as col, today, ExitRow, withGttSellLock, kiteSellOpen, placeSplitGtts, addGttIds } from './gttRelease';
 import { placeLimitSellBareOnAnt } from './antExecutor';
 import { LockedBroker, isLockedBroker, registerLockedOrder, allLockedOrders, kickPoll, notifyUser } from './lockedOrders';
 
@@ -172,7 +172,7 @@ async function restoreGttLocked(record: ExitRow, row: Trade): Promise<boolean> {
     const target = Number(row.targetPrice);
     const last = row.lastTradePrice > 0 ? row.lastTradePrice : row.price;
     const quantity = row.quantity;
-    if (quantity > defaultFreezeQty(row.tsym, exchange) || !(stop > 0 && stop < last && last < target)) return true; // stays with the in-app monitor
+    if (!(stop > 0 && stop < last && last < target)) return true; // stays with the in-app monitor
     // No GTT on a position the broker does not hold (sold outside the platform, say): it would open a short when it triggered. The in-app monitor,
     // whose sell the never-short guard checks, stays the exit.
     const sellable = await Kite.getInstance().getSellableQuantity(row.tsym);
@@ -180,17 +180,23 @@ async function restoreGttLocked(record: ExitRow, row: Trade): Promise<boolean> {
         Log.log(`[order] ALERT: ${row.tsym} (${record.userId}): no GTT restored - Kite shows ${sellable} sellable, the books hold ${quantity}`);
         return true;
     }
-    const id = await Kite.getInstance().placeTargetStopLossGTT(row.tsym, exchange, quantity, stop, target - stop, 0, last, usesCalculatedStop(record.userId));
+    let ids: number[];
+    try {
+        ids = await placeSplitGtts({ tsym: row.tsym, exchange, quantity, entry: stop, targetPoints: target - stop, stopPoints: 0, last, stopAtTrigger: usesCalculatedStop(record.userId) });
+    } catch (e: any) {
+        if (e?.liveGttIds?.length) { addGttIds(row, e.liveGttIds); persistGttTriggerId(row); row.hardStopPrice = stop; } // a part is live: the monitor holds the stop beside it
+        throw e;
+    }
     if (!bookkeeping.trades.includes(row) || row.quantity !== quantity || gttIdsOf(row).length > 0) {
-        await Kite.getInstance().deleteGTT(id).catch((e) => Log.log(`[order] ALERT: GTT ${id} of ${row.tsym} (${record.userId}) is stale and could NOT be deleted - delete it by hand in Kite:`, e));
+        for (const id of ids) await Kite.getInstance().deleteGTT(id).catch((e) => Log.log(`[order] ALERT: GTT ${id} of ${row.tsym} (${record.userId}) is stale and could NOT be deleted - delete it by hand in Kite:`, e));
         return false;
     }
-    row.gttTriggerId = id;
+    addGttIds(row, ids);
     row.hardStopPrice = undefined;
     persistGttTriggerId(row);
     exitMonitor.registerTrade(row, exchange, 'kite', true);
     bookkeeping.notifyTargetStopLossChanged();
-    Log.log(`[order] ${row.tsym} (${record.userId}): the limit sell is gone and the position is open - GTT ${id} restored for ${quantity}, stop ${stop} target ${target}`);
+    Log.log(`[order] ${row.tsym} (${record.userId}): the limit sell is gone and the position is open - GTT ${ids.join(', ')} restored for ${quantity}, stop ${stop} target ${target}`);
     return true;
 }
 

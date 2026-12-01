@@ -10,6 +10,7 @@ import * as exitMonitor from './exitMonitor';
 import { findPendingOrdersForSymbol } from './pendingLimitOrders';
 import { gttIdsOf, forgetGttIds, pollGttFills, isReprotecting, isGttGoneError, settleGtts } from './kiteExecutor';
 import { defaultFreezeQty } from './chunkedOrder';
+import { splitIntoFreezeQtyChunks } from '../../util/quantityChunks';
 import { usesCalculatedStop } from '../../util/calculatedStop';
 
 // A Kite GTT bypasses the never-short guard: live beside a platform sell of the same position it can sell the quantity a second time (live
@@ -75,6 +76,43 @@ export function kiteSellBusy(userId: string, tsym: string): boolean {
     return bookkeeping.pendingSquareOffs.has(`kite:${userId}:${tsym}`) || kiteSellOpen(userId, tsym);
 }
 
+// ---- Placing: one GTT per freeze-sized part ------------------------------------------------------------------------------------------------
+
+export interface SplitGtt { tsym: string; exchange: 'NFO' | 'BFO'; quantity: number; entry: number; targetPoints: number; stopPoints: number; last: number; stopAtTrigger?: boolean }
+
+// Kite refuses a GTT above the exchange freeze quantity (live 2026-12-01 11:13: "stoploss_quantity, should be less than freeze quantity (1801)"), so a
+// larger position is covered by several GTTs at the same levels, one per freeze-sized part. All or nothing: when a part is refused, the parts already
+// placed are deleted and the refusal is thrown. A part that could not be deleted is still live at Kite: its id comes back on the error as `liveGttIds`
+// and the caller must keep it on the position (a GTT nobody knows about can sell past the never-short guard).
+export async function placeSplitGtts(g: SplitGtt): Promise<number[]> {
+    const kite = Kite.getInstance();
+    const ids: number[] = [];
+    const parts = splitIntoFreezeQtyChunks(g.quantity, defaultFreezeQty(g.tsym, g.exchange));
+    try {
+        for (const q of parts) ids.push(await kite.placeTargetStopLossGTT(g.tsym, g.exchange, q, g.entry, g.targetPoints, g.stopPoints, g.last, g.stopAtTrigger ?? false));
+    } catch (e: any) {
+        const live: number[] = [];
+        for (const id of ids) {
+            try { await kite.deleteGTT(id); } catch (de) {
+                if (isGttGoneError(de)) continue;
+                live.push(id);
+                Log.log(`[order] ALERT: GTT ${id} of ${g.tsym} was placed, a further part was refused and this one could NOT be deleted - it stays on the position:`, de);
+            }
+        }
+        if (live.length > 0 && e && typeof e === 'object') e.liveGttIds = live;
+        throw e;
+    }
+    if (parts.length > 1) Log.log(`[order] ${g.tsym}: ${g.quantity} is above one freeze quantity - protected by ${ids.length} GTTs (${parts.join(' + ')}): ${ids.join(', ')}`);
+    return ids;
+}
+
+/** Adds GTT ids to a position's row: the row's single id field first, the rest as extras. */
+export function addGttIds(row: Trade, ids: number[]): void {
+    const all = [...gttIdsOf(row), ...ids];
+    row.gttTriggerId = all[0];
+    row.extraGttTriggerIds = all.length > 1 ? all.slice(1) : undefined;
+}
+
 // ---- The GTTs of one position never add up to more than it holds ----------------------------------------------------------------------------
 
 /** What the position's GTTs cover at the broker now. Throws when one of them is not live in the GTT book (fired, dead, missing): unknown then. */
@@ -108,8 +146,14 @@ export async function modifyPositionGtts(userId: string, row: Trade, target: num
     const last = row.lastTradePrice || row.price;
     const modify = (id: number, quantity: number) => kite.modifyTargetStopLossGTT(id, row.tsym, exchange, quantity, target, stop, last, usesCalculatedStop(userId));
     const busy = kiteSellBusy(userId, row.tsym);
-    // One GTT and no sell open: it is the only thing that can sell, so it covers the whole position (a fired one is refused by Kite's modify).
-    if (ids.length === 1 && !busy) { await modify(ids[0], row.quantity); return; }
+    // One GTT and no sell open: it is the only thing that can sell, so it covers the whole position (a fired one is refused by Kite's modify) - up to
+    // the freeze quantity; what is above it has no GTT of its own yet, so the in-app monitor holds the stop for the position as a hard stop.
+    const cap = defaultFreezeQty(row.tsym, exchange);
+    if (ids.length === 1 && !busy) {
+        await modify(ids[0], Math.min(row.quantity, cap));
+        if (row.quantity > cap && row.token) { row.hardStopPrice = Math.max(row.hardStopPrice ?? 0, stop); exitMonitor.registerTrade(row, exchange, 'kite', true); }
+        return;
+    }
     const live = await liveGttQuantities(row);
     const resting = findPendingOrdersForSymbol(userId, row.tsym).filter((o) => o.action === 'Sell').reduce((sum, o) => sum + Number(o.quantity ?? 0), 0);
     let free = Math.max(0, row.quantity - resting);

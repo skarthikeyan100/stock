@@ -150,7 +150,7 @@ export class Trade {
     realizedPnL: number
     unrealizedPnL: number // live mark-to-market on an open position - distinct from realizedPnL, which is only ever set once, at close
     gttTriggerId: number // Kite GTT trigger id, if a bracket was placed at entry (setTargetStopLoss modifies it later)
-    extraGttTriggerIds?: number[] // GTTs placed by LATER buys merged into this row (in memory only): the row keeps one primary id, the rest are released with it
+    extraGttTriggerIds?: number[] // further GTTs of this row (later buys merged into it, the other freeze-sized parts of a large position): the row keeps one primary id, the rest are released with it; stored on the Buy document
     buyOrderIds?: string[] // open position row only: the buy order ids booked into it (the trading page drops their "Pending" card); display only
     hardStopPrice?: number// in memory only: the loss-budget stop an in-app exit monitor enforces even while a broker-owned exit (Kite GTT / ANT bracket) is attached, because that exit is looser; cleared once the broker exit is at the budget stop
     antOrderNo?: string // AliceBlue BO order number, if a bracket was placed at entry

@@ -27,7 +27,7 @@ import Mongo from '../../tools/mongo';
 import { lossBudgetStopPrice } from '../../levelLimits';
 import { registerEntryExit } from './entryExits';
 import { manualBuyChunked, squareOffAutoChunked, defaultFreezeQty } from './chunkedOrder';
-import { releaseGttsForSell, watchInApp, withGttSellLock, acquireGttSellLock, markKiteSelling, kiteSellBusy, modifyPositionGtts } from './gttRelease';
+import { releaseGttsForSell, watchInApp, withGttSellLock, acquireGttSellLock, markKiteSelling, kiteSellBusy, modifyPositionGtts, placeSplitGtts, addGttIds } from './gttRelease';
 import type { Trade as TradeRow } from '../../model/model';
 
 // Kite is the primary execution broker (per current product decision - Prism
@@ -159,28 +159,22 @@ async function finalizeEntry(trade: Trade, userId: string, exchange: 'NFO' | 'BF
             try {
                 // Kept on the trade (not discarded) so setTargetStopLoss can modify
                 // this same GTT later instead of only updating local bookkeeping.
-                trade.gttTriggerId = await Kite.getInstance().placeTargetStopLossGTT(
-                    trade.tsym,
-                    exchange,
-                    trade.quantity,
-                    entryPrice,
-                    targetPoints,
-                    stopLossPoints,
-                    entryPrice
-                );
+                addGttIds(trade, await placeSplitGtts({ tsym: trade.tsym, exchange, quantity: trade.quantity, entry: entryPrice, targetPoints, stopPoints: stopLossPoints, last: entryPrice }));
                 // GTT owns the actual exit, but nothing else keeps trade.lastTradePrice
                 // fresh after entry - register watch-only so the frontend's live P&L
                 // still moves with the market instead of freezing at the fill price.
                 if (trade.token) exitMonitor.registerTrade(trade, exchange, 'kite', true);
-            } catch (e) {
+            } catch (e: any) {
                 Log.log('[order] GTT placement failed - falling back to in-app target/SL monitoring:', e);
+                // A part that was placed and could not be deleted stays on the position; the in-app monitor then holds the stop beside it.
+                if (e?.liveGttIds?.length) { addGttIds(trade, e.liveGttIds); trade.hardStopPrice = trade.stopLossPrice; }
                 // Without this, a GTT failure left the position with zero
                 // protection at all (no broker bracket, and the watch-only
                 // registration above never runs since it's after the failed
                 // call) - degrade to the same in-app monitoring useGTT=false
                 // users get, instead of leaving it completely unwatched.
                 if (trade.token) {
-                    exitMonitor.registerTrade(trade, exchange, 'kite');
+                    exitMonitor.registerTrade(trade, exchange, 'kite', trade.gttTriggerId != null);
                 } else {
                     Log.log(`[order] GTT failed for ${userId} and trade has no token (${trade.tsym}) - exit will not be monitored`);
                 }
@@ -966,8 +960,10 @@ export function persistGttTriggerId(trade: Trade): void {
     const db = Mongo.getInstance()?.db;
     if (id == null || !db || !trade.tsym) return;
     const filter = { tsym: trade.tsym, user: trade.user, action: 'Buy', $or: [{ broker: 'kite' }, { broker: { $exists: false } }] };
+    // A position above the freeze quantity has several GTTs: all of them are stored, a restart restores them all.
+    const set = { gttTriggerId: id, ...(trade.extraGttTriggerIds?.length ? { extraGttTriggerIds: trade.extraGttTriggerIds.slice() } : {}) };
     const attempt = async (): Promise<boolean> => {
-        const r = await db.collection('Trade').findOneAndUpdate(filter, { $set: { gttTriggerId: id } }, { sort: { entryTime: -1 } });
+        const r = await db.collection('Trade').findOneAndUpdate(filter, { $set: set }, { sort: { entryTime: -1 } });
         return !!r?.value;
     };
     attempt()
@@ -1105,6 +1101,7 @@ export async function forgetGttIds(trade: TradeRow, gone: number[]): Promise<voi
     }
     try {
         await Mongo.getInstance()?.db.collection('Trade').updateMany({ tsym: trade.tsym, user: trade.user, action: 'Buy', gttTriggerId: { $in: gone } }, { $unset: { gttTriggerId: '' } });
+        await Mongo.getInstance()?.db.collection('Trade').updateMany({ tsym: trade.tsym, user: trade.user, action: 'Buy', extraGttTriggerIds: { $in: gone } }, { $pull: { extraGttTriggerIds: { $in: gone } } } as any);
     } catch (e) { Log.log(`[order] could not clear the stored GTT id(s) ${gone.join(',')} of ${trade.tsym} (${trade.user}):`, e); }
 }
 
@@ -1218,11 +1215,6 @@ async function reprotectOnce(userId: string, tsym: string, state: { again: boole
     const place = async (): Promise<void> => {
         if (!bookkeeping.trades.includes(row)) return; // sold meanwhile
         const qty = row.quantity;
-        if (qty > defaultFreezeQty(tsym, exchange)) {
-            row.hardStopPrice = undefined;
-            Log.log(`[order] ${tsym} (${userId}) qty ${qty} exceeds one freeze order: no GTT - the in-app exit monitor owns the exit at stop ${row.stopLossPrice} / target ${row.targetPrice}`);
-            return;
-        }
         for (let attempt = 0; attempt <= REPROTECT_BACKOFF_MS.length; attempt++) {
             if (attempt > 0) await reprotectDelay.sleep(REPROTECT_BACKOFF_MS[attempt - 1]);
             // Under the lock every platform sell takes: none can be placed between the checks and the new GTT.
@@ -1239,27 +1231,36 @@ async function reprotectOnce(userId: string, tsym: string, state: { again: boole
                     Log.log(`[order] ALERT: no GTT can be placed for ${tsym} (${userId}): need 0 < stop ${stop} < last ${last} < target ${target} - the in-app exit monitor owns the exit`);
                     return;
                 }
-                let id: number;
+                let ids: number[];
                 try {
-                    id = await kite.placeTargetStopLossGTT(tsym, exchange, qty, stop, target - stop, 0, last);
-                } catch (e) {
-                    Log.log(`[order] ALERT: replacement GTT for ${tsym} (${userId}) qty ${qty} failed (attempt ${attempt + 1}/${REPROTECT_BACKOFF_MS.length + 1}):`, (e as any)?.message ?? e);
+                    ids = await placeSplitGtts({ tsym, exchange, quantity: qty, entry: stop, targetPoints: target - stop, stopPoints: 0, last });
+                } catch (e: any) {
+                    if (e?.liveGttIds?.length) { // a placed part that could not be deleted: nothing more is placed beside it
+                        addGttIds(row, e.liveGttIds);
+                        persistGttTriggerId(row);
+                        armHardStop(row);
+                        return;
+                    }
+                    Log.log(`[order] ALERT: replacement GTT for ${tsym} (${userId}) qty ${qty} failed (attempt ${attempt + 1}/${REPROTECT_BACKOFF_MS.length + 1}):`, e?.message ?? e);
                     continue;
                 }
                 if (!bookkeeping.trades.includes(row) || row.quantity !== qty) {
                     // The position was sold / grown while the GTT was being placed: that GTT must not stay live next to the in-app exit.
-                    try { await kite.deleteGTT(id); Log.log(`[order] replacement GTT ${id} of ${tsym} (${userId}) deleted - the position changed while it was placed`); }
-                    catch (e) { Log.log(`[order] ALERT: replacement GTT ${id} of ${tsym} (${userId}) is stale and could NOT be deleted - delete it by hand in Kite:`, e); }
+                    for (const id of ids) {
+                        try { await kite.deleteGTT(id); Log.log(`[order] replacement GTT ${id} of ${tsym} (${userId}) deleted - the position changed while it was placed`); }
+                        catch (e) { Log.log(`[order] ALERT: replacement GTT ${id} of ${tsym} (${userId}) is stale and could NOT be deleted - delete it by hand in Kite:`, e); }
+                    }
                     if (bookkeeping.trades.includes(row)) state.again = true;
                     return;
                 }
-                row.gttTriggerId = id;
+                row.gttTriggerId = undefined as any;
                 row.extraGttTriggerIds = undefined;
+                addGttIds(row, ids);
                 row.hardStopPrice = undefined;
                 persistGttTriggerId(row);
                 exitMonitor.registerTrade(row, exchange, 'kite', true);
                 bookkeeping.notifyTargetStopLossChanged();
-                Log.log(`[order] re-protected ${tsym} (${userId}): ONE GTT ${id} for the merged qty ${qty}, stop ${stop} target ${target}`);
+                Log.log(`[order] re-protected ${tsym} (${userId}): GTT ${ids.join(', ')} for the merged qty ${qty}, stop ${stop} target ${target}`);
                 return;
             } finally { unlock(); }
         }
