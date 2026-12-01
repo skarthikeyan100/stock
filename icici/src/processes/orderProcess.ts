@@ -494,6 +494,9 @@ async function cancelAnyRestingLimitSell(executor: BrokerExecutor, userId: strin
     // API, silently relying on that broker's API to reject it rather than on
     // correct routing.
     const pending = executor.findPendingOrders(userId, tsym).filter((o) => o.action === action);
+    // Only orders of `action` are touched: a buy cancel never reaches a resting sell. The log lines name the side.
+    const what = action === 'Buy' ? 'cancelRestingLimitBuys' : 'cancelAnyRestingLimitSell';
+    const kind = action === 'Buy' ? 'buy' : 'sell';
     let filledQty = 0;
     let cancelFailed = false;
     let error: string | undefined; // why a cancel failed: the caller's retry back-off classifies it (util/brokerRetry.ts)
@@ -501,7 +504,7 @@ async function cancelAnyRestingLimitSell(executor: BrokerExecutor, userId: strin
     for (const order of pending) {
         try {
             await executor.cancelOrder(order.orderId, order.exchange);
-            Log.log(`[order] cancelAnyRestingLimitSell: cancelled resting limit sell ${order.orderId} for ${tsym} (${userId}) ahead of a force-close`);
+            Log.log(`[order] ${what}: cancelled resting limit ${kind} ${order.orderId} for ${tsym} (${userId})`);
         } catch (e) {
             if (e instanceof OrderAlreadyFilledError) {
                 // e.filledQuantity is the broker-confirmed actual fill - may
@@ -512,11 +515,11 @@ async function cancelAnyRestingLimitSell(executor: BrokerExecutor, userId: strin
                 // docs/status/gaps.md's "Partial-fill accounting" entry.
                 filledQty += e.filledQuantity;
                 racedFill.push(order.orderId);
-                Log.log(`[order] cancelAnyRestingLimitSell: ${order.orderId} (${tsym}, ${userId}) already filled qty=${e.filledQuantity}/${order.quantity} - excluding filled portion from force-close`);
+                Log.log(`[order] ${what}: ${order.orderId} (${tsym}, ${userId}) already filled qty=${e.filledQuantity}/${order.quantity}${action === 'Sell' ? ' - excluding the filled portion' : ''}`);
             } else {
                 cancelFailed = true;
                 error = errorText(e);
-                Log.log(`[order] cancelAnyRestingLimitSell: cancel failed for ${order.orderId} (${tsym}, ${userId}) - proceeding with force-close anyway:`, e);
+                Log.log(`[order] ${what}: cancel of the resting ${kind} failed for ${order.orderId} (${tsym}, ${userId}):`, e);
             }
         }
     }
