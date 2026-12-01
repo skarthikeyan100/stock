@@ -109,3 +109,10 @@ Last reviewed commit: `3e5b9de`; fixes are in `52d6366`. Next: one high-effort r
 ## High-effort review of the parked-Sell / cancel / demo-lease area - 2026-11-24
 `/code-review high 851f7fc..HEAD` on bookkeeping.ts, orderProcess.ts, BrokerExecutor.ts, attachProtection.ts, streams.ts, demoLease.ts: 7 findings, all FIXED in `0637868`: no re-park of an already-booked Sell; parked Sells persisted in Mongo `unresolvedSells` and reloaded at startup; failed second post-cancel read keeps the order tracked (listeners silenced); already-gone GTT treated as deleted (message match, Kite wording unverified); unresolvedFillsTick uses guardedInterval; the automatic parked-Sell sync passes skipImpliedCloses and writes no eodReconcileRuns marker (POST /sync unchanged); demo unsubscribe failure merges instead of overwriting. tsc clean, 126/126, run once at the end. No test for the skipImpliedCloses path (no harness for eodRepairBroker).
 Last reviewed commit: `52d6366`; fixes in `0637868`.
+
+## Third-round full review - 2026-12-01
+Report only, range `52d6366..53e3d8e` (151 commits, includes 0637868). All 17 chunks in `CR3-PROGRESS.md` are DONE: 1 high, 6 medium, 19 low, none fixed.
+Findings ranked in `CR3-SUMMARY.md`, details in `CR3-C1.md` ... `CR3-C17.md`. Tests were checked only where they could hide behaviour (C17, targeted); the
+limits of the coverage are listed in the summary. Uncommitted work looked at: `config.yml`, `CLAUDE.md`, strategy state dotfiles. Commit 5864008 on top of
+the range was not reviewed.
+Last reviewed commit: `53e3d8e`. No fixes yet.
