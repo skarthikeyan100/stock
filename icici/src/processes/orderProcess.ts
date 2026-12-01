@@ -1435,6 +1435,15 @@ async function loadUserLimits() {
 // (or approve a duplicate entry). null once nothing is in flight.
 let reconcileInFlight: Promise<void> | null = null;
 
+// A row restored from Mongo alone carries its cost as the last price until a tick arrives (none does while its strategy is disabled): it is priced
+// from a tick or an ANT quote (spaced calls, markPrice.ts), so open P&L and a GTT placed for it do not read the position as flat.
+async function seedRestoredPrices(): Promise<void> {
+    const rows = bookkeeping.trades.filter((t) => t.token && t.lastTradePrice === t.price);
+    if (rows.length === 0) return;
+    const marks = await markPrices(rows.map((t) => ({ user: t.user, tsym: t.tsym, token: t.token, price: t.price, lastTradePrice: t.lastTradePrice })), 5_000 + rows.length * 2_000);
+    marks.forEach((m, i) => { if (m.live && m.price > 0 && rows[i].lastTradePrice === rows[i].price) rows[i].lastTradePrice = m.price; });
+}
+
 // The startup restore from Mongo (see startOrderProcess) and any later 'restoreFromMongo' run. It takes the reconcileInFlight gate so
 // openTrades / canPlaceOrder / squareOff wait for it instead of reading `trades` half-built.
 let mongoRestoreRun: Promise<MongoRestoreResult> | null = null;
@@ -1442,6 +1451,7 @@ function runMongoRestore(context: string): Promise<MongoRestoreResult> {
     const run = bookkeeping.restoreOpenTradesFromMongo().then((r) => {
         exitMonitor.reconcileFromTrades(bookkeeping.trades);
         Log.log(`[order] restore from Mongo (${context}): ${r.ok ? `ok, ${r.restored} trade(s)` : `FAILED - ${r.error}`}`);
+        void seedRestoredPrices().catch((e) => Log.log('[order] pricing the restored positions failed (they show their cost until a tick):', e?.message ?? e));
         return r;
     });
     mongoRestoreRun = run;

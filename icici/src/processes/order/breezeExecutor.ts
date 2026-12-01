@@ -21,6 +21,7 @@ import { estimateOptionPricesBatch } from './antExecutor';
 import { setPendingBreezeLimitOrderPrice, trackPendingBreezeLimitOrder, untrackPendingBreezeLimitOrder, pendingBreezeOrderExchange, findPendingOrdersForSymbol as findPendingBreezeOrdersForSymbol, beginCancelOfBreezePendingLimitOrders, endCancelOfBreezePendingLimitOrders, silenceListenersOfBreezePendingLimitOrders, breezeRestingSells, awaitBreezeBuy } from './breezePendingLimitOrders';
 import { roundToTick } from '../../util/tick';
 import { orderPriceOf } from './orderPrice';
+import { markNotPlaced } from '../../util/notPlaced';
 import { fillWaitPlan, pushOrPause, BUY_FILL_WAIT } from '../../util/fillWait';
 import { crossCheckQuote } from '../../util/quoteCrossCheck';
 import { calendarDayUtc } from '../../util/expirySkip';
@@ -340,11 +341,14 @@ async function getBreezeSpot(index: 'NIFTY' | 'SENSEX'): Promise<number> {
     return ltp;
 }
 
+// Checked before any order call, so a refusal here means nothing was sent: it is marked as definitely not placed and the caller may try again.
+async function requireBreezeSession(): Promise<void> {
+    if (!(await Breeze.getInstance().hasValidSession())) throw markNotPlaced(new Error('Breeze session not active - complete /breeze/login first.'));
+}
+
 export async function buyIndexOnBreeze(req: BuyIndexOnBreezeRequest): Promise<Trade> {
     const breeze = Breeze.getInstance();
-    if (!(await breeze.hasValidSession())) {
-        throw new Error('Breeze session not active - complete /breeze/login first.');
-    }
+    await requireBreezeSession();
 
     const optionType: 'CE' | 'PE' = req.right === CALL ? 'CE' : 'PE';
     const index = req.index === 'SENSEX' ? 'SENSEX' : 'NIFTY';
@@ -764,9 +768,7 @@ export async function cancelOrderOnBreeze(orderId: string, exchange?: OptionExch
 // every other executor's buy().
 export async function buyResolvedOnBreeze(request: BuyRequest): Promise<Trade> {
     const breeze = Breeze.getInstance();
-    if (!(await breeze.hasValidSession())) {
-        throw new Error('Breeze session not active - complete /breeze/login first.');
-    }
+    await requireBreezeSession();
     const contract = await BreezeContractMaster.getInstance().findByToken(request.brokerToken);
     if (!contract) {
         throw new Error(`Breeze contract master has no record for token ${request.brokerToken}`);
@@ -839,7 +841,7 @@ function parseTsym(tradingSymbol: string): { shortName: string; expiryDate?: str
 // live option ticks and LegManager's legsByToken map are keyed by ANT's token.
 export async function marketBuyBareOnBreeze(userId: string, tradingSymbol: string, antToken: string, quantity: number, _exchange: 'NFO' | 'BFO' = 'NFO', maxCost?: number): Promise<Trade> {
     const breeze = Breeze.getInstance();
-    if (!(await breeze.hasValidSession())) throw new Error('Breeze session not active - complete /breeze/login first.');
+    await requireBreezeSession();
     const contract = await resolveBreezeContract(tradingSymbol, antToken);
     const buyPrice = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: antToken, exchange: contract.exchange as 'NFO' | 'BFO', broker: 'breeze' });
     quantity = fitToBudget(tradingSymbol, quantity, buyPrice, maxCost);
@@ -895,7 +897,7 @@ export async function marketSellBareOnBreeze(userId: string, tradingSymbol: stri
 // entry from anywhere outside this function and the equivalent kite/ant/prism functions.
 export async function enterShortOnBreeze(userId: string, tradingSymbol: string, antToken: string, quantity: number, _exchange: 'NFO' | 'BFO' = 'NFO'): Promise<Trade> {
     const breeze = Breeze.getInstance();
-    if (!(await breeze.hasValidSession())) throw new Error('Breeze session not active - complete /breeze/login first.');
+    await requireBreezeSession();
     const contract = await resolveBreezeContract(tradingSymbol, antToken);
     const sellPrice = await orderPriceOf({ side: 'SELL', tsym: tradingSymbol, token: antToken, exchange: contract.exchange as 'NFO' | 'BFO', broker: 'breeze' });
     Log.log(`[order] [BUTTERFLY] Short-entry (sell-to-open) ${tradingSymbol} qty=${quantity} @ ${sellPrice} (limit at the best offer) for ${userId}`);
@@ -922,7 +924,7 @@ export async function enterShortOnBreeze(userId: string, tradingSymbol: string, 
 // so bookkeeping's long-only Buy branch never mistakes this for a new long position.
 export async function buyToCloseOnBreeze(userId: string, tradingSymbol: string, antToken: string, quantity: number, _exchange: 'NFO' | 'BFO' = 'NFO'): Promise<Trade> {
     const breeze = Breeze.getInstance();
-    if (!(await breeze.hasValidSession())) throw new Error('Breeze session not active - complete /breeze/login first.');
+    await requireBreezeSession();
     const contract = await resolveBreezeContract(tradingSymbol, antToken);
     const buyPrice = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: antToken, exchange: contract.exchange as 'NFO' | 'BFO', broker: 'breeze' });
     Log.log(`[order] [BUTTERFLY] Buy-to-close ${tradingSymbol} qty=${quantity} @ ${buyPrice} (limit at the best bid) for ${userId}`);
@@ -966,7 +968,7 @@ export async function getLiveNetQuantity(tradingSymbol: string): Promise<number>
 // blocking here would hang LegManager's opLock indefinitely.
 export async function placeLimitBuyBareOnBreeze(userId: string, tradingSymbol: string, antToken: string, quantity: number, price: number, _exchange: 'NFO' | 'BFO' = 'NFO'): Promise<{ orderId: string }> {
     const breeze = Breeze.getInstance();
-    if (!(await breeze.hasValidSession())) throw new Error('Breeze session not active - complete /breeze/login first.');
+    await requireBreezeSession();
     const contract = await resolveBreezeContract(tradingSymbol, antToken);
     Log.log(`[order] Bare Breeze limit buy ${tradingSymbol} qty=${quantity} price=${price} for ${userId}`);
     const { orderId } = await placeLimitOptionOrder(contract, 'buy', quantity, price);
@@ -981,7 +983,7 @@ export async function placeLimitBuyBareOnBreeze(userId: string, tradingSymbol: s
 // pollPendingBreezeLimitOrders.
 export async function placeLimitSellBareOnBreeze(userId: string, tradingSymbol: string, antToken: string, quantity: number, price: number, _exchange: 'NFO' | 'BFO' = 'NFO'): Promise<{ orderId: string; quantity: number }> {
     const breeze = Breeze.getInstance();
-    if (!(await breeze.hasValidSession())) throw new Error('Breeze session not active - complete /breeze/login first.');
+    await requireBreezeSession();
     const contract = await resolveBreezeContract(tradingSymbol, antToken);
     quantity = await neverShortSellable({ ...ownerFields('breeze', tradingSymbol, userId),
         label: `${tradingSymbol} (${userId}, Breeze)`, quantity, livePosition: () => getLiveNetQuantity(tradingSymbol),
@@ -1097,7 +1099,7 @@ function manualBuyExits(userId: string, targetPoints?: number, stopLossPoints?: 
 
 async function enterManualBreezeBuy(userId: string, contract: FnoRecord, requestedQuantity: number | undefined, targetPoints: number | undefined, stopLossPoints: number | undefined, mirror?: MirrorHook, contractorBudget?: { amount: number; strict?: boolean }): Promise<Trade> {
     const breeze = Breeze.getInstance();
-    if (!(await breeze.hasValidSession())) throw new Error('Breeze session not active - complete /breeze/login first.');
+    await requireBreezeSession();
     const tsym = tsymFor(contract);
     const { bestAsk } = await breezeQuoteWithCrossCheck(contract);
     if (!(bestAsk > 0)) throw new Error(`Breeze quote unavailable for ${tsym} - manual buy not placed`);

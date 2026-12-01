@@ -421,17 +421,26 @@ class Breeze {
 
     private sessionValidity = new SessionValidityCache();
 
+    // The check is a read, so one failed answer is asked again after a moment before the session counts as inactive (live 2026-11-06 13:50: a buy
+    // was refused during a data-socket reconnect although the session was fine).
+    private sessionRecheckMs = 1_500;
     async hasValidSession(): Promise<boolean> {
-        try {
-            await this.ensureSessionRestored();
-            if (!this.apiSession) return false;
-            if (this.sessionValidity.isValid(this.apiSession)) return true;
-            await this.getCustomerDetails();
-            this.sessionValidity.markValid(this.apiSession);
-            return true;
-        } catch {
-            this.sessionValidity.invalidate();
-            return false;
+        for (let attempt = 1; ; attempt++) {
+            try {
+                await this.ensureSessionRestored();
+                if (!this.apiSession) return false;
+                if (this.sessionValidity.isValid(this.apiSession)) return true;
+                await this.getCustomerDetails();
+                this.sessionValidity.markValid(this.apiSession);
+                return true;
+            } catch (e: any) {
+                this.sessionValidity.invalidate();
+                if (attempt >= 2) {
+                    Log.log(`[Breeze] session check failed twice: ${e?.message ?? e}`);
+                    return false;
+                }
+                await new Promise((r) => setTimeout(r, this.sessionRecheckMs));
+            }
         }
     }
 
