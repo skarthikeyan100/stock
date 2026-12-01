@@ -935,6 +935,7 @@ export abstract class LimitEntryStrategy extends Strategy {
         const carried = this.state.carried; // a reset starts today's cycle again; it does not erase what earlier days left unresolved
         this.state = { day: localDayKey(), keys: [], legs: {}, sellIdsTracked: true, seenSells: [], ...(carried ? { carried } : {}) };
         this.loaded = true;
+        this.retry.clear(); // no back-off from before the reset
         this.save();
     }
 

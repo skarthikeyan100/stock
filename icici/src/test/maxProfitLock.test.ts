@@ -64,6 +64,12 @@ function addLeg(s: any, id: string, o: any = {}) {
 }
 const sellFill = (leg: any, qty: number, price: number) => Object.assign(new Trade(), { tsym: leg.tsym, token: leg.token, action: 'Sell', quantity: qty, price, broker: 'breeze' });
 const nifty = () => Object.assign(new NiftyQuote(), { ltp: 25000 });
+// Ends the backoff of a refused trip sell: TripGuard's own timer and the shared retry rule's (util/brokerRetry.ts).
+function elapse(s: any, legId: string) {
+    s.tripGuard['failures'].get(legId).next = 0;
+    const shared = s.tripGuard['retry']['keys'].get(legId);
+    if (shared) shared.at = 0;
+}
 
 (async () => {
     console.log('clearPrice');
@@ -189,9 +195,9 @@ const nifty = () => Object.assign(new NiftyQuote(), { ltp: 25000 });
         leg.lastLtp = 124; // the LTP drifts down but the sell (119.70) is still at/below the market: stays
         await s.closeAllLegs('MAX PROFIT');
         assert(calls.length === nf, 'LTP 124: resting 119.70 is still marketable, no churn');
-        leg.lastLtp = 110; // the market fell under the resting sell: re-priced to the new floor
+        leg.lastLtp = 110; // the market fell under the lock sell: it stays where it is (a lock sell never moves lower, 2026-12-01)
         await s.closeAllLegs('MAX PROFIT');
-        assert(limitSells().length === 2 && limitSells()[1].price === tripFloor(110) && of('cancelRestingLimitSells').length === 1, `market fell under it: cancelled and re-placed @${tripFloor(110)}`);
+        assert(calls.length === nf && leg.sellPrice === 119.7 && leg.lockPrice === 119.7, `market fell under it: the lock sell stays @119.7: ${JSON.stringify(limitSells())}`);
 
         console.log('clearPrice above the market floor: rests at clearPrice as before');
         calls = [];
@@ -215,10 +221,10 @@ const nifty = () => Object.assign(new NiftyQuote(), { ltp: 25000 });
         assert(limitSells().length === 1 && leg.sellQty === 0, 'first attempt refused, leg still open and unsold');
         for (let i = 0; i < 5; i++) await s.closeAllLegs('MAX PROFIT');
         assert(limitSells().length === 1, 'passes within the backoff place nothing (no call storm)');
-        s.tripGuard['failures'].get(leg.id).next = 0; // the 5 s backoff elapsed
+        elapse(s, leg.id); // the 10 s backoff elapsed
         await s.closeAllLegs('MAX PROFIT');
         assert(limitSells().length === 2 && limitSells()[1].price === tripFloor(126, 1), `retry at the tighter floor ${tripFloor(126, 1)}`);
-        s.tripGuard['failures'].get(leg.id).next = 0;
+        elapse(s, leg.id);
         await s.closeAllLegs('MAX PROFIT');
         assert(limitSells().length === 3 && limitSells()[2].price === 126 && leg.sellQty === 65 && leg.sellPrice === 126, 'third attempt at the LTP rests');
         (OrderClient as any).getInstance = () => fake;

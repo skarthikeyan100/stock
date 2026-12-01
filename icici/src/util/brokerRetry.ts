@@ -84,6 +84,8 @@ export class BrokerRetry {
         if (s) brokers.get(s.broker)?.waiting.delete(`${this.id}:${key}`);
         this.keys.delete(key);
     }
+    /** Every key of this loop owner starts fresh (an operator's reset): the next attempt of each is a first attempt again. */
+    clear(): void { for (const key of [...this.keys.keys()]) this.forget(key); }
 
     /** May `key` be tried now? Ask immediately before the attempt: on a paused broker a true answer uses up the probe. */
     due(key: string, urgent = false, now = Date.now()): boolean {

@@ -750,6 +750,7 @@ export class LegManager {
         Log.log(`[${this.deps.ownerType}] new trading day ${today} (was ${this.activeDay}) - clearing yesterday's capital/profit/loss/EOD latches`);
         this.activeDay = today;
         this.capitalGateTripped = false;
+        this.sellRetry.clear(); // no sell back-off from before the reset
         this.maxProfitTripped = false;
         this.maxLossTripped = false;
         this.lossInvestmentCutTotal = 0;

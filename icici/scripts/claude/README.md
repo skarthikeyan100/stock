@@ -6,3 +6,4 @@ Run from the repo root.
 | File | Description |
 |---|---|
 | `non-platform-fills.js` | Lists today's non-platform (manual / hand-placed) fills per broker, contract and side, and each broker's sell-minus-buy cash over all fills; read-only, needs the processes running and `dist/` built. `node scripts/claude/non-platform-fills.js` |
+| `isolated-test.sh` | Runs compiled tests in a sandbox (no network, private `/tmp`, writes to the repo discarded), so they cannot touch live Mongo, sockets, `config.yml` or state files. `scripts/claude/isolated-test.sh <testName>...` after `npx tsc` |

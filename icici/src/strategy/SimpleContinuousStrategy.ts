@@ -1499,6 +1499,7 @@ export default class SimpleContinuousStrategy extends Strategy {
         this.state.rootNoFunds = false;
         this.save();
         this.manualReview = false;
+        this.brokerRetry.clear(); // a reset re-arms at once: no back-off from before it holds the next order
         if (!this.rootInFlight) this.entering = false; // a root buy still waiting for its fill keeps the slot
         this.busy.clear();
         if (this.enabled) void this.settlePendingHedges(true); // a reset after a human looked: resolve the recorded unconfirmed hedge buys against the broker now (disabled: no order action)

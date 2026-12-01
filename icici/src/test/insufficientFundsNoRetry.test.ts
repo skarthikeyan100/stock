@@ -95,9 +95,14 @@ const tick = (ltp: number) => Object.assign(new OptionQuote(), { token: 'CE25100
 const fill = (price: number) => Object.assign(new Trade(), { tsym: 'N25100CE', token: 'CE25100', action: 'Sell', quantity: 65, price, broker: 'kite' });
 const alerts = () => logs.filter((m) => m.includes('ALERT') && /insufficient funds/i.test(m) && m.includes('not retried')).length;
 const reset = (error: string | null) => { buys = 0; buyError = error; liveQty = 0; cancelFails = false; logs.length = 0; };
+// Ends every back-off of the shared retry rule (util/brokerRetry.ts).
+function expireBackoff(s: any) {
+    for (const k of s.brokerRetry['keys'].values()) k.at = 0;
+}
 // Runs every retry path there is: the leg's own ticks and the Nifty-tick retry, with the throttles expired.
 async function drive(s: any) {
     for (let i = 0; i < 3; i++) {
+        expireBackoff(s);
         await s.processOptionQuote(tick(135));
         s.lastWaitingHedgeRetry = 0;
         await s.retryWaitingHedges();
@@ -197,7 +202,7 @@ async function drive(s: any) {
         reset(`${NOT_PLACED_TAG} Too many requests`);
         s = make(Cls);
         s.direction = async () => 'CE';
-        for (let i = 0; i < 3; i++) await s.processNiftyQuote(nifty());
+        for (let i = 0; i < 3; i++) { expireBackoff(s); await s.processNiftyQuote(nifty()); }
         assert(buys === 3, `retried (${buys})`);
 
         console.log('unconfirmed root funds rejection, nothing bought: not retried');

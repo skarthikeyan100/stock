@@ -28,6 +28,7 @@ const fake: any = new Proxy({}, {
             case 'getOptionLtp': return optionLtp;
             case 'getOrderPrice': return { price: optionLtp, bid: optionLtp, ask: optionLtp, ltp: optionLtp, spread: 0 };
             case 'attachProtection': return { mode: 'gtt' };
+            case 'getPendingSells': return []; // no calculated-stop sell resting
             case 'cancelRestingLimitSells': return { cancelFailed: false, filledQty: 0 };
             case 'cancelRestingLimitBuys': return { cancelFailed: false, filledQty: 0 };
             default: return {};

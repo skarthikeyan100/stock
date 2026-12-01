@@ -181,6 +181,7 @@ function make<T>(Cls: new (id: string) => T, cfg: any): any {
     assert(count('cancelRestingLimitBuys') === 1 && count('getLiveQuantity') === 1, 'the broker is asked: resting buy cancelled, live position read');
     assert(root.hedged === false && sc.s.manualReview === false, 'cancelled with 0 filled -> hedge flag cleared, no manual review');
     buyMode = 'ok';
+    for (const k of (sc.s as any).brokerRetry['keys'].values()) k.at = 0; // the shared retry back-off (util/brokerRetry.ts) elapsed
     await sc.s.processOptionQuote(Object.assign(new OptionQuote(), { token: 'CE23900', ltp: 169 }));
     assert(root.hedged === true && Object.values<any>(sc.s.state.legs).some((l) => l.role === 'hedge' && l.right === 'PE'), 'the next tick retries and buys the PE hedge');
 

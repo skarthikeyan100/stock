@@ -130,6 +130,8 @@ function setConfig(overrides: Record<string, any> = {}) {
         logEnabled: false,
     };
     configService.config.strategies = [{ ...base, ...overrides }];
+    // The live config.yml's global rupee limit must not trip in the middle of a scenario.
+    delete (configService.config.settings as any).maxProfit;
 }
 
 // --- Test helpers ---
@@ -401,7 +403,7 @@ async function testDeferredRootRefillPromotesWhenNestedClears() {
 }
 
 async function testCapitalCapBlocksSpawnUntilFreed() {
-    console.log('\n--- Test 10: Capital cap blocks a spawn until capital frees up ---');
+    console.log('\n--- Test 10: Capital cap blocks a spawn until reset() ---');
     setConfig({ maxInvestment: 65 * 150 }); // exactly T1's own investment, no headroom
     installMock();
     const s = newStrategy();
@@ -416,11 +418,13 @@ async function testCapitalCapBlocksSpawnUntilFreed() {
     assert(!root.childByLevel.has(1), 'level 1 slot left free after capital block');
     assert(mock.buyContractCalls.length === buysBeforeAttempt, 'no buy order placed while blocked');
 
-    // Capital frees up
+    // Capital frees up: the gate is a one-way latch (LegManager.capitalCheck), so nothing is bought until reset()
     configService.config.strategies[0].maxInvestment = 10_000_000;
     await s.processOptionQuote(mockOptionQuote(root.token, 140)); // retry same tick condition
 
-    assert(legs(s).size === 2, 'spawn succeeds once capital is available');
+    assert(legs(s).size === 1 && mock.buyContractCalls.length === buysBeforeAttempt, 'the capital gate stays latched after capital is available');
+    s.reset();
+    assert((await s.legManager.capitalCheck(130, 80, 'after reset')) === true, 'reset() releases the capital gate');
 }
 
 async function testSpawnQuantityModeExplicitOne() {
