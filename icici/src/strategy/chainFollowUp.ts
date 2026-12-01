@@ -31,3 +31,16 @@ export function lostFollowUp(legs: ChainLeg[]): LostFollowUp | null {
     const same = leg.soldValue / leg.soldQty > leg.entry;
     return { leg, same, firstOrderProfit: leg.role === 'root' && !leg.added && same };
 }
+
+/**
+ * The newest closed leg the strategy was selling itself (`exiting`: slDistance / sellDrift) whose follow-up never ran: a restart between the sell and its
+ * fill event, so a reconcile booked it. Only a whole platform-booked close counts. The caller decides whether the chain needs it (never hedged, or nothing
+ * else is live) and clears the flags.
+ */
+export function lostExitFollowUp(legs: (ChainLeg & { exiting?: boolean })[]): LostFollowUp | null {
+    const sold = legs.filter((l) => l.exiting && l.status === 'closed' && !l.restarted && !l.pendingHedge && !l.hedgeWaiting && l.qty > 0 && l.soldQty >= l.qty && l.soldValue > 0);
+    if (sold.length === 0) return null;
+    const leg = sold.reduce((a, b) => (seq(b.id) > seq(a.id) ? b : a));
+    const same = leg.soldValue / leg.soldQty > leg.entry;
+    return { leg, same, firstOrderProfit: leg.role === 'root' && !leg.added && !leg.hedged && same };
+}

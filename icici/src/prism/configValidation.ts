@@ -434,6 +434,10 @@ export function validateConfigFile(parsed: any): string[] {
             const g = parsed.settings?.maxProfit;
             if (!(typeof g === 'number' && Number.isFinite(g) && g > 0)) errors.push(`${s.type}.maxProfit is not set in the block and settings.maxProfit is not a positive number of rupees`);
         }
+        // sellDrift (points): a leg is sold at market once its resting sell is that far above its price. Absent = off; a typo must not silently disable it.
+        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy' || s.type === 'ExperimentalScaledStrategy') && s.sellDrift !== undefined && s.sellDrift !== null && !(isNum(s.sellDrift) && s.sellDrift > 0)) {
+            errors.push(`${s.type}.sellDrift must be a positive number of option points (got ${JSON.stringify(s.sellDrift)})`);
+        }
         for (const field of requiredByType[s.type] ?? []) {
             if (!isNum(s[field])) errors.push(`${s.type}.${field} is required for an enabled strategy (got ${JSON.stringify(s[field])})`);
         }

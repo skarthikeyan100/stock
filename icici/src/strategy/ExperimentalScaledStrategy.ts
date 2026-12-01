@@ -14,7 +14,7 @@
 //      of a right in a cycle, and a buy of a right whose newest leg closed at a loss or outside the platform, keep the ScaledHedgedStrategy formula
 //      (initialQuantity + drop / priceDiff * initialQuantity) on the leg being hedged.
 //   NO STOP and NO ADD MODE: the class sells at entry + priceDiff through the resting sell and re-buys exactly like ScaledHedgedStrategy; `slDistance` has no
-//      effect here.
+//      effect here. `sellDrift` (ScaledHedgedStrategy rule H) applies: a leg whose resting sell is that many points above its price is sold at market.
 //
 import { NonFiniteAlert, profitTotalOf, shouldTrip } from './finiteGuard';
 import * as fs from 'fs';
@@ -30,7 +30,8 @@ import { isUnconfirmedBuyError } from './LegManager';
 import { resolveUnconfirmedBuy as resolveUnconfirmedBuyShared, UnconfirmedBuyResolution, holdTickBriefly, buyStillWaiting, cancelBuysInFlight } from './unconfirmedBuy';
 import { bookPlatformSoldLegs } from './platformSells';
 import { carryOver, reportCarried, CarriedBatch, CarriedInput } from './dayRollover';
-import { lostFollowUp } from './chainFollowUp';
+import { lostFollowUp, lostExitFollowUp } from './chainFollowUp';
+import { LegExits, ExitHost, pointsRule, sellDriftReason } from './legExit';
 import { isInsufficientFunds } from './insufficientFunds';
 import { fetchOpenTradesWithRetry, heldQuantity } from './openTrades';
 import { registerTrade, unregisterTrade } from '../processes/strategies/tokenRouter';
@@ -145,6 +146,8 @@ export interface SimpleLeg {
     restarted?: boolean;    // the FIRST order (root) closed at a profit with no hedge bought: no same-direction re-buy, the contract selection runs again for a new root
     added?: boolean;        // a later buy of the same contract was added to this leg (blended entry); the leg is no longer a never-hedged first order
     lastLtp?: number;       // last option tick (in memory use only; refreshed by ticks)
+    yielded?: boolean;      // closed with nothing bought after it because the contract its follow-up would buy already had an open leg
+    exiting?: boolean;      // an exit sell by a price rule went out and the follow-up has not run yet (legExit.ts; read by reconcile after a restart)
     // The hedge buy (or the add buy `addToLegId`) of this leg was UNCONFIRMED (timeout / cancel failed / broker unreadable) and may be live. `hedged` stays
     // true meanwhile (no second buy), every buy of the strategy waits, and the record is settled against the broker (cancelled with 0 filled -> `hedged`
     // cleared, retried; filled or part filled -> the fill is adopted, never bought again). Persisted, so it survives a restart.
@@ -191,6 +194,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
     private settlingRoot = false;
     private lastRootSettle = 0;
     private lastSellAttempt = new Map<string, number>();
+    private exits = new LegExits(); // market exits by a price rule (in-memory throttle only: the fill event closes the leg)
     private lastEodAttempt = 0;
     private checkingFlat = false;
     private lastFlatCheck = 0;
@@ -540,7 +544,13 @@ export default class ExperimentalScaledStrategy extends Strategy {
     // Not while disabled or stopped (max-profit trip / EOD): the leg is then picked up by the first reconcile that finds the strategy enabled and running.
     private scheduleLostFollowUp(): void {
         if (!this.enabled || this.isStopped()) return;
-        const lost = lostFollowUp(Object.values(this.state.legs));
+        const legs = Object.values(this.state.legs);
+        // A leg an exit rule was selling when the process restarted: its follow-up runs if it was never hedged, or if nothing else is live (the chain
+        // would die behind the one-root gate).
+        const exit = lostExitFollowUp(legs);
+        const dead = !!exit && (!exit.leg.hedged || (!(exit.leg as SimpleLeg).noFunds && this.chainDead(exit.leg as SimpleLeg)));
+        for (const l of legs) if (l.status === 'closed') l.exiting = undefined;
+        const lost = lostFollowUp(legs) ?? (dead ? exit : null);
         if (!lost) return;
         const leg = lost.leg as SimpleLeg;
         if (lost.firstOrderProfit) {
@@ -548,6 +558,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
             leg.restarted = true;
             Log.log(`${this.tag} ALERT: reconcile: ${leg.tsym} (${leg.id}) closed at a profit with no hedge and its follow-up was never run - no same-direction re-buy, the contract selection runs again for a new root`);
         } else {
+            leg.hedged = false;
             leg.hedgeWaiting = true;
             leg.hedgeSame = lost.same;
             Log.log(`${this.tag} ALERT: reconcile: ${leg.tsym} (${leg.id}) closed by the platform's own sell (${leg.soldQty} @ ${(leg.soldValue / leg.soldQty).toFixed(2)}, entry ${leg.entry.toFixed(2)}) with its follow-up never run - the hedge is queued (hedgeWaiting): the ${lost.same ? 'same' : 'opposite'} right is bought from the next Nifty ticks (a reconcile places no order)`);
@@ -929,6 +940,9 @@ export default class ExperimentalScaledStrategy extends Strategy {
         if (this.isStopped()) return;
         await this.checkMaxProfit();
         if (this.isStopped()) return;
+        if (this.exits.awaiting(leg)) return; // an exit sell is out: nothing else until its fill is booked
+        const why = sellDriftReason(leg, quote.ltp, pointsRule(this.cfg()?.sellDrift));
+        if (why) { await this.exits.run(this.exitHost(), leg, why); return; }
         // A leg whose sell never got placed (placement failed, or a restart found none resting) is retried.
         if (leg.sellQty === 0 && !this.busy.has(leg.id) && Date.now() - (this.lastSellAttempt.get(leg.id) ?? 0) > SELL_RETRY_MS) {
             await this.placeSell(leg);
@@ -939,6 +953,16 @@ export default class ExperimentalScaledStrategy extends Strategy {
             await this.hedge(leg, 'adverse move');
         }
     };
+
+    // sellDrift (legExit.ts): the leg is closed at market once its resting sell is that many points above its price. The leg stays open until the
+    // sell's fill event closes it, then the normal follow-up of a closed leg runs.
+    private exitHost(): ExitHost<SimpleLeg> {
+        return {
+            userId: this.userId, tag: this.tag, broker: this.broker(), cancelBroker: this.brokerOrKite(), busy: this.busy, retryMs: SELL_RETRY_MS,
+            openLegs: () => this.openLegs(), mayContinue: () => this.enabled && !this.isStopped(), save: () => this.save(),
+            closeIfNotHeld: (leg, e) => this.closeIfNotHeld(leg, e), waitCovered: (leg, quantity) => this.waitCovered(leg, quantity),
+        };
+    }
 
     // ---- hedge ----
 
@@ -1063,13 +1087,19 @@ export default class ExperimentalScaledStrategy extends Strategy {
     }
 
     private async runHedge(leg: SimpleLeg, reason: string, same: boolean): Promise<void> {
-        if (leg.hedged || this.busy.has(leg.id) || !this.enabled || this.buysBlocked() || this.isStopped()) return;
+        if (leg.hedged || this.busy.has(leg.id) || !this.enabled || this.isStopped()) return;
+        if (this.buysBlocked()) {
+            // A closed leg gets no option ticks: its follow-up waits for the Nifty-tick retry instead of being lost.
+            if (leg.status === 'closed' && !leg.hedgeWaiting) { leg.hedgeWaiting = true; leg.hedgeSame = same; this.save(); }
+            return;
+        }
         const right = same ? leg.right : opposite(leg.right);
         const fixed = this.state.pair?.[right];
         const openSame = fixed ? this.openLegs().find((l) => l.token === fixed.token) : undefined; // the fixed contract's leg is open: the buy is ADDED to it
         if (same && openSame) {
             // Scaled (G): the same contract already has an open leg: no re-buy.
             leg.hedged = true;
+            if (leg.status === 'closed') leg.yielded = true;
             this.save();
             Log.log(`${this.tag} no re-buy of ${openSame.tsym} after ${leg.tsym} (${reason}): that contract already has an open leg`);
             return;
@@ -1084,6 +1114,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
                 // A closed leg has nothing left to protect, and the open leg of that contract already is the position: nothing follows it.
                 leg.hedged = true;
                 leg.hedgeWaiting = false;
+                leg.yielded = true; // the open leg carries the chain on: when it closes, its own parent link to this leg does not end it (chainDead)
                 this.save();
                 Log.log(`${this.tag} no add to ${openSame.tsym} for ${leg.tsym} (${reason}): that contract already has an open leg (one leg per contract per cycle)`);
                 return;
@@ -1199,7 +1230,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
         const orderId = trade.brokerOrderId ? String(trade.brokerOrderId) : undefined;
         // An order already booked (closeGone / reconcile booked it from the order process's own record) is not booked again.
         if (orderId && this.state.sellIdsTracked && (this.state.seenSells ?? []).includes(orderId)) return undefined;
-        const leg = this.legByToken(String(trade.token), trade.tsym);
+        const leg = this.exits.soldLeg(this.openLegs(), String(trade.token), trade.tsym) ?? this.legByToken(String(trade.token), trade.tsym);
         if (!leg) return undefined;
         const qty = Number(trade.quantity);
         if (!(qty > 0)) return undefined;
@@ -1242,6 +1273,8 @@ export default class ExperimentalScaledStrategy extends Strategy {
     // What follows a leg that just closed: the max-profit check, then the hedge / re-entry.
     private async afterLegClosed(leg: SimpleLeg): Promise<void> {
         const avgSell = leg.soldValue / leg.soldQty;
+        // Closed: the exit that sold it may still hold its slot (the fill arrives before that call returns) and must not swallow the follow-up.
+        this.busy.delete(leg.id);
         await this.checkMaxProfit();
         if (this.isStopped()) return;
         // Closed at a profit: follow the direction (buy the same right again); closed at a loss: buy the opposite right. An adverse-move
@@ -1255,7 +1288,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
             leg.restarted = true;
             this.save();
             Log.log(`${this.tag} first order ${leg.tsym} closed at a profit with no hedge: no same-direction re-buy, the contract selection runs again for a new root`);
-        } else if (!leg.hedged) await this.hedge(leg, 'target met', same);
+        } else if (!leg.hedged) await this.hedge(leg, same ? 'target met' : 'closed at a loss', same);
         else if (!leg.restarted && !leg.noFunds && this.chainDead(leg)) {
             // The chain's last leg closed carrying a stale `hedged` flag (a hedge buy that was cancelled unfilled left it true with no hedge leg; same defect as
             // SimpleContinuousStrategy 2026-11-25 Breeze). Nothing is open, waiting or in flight and no leg follows this one: clear the flag and hedge from it now
@@ -1265,13 +1298,20 @@ export default class ExperimentalScaledStrategy extends Strategy {
             Log.log(`${this.tag} ${leg.tsym} closed as the last leg of the chain with a stale hedged flag and nothing open: continuing the cycle from it`);
             await this.hedge(leg, same ? 'target met' : 'stop loss', same);
         }
+        if (leg.exiting) { leg.exiting = undefined; this.save(); } // the follow-up has run
     }
 
-    // No open leg, no hedge waiting or in flight, nothing bought after this leg (no leg has it as parent) and no hedge buy being placed: nothing could ever place another order.
+    // No open leg, no hedge waiting or in flight, no leg bought after this one that still carries the chain, and no hedge buy being placed: nothing could ever
+    // place another order. A leg bought after it that handed the chain to an open leg (`yielded`, and whatever led only to such legs) does not carry it.
     private chainDead(leg: SimpleLeg): boolean {
         if (this.openLegs().length > 0 || this.pendingSides.size > 0 || this.busy.size > 0 || this.hedging.size > 0 || this.entering || !!this.state.pendingRoot) return false;
         const all = Object.values(this.state.legs);
-        if (all.some((l) => l.parentId === leg.id)) return false;
+        const handedOn = (l: SimpleLeg): boolean => {
+            if (l.yielded) return true;
+            const children = all.filter((c) => c.parentId === l.id);
+            return children.length > 0 && children.every(handedOn);
+        };
+        if (all.some((l) => l.parentId === leg.id && !handedOn(l))) return false;
         return !all.some((l) => (l.hedgeWaiting && !l.hedged) || !!l.pendingHedge);
     }
 
@@ -1552,7 +1592,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
         const waiting = this.buysInFlight();
         if (waiting.length > 0) void cancelBuysInFlight(this.userId, this.brokerOrKite(), waiting, `${this.tag} ${label}:`);
         for (const leg of this.openLegs()) {
-            if (leg.status !== 'open' || this.busy.has(leg.id)) continue;
+            if (leg.status !== 'open' || this.busy.has(leg.id) || this.exits.awaiting(leg)) continue; // an exit sell already out is not sold again
             this.busy.add(leg.id);
             try {
                 if (label === 'MAX PROFIT' && cap > 0) { await this.lockProfitOnLeg(leg, cap); continue; }
@@ -1623,6 +1663,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
         this.state.realizedPnl = 0;
         this.state.profitTripped = false;
         this.state.profitFlatSince = undefined;
+        for (const leg of Object.values(this.state.legs)) if (leg.status === 'closed') leg.exiting = undefined; // a stopped chain is not revived from its exit
         for (const leg of this.openLegs()) { leg.pnlRef = undefined; leg.pnlRefPending = true; }
         // Opens the one-root gate: closed roots (e.g. closed by the MAX PROFIT lock) are marked `restarted` so the contract selection runs again for a
         // new root. Never while the chain is live: any open leg (a root, a hedge or a double-up; open includes a leg whose trip sell is still resting, a
