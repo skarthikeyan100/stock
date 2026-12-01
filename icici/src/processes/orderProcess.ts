@@ -1166,8 +1166,7 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
             case 'squareOffLocked': {
                 await waitForReconcile();
                 const { token, broker, price, quantity } = req.payload;
-                // The page's click sells at once at the best bid; the price shown (`price`) is used only when there is no bid.
-                const result = await squareOffAtPrice(req.userId, { token: String(token), broker: normalizeBrokerName(broker) || undefined, price, quantity, atBestBid: true });
+                const result = await squareOffAtPrice(req.userId, { token: String(token), broker: normalizeBrokerName(broker) || undefined, price, quantity });
                 return { kind: 'response', id: req.id, ok: true, result };
             }
 
