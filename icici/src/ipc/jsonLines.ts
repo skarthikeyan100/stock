@@ -21,13 +21,9 @@ export function readJsonLines(
             if (onError) onError(line, e);
         }
     });
-    // readline.Interface re-emits its underlying stream's 'error' on itself -
-    // an EventEmitter throws synchronously if 'error' has no listener, so a
-    // dropped socket (e.g. `order` restarting mid-dev) would otherwise crash
-    // whichever process was reading from it. The stream's own error is still
-    // reported separately by the caller (e.g. OrderClient's socket.on('error')).
-    rl.on('error', (e) => {
-        if (onError) onError('', e);
-    });
+    // readline.Interface re-emits its underlying stream's 'error' on itself - an EventEmitter throws synchronously if 'error' has no listener, so a
+    // dropped or refused socket would otherwise crash whichever process was reading from it. It is NOT a parse error and is not passed to onError
+    // (a refused connection at startup read as "Failed to parse ... message"): every caller reports it from its own socket 'error' listener.
+    rl.on('error', () => undefined);
     return rl;
 }

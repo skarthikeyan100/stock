@@ -59,7 +59,7 @@ export class DataLink {
                     try { h(tick); } catch (e) { Log.log('[data-link] A tick handler threw (the other handlers still got the tick):', e); }
                 }
             },
-            (line, err) => { if (line) Log.log('[data-link] Failed to parse a tick:', line, err); },
+            (line, err) => Log.log('[data-link] Failed to parse a tick:', line, err),
         );
         socket.on('error', () => { /* 'close' follows and retries */ });
         socket.on('close', () => {
