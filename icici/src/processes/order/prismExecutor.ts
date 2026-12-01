@@ -126,7 +126,11 @@ export async function sellContract(userId: string, contract: string, quantity: n
         fillPrice = await waitForPrismBuyFill(orderId, contract, userId);
     } catch (e: any) {
         // A partial fill before the cancel is real money: book it, then fail the rest so the caller retries what is still open.
-        if (e?.partial && e.filledQuantity > 0 && e.averagePrice > 0) await book(e.filledQuantity, e.averagePrice);
+        const booked = e?.partial && e.filledQuantity > 0 && e.averagePrice > 0 ? Number(e.filledQuantity) : 0;
+        if (booked > 0) await book(booked, e.averagePrice);
+        // Not known to have ended (the cancel failed, or its status cannot be read): it may still rest, so it goes on the pending list - the next
+        // square-off cancels it before selling, and the poller books its fill.
+        if (!e?.orderTerminal && quantity - booked > 0) trackPendingPrismLimitOrder({ orderId, userId, tradingSymbol: contract, instrumentId: String(token), quantity: quantity - booked, exchange: exchangeForTsym(contract), action: 'Sell', price: limitPrice });
         throw e;
     }
     return book(quantity, fillPrice);
