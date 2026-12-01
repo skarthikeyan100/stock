@@ -1,3 +1,4 @@
+import Log from '../../util/Log';
 import Breeze from '../../breeze/Breeze';
 import { isPastMarketClose } from '../../util/marketHours';
 import { PendingOrder, PendingOrderTracker, OrderStatus } from './pendingOrderTracker';
@@ -42,6 +43,21 @@ function breezeStatus(order: PendingBreezeLimitOrder, record: any): OrderStatus 
     return { status: 'PENDING' };
 }
 
+// Breeze answering without a record for an order reads as still pending (it may be a passing gap): after NO_RECORD_POLLS polls in a row that is
+// reported, then every 10 minutes while it lasts, since a fill of that order would go unbooked in silence.
+export const NO_RECORD_POLLS = 10;
+const NO_RECORD_REPEAT_MS = 10 * 60_000;
+const noRecord = new Map<string, { polls: number; alertedAt: number }>();
+export function noteBreezeRecord(order: { orderId: string; userId: string; tradingSymbol: string; action: string }, record: unknown, now = Date.now()): void {
+    if (record) { noRecord.delete(order.orderId); return; }
+    const seen = noRecord.get(order.orderId) ?? { polls: 0, alertedAt: 0 };
+    seen.polls++;
+    noRecord.set(order.orderId, seen);
+    if (seen.polls < NO_RECORD_POLLS || now - seen.alertedAt < NO_RECORD_REPEAT_MS) return;
+    seen.alertedAt = now;
+    Log.log(`[order] ALERT: Breeze has returned no record for pending ${order.action} order ${order.orderId} (${order.tradingSymbol}, ${order.userId}) in ${seen.polls} polls in a row - its fill or cancel cannot be seen; check the Breeze order book`);
+}
+
 const tracker = new PendingOrderTracker<PendingBreezeLimitOrder, null, 'breeze'>({
     broker: 'breeze',
     collection: 'pendingBreezeLimitOrders',
@@ -51,6 +67,7 @@ const tracker = new PendingOrderTracker<PendingBreezeLimitOrder, null, 'breeze'>
     statusOf: async (order) => {
         const result = await Breeze.getInstance().getOrderDetail(order.exchange, order.orderId);
         const record = Array.isArray(result?.Success) ? result.Success[0] : result?.Success;
+        noteBreezeRecord(order, record);
         return breezeStatus(order, record);
     },
     fromDoc: (row) => ({
