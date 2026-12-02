@@ -168,13 +168,13 @@ Authorizes all steps, including disabling and stopping. Skip none. Before 15:30,
 2. Leave processes running (no restart); start them if stopped, wait for restore.
 3. Session check, log in invalid brokers, `npm run sync` (do not wait for 15:45); every broker `ok`, fix and rerun.
 4. Compare `status` and `status users` with each broker's positions; every open contract and qty must match (manual trades excluded). Unexplained differences go first in carry-over with who acts.
-5. Write the report ("End-of-day report"), stating the disabled strategies; carry-over includes enabling them tomorrow after login, sync and status.
+5. Write the report (`trades-summary` skill with the "End-of-day report" sections, see below), stating the disabled strategies; carry-over includes enabling them tomorrow after login, sync and status.
 6. Stop processes: kill the wrapper (`pgrep -f "node .*/node_modules/.bin/concurrently"`; no self-matching `pkill -f`); confirm no children or `tsc -w`, ports 3000/80 and `/tmp/icici-*.sock` gone. Say for each open position what stays at the broker (MIS may be squared off). Stop the monitor.
-7. Tell: both file paths, realized total (and users'), disabled strategies, open positions with protection, first carry-over. Commit or publish only if asked.
+7. Tell: the file path, realized total (and users'), disabled strategies, open positions with protection, first carry-over. Commit or publish only if asked.
 
 ## End-of-day report
 
-Every trading day after 15:30, unasked: sync first (the 15:45 run or your own, all brokers `ok`), then write `trades-YYYY-MM-DD.html` (`trades-summary` skill, incidents and config changes as `--note`) and `docs/reports/eod-YYYY-MM-DD.md`:
+Every trading day after 15:30, unasked: sync first (the 15:45 run or your own, all brokers `ok`), then write ONE file, `trades-YYYY-MM-DD.html` (`trades-summary` skill: `--max-investment` from `scripts/max-investment.js`, incidents and config changes as `--note`, and the sections below as `--eod <scratchpad>/eod.md`). No separate `docs/reports/eod-YYYY-MM-DD.md` is written (user's rule):
 1. **P&L:** realized and unrealized per strategy, open and closed counts, totals by strategy and broker; note mismatches.
 2. **Open positions at close,** checked at each broker (include ones the script omits), with resting sell or GTT.
 3. **Limit trips and latches,** thresholds, lockout state.

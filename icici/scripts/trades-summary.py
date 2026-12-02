@@ -4,11 +4,16 @@ and unrealized P&L at each exit. One table per strategy per broker (and per roun
 
 Usage:
   node scripts/trades-summary-dump.js 2026-10-28 <dir>
+  node scripts/max-investment.js 2026-10-28 > <dir>/max-investment.txt
   python3 scripts/trades-summary.py 2026-10-28 <dir> [--out FILE] [--reset "Strategy=HH:MM:SS"]... [--note "text"]...
+      [--max-investment <dir>/max-investment.txt] [--eod <markdown file>]
 
 --reset splits a strategy's rows into rounds at that clock time (rows entered before it are Round 1, the rest
 "Retest"). --note adds a bullet under Notes. Reasons come from the fills, leg lineage and, when orchestrator.log is
 from the same day, its MAX LOSS / MAX PROFIT TRIPPED lines.
+--max-investment embeds the output of scripts/max-investment.js verbatim as a "Maximum investment" section.
+--eod renders the end-of-day markdown (headings, tables, bullets, paragraphs) as an "End of day" section, so the
+day's report lives in this one HTML file and no separate eod-<date>.md is needed.
 
 Unrealized (strategy) = mark-to-market of the strategy's OTHER legs still open at that row's exit. No tick history is
 stored, so a leg's mark is the latest fill/exit price seen for that contract at or before the exit (entry price if none
@@ -25,6 +30,8 @@ ap.add_argument('dir')
 ap.add_argument('--out')
 ap.add_argument('--reset', action='append', default=[])
 ap.add_argument('--note', action='append', default=[])
+ap.add_argument('--max-investment')
+ap.add_argument('--eod')
 args = ap.parse_args()
 DAY = dt.date.fromisoformat(args.date)
 out_path = args.out or os.path.join(REPO, f'trades-{args.date}.html')
@@ -270,6 +277,57 @@ notes = ['Reasons for buy and sell are derived from the fills, the leg lineage a
          'Unrealized is the mark-to-market of the same strategy and broker\'s other legs still open at that row\'s exit. No tick history is stored, so each open leg is marked at the latest fill or exit price seen for its contract (its entry price if none yet): an approximation, not an exact tick-time figure.'] + args.note
 notes_html = ''.join(f'<li>{html.escape(n)}</li>' for n in notes)
 
+
+def md_inline(s):  # **bold** and `code` in one line of markdown, escaped
+    s = re.sub(r'`([^`]+)`', lambda m: '<code>' + m.group(1) + '</code>', html.escape(s))
+    return re.sub(r'\*\*([^*]+)\*\*', r'<b>\1</b>', s)
+
+
+def md_html(text):  # the subset of markdown the end-of-day report uses: headings, pipe tables, bullets, fenced blocks, paragraphs
+    out, i, lines = [], 0, text.splitlines()
+    while i < len(lines):
+        ln = lines[i]
+        if ln.startswith('```'):
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith('```'): j += 1
+            out.append('<pre>' + html.escape('\n'.join(lines[i + 1:j])) + '</pre>')
+            i = j + 1
+        elif ln.startswith('|'):
+            rows = []
+            while i < len(lines) and lines[i].startswith('|'):
+                cells = [c.strip() for c in lines[i].strip().strip('|').split('|')]
+                if not all(re.fullmatch(r':?-{3,}:?', c) for c in cells): rows.append(cells)
+                i += 1
+            head, body = rows[0], rows[1:]
+            out.append('<div class="scroll"><table class="sum"><thead><tr>' + ''.join(f'<th>{md_inline(c)}</th>' for c in head)
+                       + '</tr></thead><tbody>' + ''.join('<tr>' + ''.join(f'<td>{md_inline(c)}</td>' for c in r) + '</tr>' for r in body)
+                       + '</tbody></table></div>')
+        elif ln.startswith('- '):
+            items = []
+            while i < len(lines) and lines[i].startswith('- '):
+                items.append(f'<li>{md_inline(lines[i][2:])}</li>')
+                i += 1
+            out.append('<ul class="notes">' + ''.join(items) + '</ul>')
+        elif re.match(r'#{1,3} ', ln):
+            level = ln.index(' ')
+            out.append(f'<h{level + 1}>{md_inline(ln[level + 1:])}</h{level + 1}>')
+            i += 1
+        else:
+            if ln.strip(): out.append(f'<p>{md_inline(ln)}</p>')
+            i += 1
+    return '\n'.join(out)
+
+
+mi_html = ''
+if args.max_investment:
+    mi_text = open(args.max_investment, errors='replace').read()
+    mi_text = mi_text[mi_text.find('MAXIMUM INVESTMENT'):].rstrip()  # drop the Mongo init log lines the script prints first
+    mi_html = ('<h2>Maximum investment</h2><p class="meta">Most buy premium (quantity x buy price) held open at one moment, per strategy and broker '
+               '(platform fills only; output of scripts/max-investment.js, verbatim).</p><pre>' + html.escape(mi_text) + '</pre>')
+eod_html = ''
+if args.eod:
+    eod_html = md_html(open(args.eod, errors='replace').read())  # its own "# End of day" heading
+
 page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Trades {args.date}</title>
@@ -288,6 +346,8 @@ td.n,th.n{{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap
 tr.sub td{{background:var(--sub);font-weight:600}}
 table.sum{{min-width:0;max-width:760px}} .grand td{{font-size:16px;font-weight:700;background:var(--head)}}
 ul.notes{{color:var(--muted);max-width:900px}}
+pre{{background:var(--sub);border:1px solid var(--line);border-radius:8px;padding:12px;overflow-x:auto;font:13px/1.4 ui-monospace,Menlo,Consolas,monospace}}
+code{{font:13px ui-monospace,Menlo,Consolas,monospace}}
 </style></head><body>
 <h1>Trades, {args.date}</h1>
 <p class="meta">One row per closed buy+sell pair ({len(rows)} trades). P&amp;L is gross of brokerage and taxes. Rows are in buy-time order. Realized is the cumulative realized P&amp;L of that table's strategy and broker after that exit (computed in exit-time order).</p>
@@ -296,6 +356,8 @@ ul.notes{{color:var(--muted);max-width:900px}}
 <table class="sum"><thead><tr><th>Strategy</th><th>Broker · round</th><th class="n">Trades</th><th class="n">P&amp;L</th></tr></thead><tbody>
 {sumrows}{byrows}
 <tr class="grand"><td colspan="2">Grand total</td><td class="n">{len(rows)}</td>{num(grand)}</tr></tbody></table>
+{mi_html}
+{eod_html}
 <h3>Notes</h3>
 <ul class="notes">{notes_html}</ul>
 </body></html>
