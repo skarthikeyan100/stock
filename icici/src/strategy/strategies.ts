@@ -49,6 +49,8 @@ class Strategies {
                 const strategy = this.list.find(s => s.userId === userId);
                 if (!strategy) continue;
                 const turnedOn = !strategy.enabled && !!cfg.enabled;
+                // Audit trail for enabled changes (what turned a strategy off or on, and when, is otherwise only visible as a config reload).
+                if (!!strategy.enabled !== !!cfg.enabled) Log.log(`[Strategies] ${userId} enabled ${!!strategy.enabled} -> ${!!cfg.enabled} (config.yml reloaded)`);
                 strategy.enabled = cfg.enabled;
                 if (turnedOn && strategy.reconcilesOnEnable && this.reenabled) {
                     strategy.stateLoaded = false; // synchronous: no tick or fill reaches it before the reconcile has run

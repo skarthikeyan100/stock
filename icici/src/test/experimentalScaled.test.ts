@@ -2,7 +2,7 @@
  * ExperimentalScaledStrategy (copy of ScaledHedgedStrategy + Rule 1 only), against a stubbed OrderClient (no broker):
  *   - rule 1: a same-direction re-buy buys initialQuantity with no opposite leg open, (opposite leg's drop / priceDiff) * initialQuantity otherwise (no
  *     "initialQuantity +" term), in whole lots, never below initialQuantity, capped at the freeze quantity, cut by maxInvestment
- *   - no add mode, no stop: the target is sold through the resting sell at entry + priceDiff and re-bought; slDistance in the config has no effect
+ *   - no add mode: the target is sold through the resting sell at entry + priceDiff and re-bought; slDistance is the step stop (legExit.ts stepStopDistance)
  * Run: npx tsc, then: node ./dist/test/experimentalScaled.test.js
  */
 import OrderClient from '../processes/strategies/OrderClient';
@@ -137,7 +137,7 @@ const peLeg = (s: any, entry = 100, qty = 65, ltp?: number, role: 'root' | 'hedg
     console.log('no add mode, no stop: the target is sold via the resting sell and re-bought');
     for (const k of Object.keys(buyPrice)) delete buyPrice[k];
     calls = [];
-    s = make({ slDistance: 50 }); // slDistance has no effect in this class
+    s = make({ slDistance: 50 }); // the step stop only fires on a drop to entry - stop (checked below)
     await s.openRoot('CE', 23900, 65, 200000);
     let leg = Object.values(s.state.legs)[0] as any;
     assert((leg as any).addMode === undefined && restingSells().length === 1 && restingSells()[0].args[1].price === 110, 'the root rests its sell at entry + priceDiff (110)');
@@ -145,7 +145,8 @@ const peLeg = (s: any, entry = 100, qty = 65, ltp?: number, role: 'root' | 'hedg
     await s.processOptionQuote(tick('CE23900', 200));
     assert(buys().length === 0 && marketSells().length === 0 && restingSells().length === 0, 'LTP past the target: no add, no market sell (the resting sell does the selling)');
     await s.processOptionQuote(tick('CE23900', 50));
-    assert(marketSells().length === 0 && buys().every((b) => b.args[1] === 'N23900PE'), 'slDistance 50 and a deep drop: no stop, only the adverse-move hedge (opposite right)');
+    // 2026-12-02 step stop: the leg holds initialQuantity (65), so its stop is slDistance 50 = entry 100 - 50: sold at market, and the adverse-move hedge is bought
+    assert(marketSells().length === 1 && buys().every((b) => b.args[1] === 'N23900PE'), `slDistance 50 at one lot: the leg is stopped at 50 and the opposite right is bought (market sells ${marketSells().length})`);
     s = make({ slDistance: 50 });
     const hedgeLeg = peLeg(s, 100, 65, undefined, 'hedge');
     hedgeLeg.sellQty = 65;

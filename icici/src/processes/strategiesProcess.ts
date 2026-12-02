@@ -62,6 +62,9 @@ async function onFill(userId: string, raw: any, openQuantity?: number) {
     // for the others POST /reconcile picks positions back up.
     if (!strategy.receivesEvents()) {
         Log.log(`[strategies] ${userId} is disabled (or outside the trading window) - fill for ${raw?.tsym} not delivered`);
+        // The strategy's leg state is now stale (its sell is booked, its legs still open). Reconcile against the broker at once - it places no
+        // order - so the next tick sees the real open legs (SimpleContinuousStrategy hedges an unhedged leg on a tick, see legTick).
+        if (strategy.reconcilesOnEnable) void enqueueFifo(`fill:${userId}`, () => reconcileStrategy(strategy));
         return;
     }
     // The fill's own broker decides the feed its token belongs to; the strategy's config `broker:`

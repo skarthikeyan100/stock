@@ -895,7 +895,20 @@ export default class SimpleContinuousStrategy extends Strategy {
         }
         if (!leg.hedged && ltp <= leg.entry - this.priceDiff()) {
             await this.hedge(leg, 'adverse move');
+        } else if (this.hedgeGap(leg)) {
+            // The leg is flagged hedged but no opposite leg is open (its hedge sell was missed or lost): hedge it on this tick.
+            leg.hedged = false;
+            await this.hedge(leg, 'no hedged leg on tick');
         }
+    }
+
+    // Tick guard (2026-12-02): a leg that was hedged (`hedged` set) with no OPEN leg of the opposite right and no hedge buy in flight has no live
+    // hedge, whatever its flag says. The flag is not trusted on its own: a hedge sell the strategy never saw (filled while it was disabled, or lost in
+    // a network outage) leaves it set, and the leg would stay unhedged for the rest of the day. A leg that was never hedged is left to the adverse rule.
+    private hedgeGap(leg: SimpleLeg): boolean {
+        if (!leg.hedged || leg.status !== 'open' || leg.hedgeWaiting || leg.pendingHedge || leg.noFunds) return false;
+        if (this.hedging.has(leg.id) || this.busy.has(leg.id) || this.settling.has(leg.id) || this.pendingSides.has(opposite(leg.right))) return false;
+        return !this.openLegs().some((l) => l.right === opposite(leg.right));
     }
 
     // The price rules that close an open leg at market (legExit.ts), whichever holds first: slDistance (the price against the entry) and sellDrift

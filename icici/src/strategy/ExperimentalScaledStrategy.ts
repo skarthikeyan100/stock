@@ -13,8 +13,10 @@
 //      released by the CE target fill buys the CE from the PE's fall alone, and so does a PE that reaches its trigger after the CE was sold. The first buy
 //      of a right in a cycle, and a buy of a right whose newest leg closed at a loss or outside the platform, keep the ScaledHedgedStrategy formula
 //      (initialQuantity + drop / priceDiff * initialQuantity) on the leg being hedged.
-//   NO STOP and NO ADD MODE: the class sells at entry + priceDiff through the resting sell and re-buys exactly like ScaledHedgedStrategy; `slDistance` has no
-//      effect here. `sellDrift` (ScaledHedgedStrategy rule H) applies: a leg whose resting sell is that many points above its price is sold at market.
+//   NO ADD MODE: the class sells at entry + priceDiff through the resting sell and re-buys exactly like ScaledHedgedStrategy.
+//   Step stop (`slDistance`, 2026-12-02, legExit.ts stepStopDistance): 50 for a leg holding initialQuantity, falling by priceDiff for each further
+//      initialQuantity the leg holds (260 -> 40, 390 -> 30, ...), never below priceDiff. A leg whose price falls to entry - its stop is sold at market.
+//   `sellDrift` (ScaledHedgedStrategy rule H) applies: a leg whose resting sell is that many points above its price is sold at market.
 //
 import { BrokerRetry, isPermanentRejection } from '../util/brokerRetry';
 import { NonFiniteAlert, profitTotalOf, shouldTrip } from './finiteGuard';
@@ -32,7 +34,7 @@ import { resolveUnconfirmedBuy as resolveUnconfirmedBuyShared, UnconfirmedBuyRes
 import { bookPlatformSoldLegs } from './platformSells';
 import { carryOver, reportCarried, CarriedBatch, CarriedInput } from './dayRollover';
 import { lostFollowUp, lostExitFollowUp } from './chainFollowUp';
-import { LegExits, ExitHost, pointsRule, sellDriftReason } from './legExit';
+import { LegExits, ExitHost, ExitReason, pointsRule, sellDriftReason, stepStopReason } from './legExit';
 import { isInsufficientFunds } from './insufficientFunds';
 import { fetchOpenTradesWithRetry, heldQuantity } from './openTrades';
 import { registerTrade, unregisterTrade } from '../processes/strategies/tokenRouter';
@@ -956,7 +958,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
         await this.checkMaxProfit();
         if (this.isStopped()) return;
         if (this.exits.awaiting(leg)) return; // an exit sell is out: nothing else until its fill is booked
-        const why = sellDriftReason(leg, quote.ltp, pointsRule(this.cfg()?.sellDrift));
+        const why = this.exitReason(leg, quote.ltp);
         if (why) { await this.exits.run(this.exitHost(), leg, why); return; }
         // A leg whose sell never got placed (placement failed, or a restart found none resting) is retried.
         if (leg.sellQty === 0 && !this.busy.has(leg.id) && Date.now() - (this.lastSellAttempt.get(leg.id) ?? 0) > SELL_RETRY_MS && this.brokerRetry.due(`sell:${leg.id}`)) {
@@ -971,6 +973,14 @@ export default class ExperimentalScaledStrategy extends Strategy {
 
     // sellDrift (legExit.ts): the leg is closed at market once its resting sell is that many points above its price. The leg stays open until the
     // sell's fill event closes it, then the normal follow-up of a closed leg runs.
+    // The price rules that close an open leg at market (legExit.ts), whichever holds first: the step stop (slDistance, by the leg's quantity) and
+    // sellDrift (the price against the resting sell).
+    private exitReason(leg: SimpleLeg, ltp: number): ExitReason | undefined {
+        const base = Number(this.cfg()?.initialQuantity);
+        return stepStopReason(leg, ltp, base, pointsRule(this.cfg()?.slDistance), this.priceDiff())
+            ?? sellDriftReason(leg, ltp, pointsRule(this.cfg()?.sellDrift));
+    }
+
     private exitHost(): ExitHost<SimpleLeg> {
         return {
             userId: this.userId, tag: this.tag, broker: this.broker(), cancelBroker: this.brokerOrKite(), busy: this.busy, retryMs: SELL_RETRY_MS,

@@ -57,15 +57,36 @@ for spec in args.reset:
     RESETS.setdefault(name, []).append(at(t))
 for v in RESETS.values(): v.sort()
 
-# --- MAX LOSS / MAX PROFIT trips from orchestrator.log (only when the log is from the report's day) ---
+# --- exit triggers from the report day's orchestrator log: logs/orchestrator-<date>.log (the root orchestrator.log only when it is from that day) ---
+# trips: MAX LOSS / MAX PROFIT TRIPPED lines. EVENTS: the line that caused a sell - tick stop (STOP hit), stop at market (STOP LOSS), sell drift,
+# max-profit lock sell (MAX PROFIT: resting sell ... locks). Each event carries its contract and strategy, matched to a row by both.
 trips = []
-logp = os.path.join(REPO, 'orchestrator.log')
-if os.path.exists(logp) and dt.datetime.fromtimestamp(os.path.getmtime(logp)).date() == DAY:
+EVENTS = []  # (time, tsym, log line, label)
+day_log = os.path.join(REPO, 'logs', f'orchestrator-{args.date}.log')
+logp = day_log if os.path.exists(day_log) else os.path.join(REPO, 'orchestrator.log')
+if os.path.exists(logp) and (logp == day_log or dt.datetime.fromtimestamp(os.path.getmtime(logp)).date() == DAY):
     for line in open(logp, errors='replace'):
+        ts = re.match(r'\[(\d\d:\d\d:\d\d)\]', line)
+        if not ts: continue
+        t = at(ts.group(1))
         m = re.match(r'\[(\d\d:\d\d:\d\d)\].*?\[(\w+Strategy)\].*?MAX (LOSS|PROFIT) TRIPPED - (.*)', line)
         if m:
             d = re.search(r'(\S+P&L=\S+|cumulative=\S+|day P&L=\S+) threshold=(\S+)', m.group(4))
-            trips.append((at(m.group(1)), m.group(2), m.group(3).lower(), f'{d.group(1)} vs {d.group(2)}' if d else m.group(4)[:80]))
+            trips.append((t, m.group(2), m.group(3).lower(), f'{d.group(1)} vs {d.group(2)}' if d else m.group(4)[:80]))
+        m = re.search(r'STOP hit on \w+ (\S+): ltp ([\d.]+) <= ([\d.]+)', line)
+        if m: EVENTS.append((t, m.group(1), line, f'Stop-loss at market (tick stop: LTP {m.group(2)} reached {m.group(3)})'))
+        m = re.search(r'STOP LOSS: (\S+) ([\d.]+) <= entry ([\d.]+) - (?:slDistance|stop) ([\d.]+)', line)
+        if m: EVENTS.append((t, m.group(1), line, f'Stop-loss at market (LTP {m.group(2)} <= entry {m.group(3)} - {m.group(4)} points)'))
+        m = re.search(r'SELL DRIFT: (\S+) ([\d.]+) is ([\d.]+) below its resting sell ([\d.]+)', line)
+        if m: EVENTS.append((t, m.group(1), line, f'Sell-drift exit at market (resting sell {m.group(4)} is {m.group(3)} above LTP {m.group(2)})'))
+        m = re.search(r'MAX PROFIT: resting sell (\S+) qty=\d+ @([\d.]+) \(locks (\d+)\)', line)
+        if m: EVENTS.append((t, m.group(1), line, f'Max-profit lock sell at {m.group(2)} (locks {m.group(3)})'))
+
+
+def exit_event(row):  # the log line that caused this row's exit: same contract, same strategy, within 60 s before the exit to 2 s after
+    c = [e for e in EVENTS if e[1] == row['tsym'] and re.search(r'[\[:]' + re.escape(row['strategy']) + r'\]', e[2])
+         and row['exit'] - dt.timedelta(seconds=60) <= e[0] <= row['exit'] + dt.timedelta(seconds=2)]
+    return max(c, key=lambda e: e[0])[3] if c else None
 
 rows = [dict(strategy=r['user'], broker=r['broker'], tsym=r['tsym'], qty=r['quantity'], entry=P(r['entryTime']),
              exit=P(r['exitTime']), ein=r['entryPrice'], eout=r['exitPrice'], pnl=round(r['realizedPnL'], 2)) for r in closed]
@@ -130,13 +151,15 @@ def buy_reason(row, prev_same, fl):
 
 def sell_reason(row):
     pts = row['eout'] - row['ein']
+    ev = exit_event(row)  # the logged trigger wins: a lock or stop line names the cause even when the sell was at a profit
+    if ev: return ev
     if row['pnl'] >= 0:
         if row['strategy'].startswith('BulkPcr'): return f'Resting limit sell filled at target ({pts:+.0f} points)'
         return 'Target hit: self-monitored price target (limit/market sell)'
     t = trip_for(row)
     if t: return f"Max-{t[2]} stop ({t[3]}): all legs closed at market"
-    if forced_cluster(row): return 'Forced close-all with other legs (likely a max-loss stop; no log line found for it)'
-    return 'Stop-loss / forced exit'
+    if forced_cluster(row): return 'Close-all with other legs (guess: clustered losing exits; no stop or trip line in the orchestrator log)'
+    return 'Loss exit: no stop or trip line in the orchestrator log'
 
 
 def exact_fills(row, used):  # unused buy fills (newest first, any age) summing EXACTLY to the row's quantity, else None
@@ -273,7 +296,7 @@ sumrows = ''.join(f"<tr><td>{html.escape(a)}</td><td>{html.escape(b)}</td><td cl
 by = {}
 for a, b, c, d in summary: by[a] = round(by.get(a, 0) + d, 2)
 byrows = ''.join(f"<tr class='sub'><td colspan='2'>{html.escape(k)} total</td><td class='n'>{sum(1 for r in rows if r['strategy'] == k)}</td>{num(v)}</tr>" for k, v in by.items())
-notes = ['Reasons for buy and sell are derived from the fills, the leg lineage and, where the orchestrator log is from the same day, its MAX LOSS / MAX PROFIT TRIPPED lines.',
+notes = ['Reasons for buy and sell are derived from the fills, the leg lineage and, where the day\'s orchestrator log has them, its stop (STOP hit / STOP LOSS), sell-drift, max-profit lock and MAX LOSS / MAX PROFIT TRIPPED lines.',
          'Unrealized is the mark-to-market of the same strategy and broker\'s other legs still open at that row\'s exit. No tick history is stored, so each open leg is marked at the latest fill or exit price seen for its contract (its entry price if none yet): an approximation, not an exact tick-time figure.'] + args.note
 notes_html = ''.join(f'<li>{html.escape(n)}</li>' for n in notes)
 
