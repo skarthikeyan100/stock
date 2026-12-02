@@ -36,8 +36,8 @@ export const KiteExecutor: BrokerExecutor = {
 
     // Kite never trades NSE cash through this path (Exchange was widened to include 'NSE' only for Breeze) - the cast is safe,
     // this dispatch only ever reaches here for Kite-broker users.
-    squareOff: (userId, tradingSymbol, quantity, exchange) =>
-        kiteExecutor.squareOffOnKite(userId, tradingSymbol, quantity, exchange as Exch),
+    squareOff: (userId, tradingSymbol, quantity, exchange, minSellPrice) =>
+        kiteExecutor.squareOffOnKite(userId, tradingSymbol, quantity, exchange as Exch, minSellPrice),
 
     squareOffLimit: (userId, tradingSymbol, instrumentId, quantity, exchange, limitPrice) =>
         withSellLock('kite', userId, tradingSymbol, () => kiteExecutor.placeLimitSellBareOnKite(userId, tradingSymbol, instrumentId, quantity, limitPrice, exchange as Exch)),
@@ -74,8 +74,8 @@ export const AntExecutor: BrokerExecutor = {
         ),
 
     // Same 'NSE'-is-Breeze-only reasoning as KiteExecutor above.
-    squareOff: (userId, tradingSymbol, quantity, exchange) =>
-        withSellLock('ant', userId, tradingSymbol, () => antExecutor.squareOffOnAnt(userId, tradingSymbol, quantity, exchange as Exch)),
+    squareOff: (userId, tradingSymbol, quantity, exchange, minSellPrice) =>
+        withSellLock('ant', userId, tradingSymbol, () => antExecutor.squareOffOnAnt(userId, tradingSymbol, quantity, exchange as Exch, undefined, minSellPrice)),
 
     squareOffLimit: (userId, tradingSymbol, instrumentId, quantity, exchange, limitPrice) =>
         withSellLock('ant', userId, tradingSymbol, () => antExecutor.placeLimitSellBareOnAnt(userId, tradingSymbol, instrumentId, quantity, limitPrice, exchange as Exch)),
@@ -148,8 +148,8 @@ export const BreezeExecutor: BrokerExecutor = {
 
     buy: breezeExecutor.buyResolvedOnBreeze,
 
-    squareOff: (userId, tradingSymbol, quantity, _exchange) =>
-        breezeExecutor.squareOffOnBreeze(userId, tradingSymbol, quantity),
+    squareOff: (userId, tradingSymbol, quantity, _exchange, minSellPrice) =>
+        breezeExecutor.squareOffOnBreeze(userId, tradingSymbol, quantity, minSellPrice),
 
     squareOffLimit: (userId, tradingSymbol, instrumentId, quantity, exchange, limitPrice) =>
         withSellLock('breeze', userId, tradingSymbol, () => breezeExecutor.placeLimitSellBareOnBreeze(userId, tradingSymbol, instrumentId, quantity, limitPrice, exchange as Exch)),

@@ -31,7 +31,8 @@ interface MonitoredTrade {
     watchOnly: boolean;
 }
 
-type ExitHandler = (trade: Trade, exchange: 'NFO' | 'BFO') => Promise<void>;
+// minSellPrice: set only for a target exit (the target price is the floor of every chunk's sell); undefined for a stop-loss.
+type ExitHandler = (trade: Trade, exchange: 'NFO' | 'BFO', minSellPrice?: number) => Promise<void>;
 type PriceUpdateListener = () => void;
 
 // Composite key so two users holding a position in the *same* option
@@ -366,7 +367,9 @@ export async function handleOptionTick(quote: OptionQuote): Promise<void> {
         const key = monitorKey(trade.user, trade.token, broker);
         try {
             // Size the exit off the aggregate row (all chunks), falling back to the monitored trade.
-            await exitHandler(aggregate ?? trade, exchange);
+            // A target exit's floor is the target itself: no chunk of it may sell below the target (a stop-loss has no floor).
+            const minSellPrice = hitTarget && !hitStopLoss ? (aggregate?.targetPrice ?? trade.targetPrice) ?? undefined : undefined;
+            await exitHandler(aggregate ?? trade, exchange, minSellPrice);
             exitRetry.forget(key);
         } catch (e) {
             // A transient failure here (network hiccup, broker rate limit, etc.) must not silently end target/SL protection on this

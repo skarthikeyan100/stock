@@ -419,7 +419,9 @@ export interface BrokerExecutor {
 
     // Matches the signature kiteExecutor.squareOffOnKite/antExecutor.squareOffOnAnt
     // already both happen to share exactly today - no change needed to this shape.
-    squareOff(userId: string, tradingSymbol: string, quantity: number, exchange: Exchange): Promise<Trade>;
+    // minSellPrice: a target exit's floor. Every chunk sells at or above it (the target is never reduced); a chunk whose market price is
+    // below it rests at the floor instead of selling lower. Omitted for stop-loss and manual exits.
+    squareOff(userId: string, tradingSymbol: string, quantity: number, exchange: Exchange, minSellPrice?: number): Promise<Trade>;
 
     // Optional: places a resting LIMIT sell at `limitPrice` instead of squareOff's
     // immediate (market or current-bid) exit - for a caller that must lock in a

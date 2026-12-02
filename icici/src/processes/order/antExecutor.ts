@@ -1155,7 +1155,8 @@ async function placeReplacementExit(order: PendingAntLimitOrder, remaining: numb
     scheduleExitRecheck(next, { attempt: attempt + 1, unreadableStatusCount: 0, cancelFailureCount: 0 }, limit);
 }
 
-export async function squareOffOnAnt(userId: string, tsym: string, quantity: number, exchange: 'NFO' | 'BFO' = 'NFO', triggerLtp?: number): Promise<Trade> {
+// minSellPrice: a target exit's floor - the limit is never priced below it (a chunk whose market is lower rests at the floor).
+export async function squareOffOnAnt(userId: string, tsym: string, quantity: number, exchange: 'NFO' | 'BFO' = 'NFO', triggerLtp?: number, minSellPrice?: number): Promise<Trade> {
     // In-flight guard: set synchronously (no await between the check and the
     // add) so two near-simultaneous callers - e.g. a manual /prism/squareoff
     // request and exitMonitor's auto-triggered exit for the same trade - can
@@ -1220,10 +1221,12 @@ export async function squareOffOnAnt(userId: string, tsym: string, quantity: num
             const liveLtp = await safeAntQuote(exchange, instrumentId, EXIT_QUOTE_RETRY_MS, true);
             if (liveLtp > 0) {
                 limitPrice = roundToTick(liveLtp * 0.99);
+                if (minSellPrice !== undefined) limitPrice = Math.max(limitPrice, minSellPrice);
                 Log.log(`[order] Manual square-off ${tsym} qty=${quantity} for ${userId} via ANT regular order (ltp=${liveLtp} limit=${limitPrice})`);
             } else if (triggerLtp && triggerLtp > 0) {
                 // No live quote: the trigger tick's LTP, floored lower than a live exit would be.
                 limitPrice = roundToTick(triggerLtp * EXIT_FALLBACK_FLOOR_FACTOR);
+                if (minSellPrice !== undefined) limitPrice = Math.max(limitPrice, minSellPrice);
                 Log.log(`[order] EXIT FALLBACK: no live ANT quote for ${tsym} - selling ${quantity} at floor ${limitPrice} from trigger LTP ${triggerLtp} for ${userId}`);
             } else {
                 throw new Error(`Square-off for ${tsym}: no live quote and no trigger price - exit NOT placed, manual action required`);
@@ -1313,9 +1316,9 @@ export async function squareOffOnAnt(userId: string, tsym: string, quantity: num
 }
 
 // exitMonitor calls this when a useGTT=false ANT trade crosses target/SL.
-exitMonitor.onExit('ant', async (trade: Trade, exchange: 'NFO' | 'BFO') => {
+exitMonitor.onExit('ant', async (trade: Trade, exchange: 'NFO' | 'BFO', minSellPrice?: number) => {
     // Above one freeze order (a split manual buy) the position is sold in freeze-sized chunks; the trigger price backs every chunk's quote fallback.
-    await squareOffAutoChunked({ brokerName: 'ant', squareOff: (u, t, q, e) => squareOffOnAnt(u, t, q, e as 'NFO' | 'BFO', trade.lastTradePrice) }, trade.user, trade.tsym, trade.quantity, exchange);
+    await squareOffAutoChunked({ brokerName: 'ant', squareOff: (u, t, q, e, floor) => squareOffOnAnt(u, t, q, e as 'NFO' | 'BFO', trade.lastTradePrice, floor) }, trade.user, trade.tsym, trade.quantity, exchange, minSellPrice);
 });
 
 // Entry point for the gap-screener cover-order flow (GapScreenerCoverOrder.ts) -

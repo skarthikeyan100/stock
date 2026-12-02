@@ -171,8 +171,8 @@ for (const trackerBroker of TRACKER_BROKERS) {
 exitMonitor.onPriceUpdate(() => bookkeeping.triggerPositionsChanged());
 // Chunked entries register one detached Trade per chunk - exits and live prices must act on the bookkeeping aggregate.
 // Breeze has no broker-side bracket: exitMonitor squares a Breeze position off (chunked) when its target / stop is crossed.
-exitMonitor.onExit('breeze', async (trade, exchange) => {
-    await squareOffChunked(getBrokerExecutor(trade.user, 'breeze'), trade.user, trade.tsym, trade.quantity, exchange);
+exitMonitor.onExit('breeze', async (trade, exchange, minSellPrice) => {
+    await squareOffChunked(getBrokerExecutor(trade.user, 'breeze'), trade.user, trade.tsym, trade.quantity, exchange, undefined, minSellPrice);
 });
 exitMonitor.onStopRest(async (trade, broker, price) => { await restStopSell(trade.user, broker, trade.tsym, price); });
 exitMonitor.setAggregateResolver((t, broker) =>

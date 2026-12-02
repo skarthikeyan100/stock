@@ -512,7 +512,8 @@ export function kiteOwnerCap(userId: string, tsym: string): number | undefined {
     return ownerSellCap(bookkeeping.ownerHoldings('kite', tsym, userId), resting);
 }
 
-export async function squareOffOnKite(userId: string, tsym: string, quantity: number, exchange: 'NFO' | 'BFO' = 'NFO'): Promise<Trade> {
+// minSellPrice: a target exit's floor - the sell is never priced below it (a chunk whose market is lower rests at the floor).
+export async function squareOffOnKite(userId: string, tsym: string, quantity: number, exchange: 'NFO' | 'BFO' = 'NFO', minSellPrice?: number): Promise<Trade> {
     const kite = Kite.getInstance();
     // One exit operation per position at a time (shared with the ANT path): a duplicate call (manual
     // request racing exitMonitor, or a chunked caller's retry) must not place a second sell.
@@ -570,7 +571,8 @@ export async function squareOffOnKite(userId: string, tsym: string, quantity: nu
 
         let orderId: string;
         try {
-            const sellPrice = await getMarketableKitePrice(token, exchange, 'SELL');
+            const marketSellPrice = await getMarketableKitePrice(token, exchange, 'SELL');
+            const sellPrice = minSellPrice !== undefined ? Math.max(marketSellPrice, minSellPrice) : marketSellPrice;
             const placed = await kite.placeLimitSellOption(tsym, quantity, sellPrice, exchange, () => kiteOwnerCap(userId, tsym));
             orderId = placed.orderId;
             // The never-short guard may have clamped the sell: book what was actually placed.
@@ -927,9 +929,9 @@ export async function getContractByPriceRangeOnKite(
 // exitMonitor calls this when a useGTT=false trade crosses target/SL. Wired
 // here (rather than exitMonitor importing squareOffOnKite directly) to
 // avoid a circular import between the two modules.
-exitMonitor.onExit('kite', async (trade: Trade, exchange: 'NFO' | 'BFO') => {
+exitMonitor.onExit('kite', async (trade: Trade, exchange: 'NFO' | 'BFO', minSellPrice?: number) => {
     // A position above one freeze order (a split frontend buy) is sold in freeze-sized chunks.
-    await squareOffAutoChunked({ brokerName: 'kite', squareOff: (u, t, q, e) => squareOffOnKite(u, t, q, e as 'NFO' | 'BFO') }, trade.user, trade.tsym, trade.quantity, exchange);
+    await squareOffAutoChunked({ brokerName: 'kite', squareOff: (u, t, q, e, floor) => squareOffOnKite(u, t, q, e as 'NFO' | 'BFO', floor) }, trade.user, trade.tsym, trade.quantity, exchange, minSellPrice);
 });
 
 // exitMonitor calls this ONCE when its squareoff was refused because Kite holds nothing sellable (the broker's GTT already sold the

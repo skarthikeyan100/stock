@@ -192,7 +192,9 @@ export async function squareOffChunked(
     quantity: number,
     exchange: Exchange,
     // Same exchange-aware default as buyChunked above.
-    freezeQty: number = defaultFreezeQty(tradingSymbol, exchange)
+    freezeQty: number = defaultFreezeQty(tradingSymbol, exchange),
+    // A target exit's floor, passed to every chunk (see BrokerExecutor.squareOff): no chunk sells below it.
+    minSellPrice?: number
 ): Promise<ChunkedFillResult> {
     const chunks = splitIntoFreezeQtyChunks(quantity, freezeQty);
     let filledQty = 0;
@@ -200,7 +202,7 @@ export async function squareOffChunked(
     for (let i = 0; i < chunks.length; i++) {
         await throttleOrderPlacement(executor.brokerName);
         try {
-            const trade = await executor.squareOff(userId, tradingSymbol, chunks[i], exchange);
+            const trade = await executor.squareOff(userId, tradingSymbol, chunks[i], exchange, minSellPrice);
             if (trade.status === 'PENDING') {
                 // The exit was placed but its fill is not confirmed (ANT's re-price chain owns it). It is NOT sold, and no further chunk
                 // may be placed: the next chunk would cancel that resting sell and size itself from what is left, never re-covering
@@ -312,10 +314,11 @@ export async function squareOffAutoChunked(
     userId: string,
     tradingSymbol: string,
     quantity: number,
-    exchange: Exchange
+    exchange: Exchange,
+    minSellPrice?: number
 ): Promise<Trade> {
-    if (quantity <= defaultFreezeQty(tradingSymbol, exchange)) return executor.squareOff(userId, tradingSymbol, quantity, exchange);
-    const result = await squareOffChunked(executor, userId, tradingSymbol, quantity, exchange);
+    if (quantity <= defaultFreezeQty(tradingSymbol, exchange)) return executor.squareOff(userId, tradingSymbol, quantity, exchange, minSellPrice);
+    const result = await squareOffChunked(executor, userId, tradingSymbol, quantity, exchange, undefined, minSellPrice);
     const trade = new Trade();
     trade.tsym = tradingSymbol;
     trade.action = 'Sell';

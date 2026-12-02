@@ -421,7 +421,8 @@ async function resolveOpenBreezeContract(tsym: string, existingToken: string | u
     throw new Error(`No open Breeze position found for ${tsym} - checked bookkeeping and live broker positions`);
 }
 
-export async function squareOffOnBreeze(userId: string, tsym: string, quantity: number): Promise<Trade> {
+// minSellPrice: a target exit's floor - each attempt's limit is never below it (a best bid under the floor rests at the floor).
+export async function squareOffOnBreeze(userId: string, tsym: string, quantity: number, minSellPrice?: number): Promise<Trade> {
     const pendingKey = `breeze:${userId}:${tsym}`;
     if (bookkeeping.pendingSquareOffs.has(pendingKey)) {
         Log.log(`[order] squareOffOnBreeze: square-off for ${tsym} (${userId}) already in flight - ignoring duplicate call`);
@@ -511,8 +512,9 @@ export async function squareOffOnBreeze(userId: string, tsym: string, quantity: 
         let lastOrderId = '';
         for (let attempt = 1; attempt <= maxAttempts && remainingQty > 0 && !stopReason; attempt++) {
             const { bestBid } = await getOptionQuote(contract);
-            Log.log(`[order] Squaring off ${tsym} qty=${remainingQty}/${quantity} @ ${bestBid} (limit, attempt ${attempt}/${maxAttempts}) for ${userId} via Breeze`);
-            const { orderId } = await placeLimitOptionOrder(contract, 'sell', remainingQty, bestBid);
+            const sellPrice = minSellPrice !== undefined ? Math.max(bestBid, minSellPrice) : bestBid;
+            Log.log(`[order] Squaring off ${tsym} qty=${remainingQty}/${quantity} @ ${sellPrice} (limit, attempt ${attempt}/${maxAttempts}) for ${userId} via Breeze`);
+            const { orderId } = await placeLimitOptionOrder(contract, 'sell', remainingQty, sellPrice);
             lastOrderId = orderId;
             // The order's owner goes in the ledger the moment it exists (live 2026-12-02 SimpleContinuousStrategy-Breeze 202612023800004008: a sell that
             // part-filled 130 of 455 before its cancel was never tracked, its fill never booked, and the end-of-day sync found no owner for it).
@@ -581,7 +583,7 @@ export async function squareOffOnBreeze(userId: string, tsym: string, quantity: 
                             // and would otherwise get misreported under this
                             // "fetching its price failed" message.
                             Log.log(`[order] Square-off order ${orderId} confirmed already filled (qty=${filledQty}) but fetching its price failed after retries - not retrying a fresh sell (would double-sell); leaving it on the pending list so the poller books it:`, fillPriceErr);
-                            keepUnsettled(orderId, remainingQty, bestBid);
+                            keepUnsettled(orderId, remainingQty, sellPrice);
                             throw fillPriceErr;
                         }
                         Log.log(`[order] Square-off order ${orderId} confirmed already filled qty=${filledQty} at ${lateFillPrice} during cancel - recording it${filledQty < remainingQty ? ' and retrying the genuine remainder' : ''}`);
@@ -625,7 +627,7 @@ export async function squareOffOnBreeze(userId: string, tsym: string, quantity: 
                             );
                             Log.log(`[order] Square-off for ${tsym}: ${(lastErr as Error).message}`);
                             stopReason = 'resting-order';
-                            keepUnsettled(orderId, remainingQty, bestBid);
+                            keepUnsettled(orderId, remainingQty, sellPrice);
                             break;
                         }
                         if (fillInfo.filledQuantity <= 0) throw new Error('not filled');
@@ -651,7 +653,7 @@ export async function squareOffOnBreeze(userId: string, tsym: string, quantity: 
                             lastErr = new Error(`order ${orderId} would not cancel and its status cannot be read - it may still be resting at the broker; stopping rather than risk a double-sell`);
                             Log.log(`[order] ALERT: Square-off for ${tsym} (${userId}): ${(lastErr as Error).message}`, cancelErr);
                             stopReason = 'resting-order';
-                            keepUnsettled(orderId, remainingQty, bestBid);
+                            keepUnsettled(orderId, remainingQty, sellPrice);
                         }
                     }
                 }
