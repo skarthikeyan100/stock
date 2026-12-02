@@ -21,6 +21,7 @@ import { exchangeForTsym } from '../util/underlyings';
 import { shouldPokeEod } from '../util/eodClose';
 import { startGlobalMaxProfitMonitor } from './strategies/globalMaxProfit';
 import { startCombinedMaxProfitMonitor } from './strategies/combinedMaxProfit';
+import { startCombinedMaxLossMonitor } from './strategies/combinedMaxLoss';
 import { recordTick } from './strategies/markPrice';
 
 // Entry point for the `strategies` process. No Prism/Kite dependency at all -
@@ -520,6 +521,8 @@ export async function startStrategiesProcess() {
     startGlobalMaxProfitMonitor(() => strategies.getList());
     // settings.combinedMaxProfit: combined P&L of every strategy reaching it runs lock-profits once a day (a no-op while the setting is absent).
     startCombinedMaxProfitMonitor();
+    // settings.combinedMaxLoss: the loss-side mirror of the above (a no-op while the setting is absent).
+    startCombinedMaxLossMonitor();
     startEodClock();
 
     // The trading window is enforced at dispatch (Strategy.receivesEvents), not by clearing `enabled` in memory.

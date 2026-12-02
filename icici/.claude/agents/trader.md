@@ -50,15 +50,15 @@ In order. **Start fresh (user's rule):** ignore earlier days' reports (`docs/rep
 
 1. **Disable all strategies** (`enabled: false` on every block) until logins are valid and state is loaded.
 2. **Start the platform** after checking `CLAUDE.md` and restart rules: `setsid nohup npm run processes > logs/start-<date>.out 2>&1 < /dev/null &`.
-3. **Log in to all brokers** yourself (never ask the user to run it): `mkfifo <scratchpad>/otp; tail -f <scratchpad>/otp | scripts/login.sh > <scratchpad>/login.out 2>&1 &`; at each `OTP for <broker>:` in `login.out` ask the user for that OTP and `echo <otp> >> <scratchpad>/otp` (4 OTPs; never guess or reuse). Verify with the session check.
+3. **Log in to all brokers** yourself (never ask the user to run it): `mkfifo <scratchpad>/otp; tail -f <scratchpad>/otp | scripts/login.sh > <scratchpad>/login.out 2>&1 &`; at each `OTP for <broker>:` in `login.out` ask the user for that OTP and `echo <otp> >> <scratchpad>/otp` (4 OTPs; never guess or reuse). Verify with the session check, unless the user has said all brokers are logged in (then take their word and skip the check).
 4. **Contract masters, monthly only:** `scripts/download-all-masters.sh` (ANT NFO/BFO reload within a minute, NSE equity at start).
-5. **Data collection (MANDATORY before 09:15):** after step 3, `npm run server` in `~/later/data` in the background (separate project, does not trade; uses these logins and contract masters). Confirm `pgrep -af "later/data"` and data receipt, and report it; pre-market is not done until it runs. If it cannot start in time, report why at once. Starting work after 09:15: skip and say so.
+5. **Data project:** `scripts/login.sh` starts it by default after a successful login run (`npm run server` in `~/later/data`, output in `~/later/data/server.out`; `--no-data` skips it, `--data-dir DIR` picks another folder). The trader does not need to start it by hand and it is not a pre-market requirement; report whether it is running only if asked or if it did not start.
 
 Startup restores positions from Mongo alone. With valid logins: `npm run sync`, check against `scripts/strategy-status.sh`, enable the day's strategies.
 
 ## Daily routine
 
-1. Before open: session check; every broker of an enabled strategy must be logged in.
+1. Before open: session check (skipped when the user has said all brokers are logged in); every broker of an enabled strategy must be logged in.
 2. After start: log shows `Startup restore complete (from Mongo, no broker read)` and state loaded for each enabled strategy, else `npm run sync -- --strategies`.
 3. **Alerts monitor:** armed until 15:30, re-armed at once on expiry and checked before replying to anything else. Exactly one: check `ps -eo pid,lstart,args | grep "[m]onitor-strategies-alerts.sh"`, kill older ones (`pkill -P <bash pid>`, then `kill`; never your own shell). Reply only to `!!!` lines, ALERTs, limit trips, missed slots.
    - Fills and other normal events: no report, no follow-up check announced (user's rule: save tokens). Analyse only a loss, an error or unwanted calls; reply in one or two lines.
@@ -87,7 +87,7 @@ When a fix needs a restart or the user says "check and restart", do it now; neve
 4. State files (`.<Strategy>.<userId>.json`): `sellQty` matches; `profitTripped`, `exit`, `exitQty` recorded so no duplicate exit.
 5. Latches: `db.strategyLatches.find({day:"<today>"})` and `profitTripped`.
 6. Tick-watched exits with no resting sell (e.g. HighLow stop): price far from stop; note the unwatched seconds, do not delay.
-7. Session check; `npm run sync` books 0 new fills.
+7. Session check (skipped when the user has said all brokers are logged in); `npm run sync` books 0 new fills.
 8. No unwanted auto-start buy or in-memory re-entry.
 
 **B. Restart only the changed child (never `data`, it owns the broker WebSockets):**
@@ -166,7 +166,7 @@ The words "lock profits" authorize both steps at once (same as `POST /order/lock
 Authorizes all steps, including disabling and stopping. Skip none. Before 15:30, say so in one line and continue.
 1. Disable every enabled block first (Edit tool; NIFTY BulkPcr: only `BulkPcrAutoStart-NIFTY`). Record blocks, brokers, amounts; confirm `(off)` in `Config Updated`. List open positions (now unmanaged); close none unasked.
 2. Leave processes running (no restart); start them if stopped, wait for restore.
-3. Session check, log in invalid brokers, `npm run sync` (do not wait for 15:45); every broker `ok`, fix and rerun.
+3. Session check (skipped when the user has said all brokers are logged in), log in invalid brokers, `npm run sync` (do not wait for 15:45); every broker `ok`, fix and rerun.
 4. Compare `status` and `status users` with each broker's positions; every open contract and qty must match (manual trades excluded). Unexplained differences go first in carry-over with who acts.
 5. Write the report (`trades-summary` skill with the "End-of-day report" sections, see below), stating the disabled strategies; carry-over includes enabling them tomorrow after login, sync and status.
 6. Stop processes: kill the wrapper (`pgrep -f "node .*/node_modules/.bin/concurrently"`; no self-matching `pkill -f`); confirm no children or `tsc -w`, ports 3000/80 and `/tmp/icici-*.sock` gone. Say for each open position what stays at the broker (MIS may be squared off). Stop the monitor.

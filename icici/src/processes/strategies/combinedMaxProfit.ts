@@ -37,7 +37,7 @@ export function combinedMaxProfit(settings?: Record<string, any> | null): number
 }
 
 const counted = (listed: Set<string>) => (t: any) => isLockOwner(t.user, listed) && String(t.broker || 'kite') !== 'paper' && isOpenedToday(t.entryTime);
-const countedOpen = (stats: { trades: any[] }, listed: Set<string>) => stats.trades.filter((t) => counted(listed)(t)
+export const countedOpen = (stats: { trades: any[] }, listed: Set<string>) => stats.trades.filter((t) => counted(listed)(t)
     && num(t.quantity) > 0 && Number.isFinite(Number(t.price)) && Number(t.price) > 0);
 
 // `resting` (the contracts' resting sells) values the quantity they cover at no more than their price (restingMarks.ts).

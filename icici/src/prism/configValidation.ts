@@ -111,6 +111,11 @@ export function validateNumericRanges(label: string, obj: Record<string, any>): 
         const m = obj.combinedMaxProfit;
         if (!(typeof m === 'number' && Number.isFinite(m) && m > 0)) errors.push(`settings.combinedMaxProfit must be a positive number of rupees, e.g. 20000 (got ${JSON.stringify(m)}); remove the key for no combined cap`);
     }
+    // settings.combinedMaxLoss: the same for the combined loss limit (a positive number of rupees; the trip is at minus this).
+    if (label === 'settings' && obj.combinedMaxLoss !== undefined && obj.combinedMaxLoss !== null) {
+        const m = obj.combinedMaxLoss;
+        if (!(typeof m === 'number' && Number.isFinite(m) && m > 0)) errors.push(`settings.combinedMaxLoss must be a positive number of rupees, e.g. 50000 (got ${JSON.stringify(m)}); remove the key for no combined loss limit`);
+    }
 
     // An old or misspelled profit-limit key (overAllMaxProfit, combinedMaxprofit, maxProfitCombined ...) would switch the limit off without a word.
     if (label === 'settings') {
