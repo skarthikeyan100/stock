@@ -46,6 +46,17 @@ export function stepStopDistance(qty: number, base: number, slDistance: number, 
     return Math.max(step, slDistance - step * extra);
 }
 
+// Step-based target (same strategies; 2026-12-02): the target distance is `step` (priceDiff, the config base) for a leg holding one `base`
+// (initialQuantity) and grows by STEP_TARGET_INCREMENT (+5) for each further full `base` the leg holds. Like the stop it is a function of the leg's
+// quantity only (nothing extra is persisted): base 130, priceDiff 10: 130 -> 10, 260 -> 15, 390 -> 20, 520 -> 25.
+export const STEP_TARGET_INCREMENT = 5;
+export function stepTargetDistance(qty: number, base: number, step: number): number {
+    if (!(step > 0)) return step;
+    if (!(base > 0) || !(qty > 0)) return step;
+    const extra = Math.max(0, Math.floor((qty - base) / base + 1e-9));
+    return step + STEP_TARGET_INCREMENT * extra;
+}
+
 // The stop of a leg: its price has fallen to entry - stepStopDistance(its quantity). Same reason label as the fixed slDistance stop.
 export function stepStopReason(leg: ExitLeg & { entry: number }, ltp: number, base: number, slDistance: number, step: number): ExitReason | undefined {
     const sl = stepStopDistance(leg.qty, base, slDistance, step);

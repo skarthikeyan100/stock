@@ -34,7 +34,7 @@ import { resolveUnconfirmedBuy as resolveUnconfirmedBuyShared, UnconfirmedBuyRes
 import { bookPlatformSoldLegs } from './platformSells';
 import { carryOver, reportCarried, CarriedBatch, CarriedInput } from './dayRollover';
 import { lostFollowUp, lostExitFollowUp } from './chainFollowUp';
-import { LegExits, ExitHost, ExitReason, pointsRule, sellDriftReason, stepStopReason } from './legExit';
+import { LegExits, ExitHost, ExitReason, pointsRule, sellDriftReason, stepStopReason, stepTargetDistance } from './legExit';
 import { isInsufficientFunds } from './insufficientFunds';
 import { fetchOpenTradesWithRetry, heldQuantity } from './openTrades';
 import { registerTrade, unregisterTrade } from '../processes/strategies/tokenRouter';
@@ -235,6 +235,11 @@ export default class ExperimentalScaledStrategy extends Strategy {
 
     private priceDiff(): number {
         return Number(this.cfg()?.priceDiff);
+    }
+
+    // The distance of a leg's resting sell above its entry: priceDiff, plus 5 for each further initialQuantity the leg holds (legExit.ts stepTargetDistance).
+    private targetDistance(leg: SimpleLeg): number {
+        return stepTargetDistance(leg.qty, Number(this.cfg()?.initialQuantity), this.priceDiff());
     }
 
     // maxProfit (rupees) is required in the block or as settings.maxProfit: no default here. Missing / not a positive number blocks every new entry (see the gate in
@@ -533,7 +538,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
                 leg.resting = restingFromPending(leg, pending); // before the price below is assumed: an assumed price never caps the max-profit total
                 leg.sellQty = pending.reduce((s, p) => s + Number(p.quantity || 0), 0);
                 if (leg.resting.length && !leg.resting.some((r) => r.price === leg.sellPrice)) leg.sellPrice = leg.resting[0].price; // the order side's price wins over a stale record
-                if (leg.sellQty > 0 && !leg.sellPrice) leg.sellPrice = roundToTick(leg.entry + this.priceDiff());
+                if (leg.sellQty > 0 && !leg.sellPrice) leg.sellPrice = roundToTick(leg.entry + this.targetDistance(leg));
                 // Some of the leg rests but not all of it (2026-11-11: a clamped placement after a double-up left 325 of 650 resting): the rest is placed from ticks.
                 leg.sellShortfall = leg.sellQty > 0 && leg.sellQty < this.remaining(leg) ? this.remaining(leg) - leg.sellQty : 0;
                 if (leg.sellShortfall > 0) Log.log(`${this.tag} ALERT: reconcile: ${leg.tsym} holds ${this.remaining(leg)} but only ${leg.sellQty} rests as a sell - placing the other ${leg.sellShortfall} from ticks`);
@@ -869,7 +874,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
         if (quantity <= 0) return;
         this.busy.add(leg.id);
         this.lastSellAttempt.set(leg.id, Date.now());
-        const price = roundToTick(leg.entry + this.priceDiff());
+        const price = roundToTick(leg.entry + this.targetDistance(leg));
         this.placing.set(leg.id, { qty: quantity, price });
         try {
             const res = await OrderClient.getInstance().chunkedSquareOffLimit(this.userId, {
@@ -911,7 +916,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
         if (quantity <= 0) { leg.sellShortfall = 0; return; }
         this.busy.add(leg.id);
         this.lastSellAttempt.set(leg.id, Date.now());
-        const price = roundToTick(leg.entry + this.priceDiff());
+        const price = roundToTick(leg.entry + this.targetDistance(leg));
         this.placing.set(leg.id, { qty: quantity, price });
         try {
             const res: any = await OrderClient.getInstance().chunkedSquareOffLimit(this.userId, {
@@ -1453,7 +1458,7 @@ export default class ExperimentalScaledStrategy extends Strategy {
     // placeSell for a given quantity while the caller already holds the leg's busy slot.
     private async placeSellQty(leg: SimpleLeg, quantity: number): Promise<void> {
         if (quantity <= 0 || leg.status !== 'open') return;
-        const price = roundToTick(leg.entry + this.priceDiff());
+        const price = roundToTick(leg.entry + this.targetDistance(leg));
         this.placing.set(leg.id, { qty: quantity, price });
         try {
             const res = await OrderClient.getInstance().chunkedSquareOffLimit(this.userId, {
