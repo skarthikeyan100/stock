@@ -28,6 +28,8 @@ import { ExBroker, ExPending, ExState, MAX_ENTRY_RETRIES, PENDING_MAX_AGE_MS, Ri
 //
 // Config: right (CE|PE), maxInvestment, target, stopLoss (points or "N%"; both required, not none; block or settings), driftPoints (option points),
 // brokers, index (NIFTY). entryTimeoutMinutes (block or settings) cancels an unfilled buy; the cycle then retries the same buy up to twice.
+const ADOPT_CHECK_MS = 60_000; // how often an unknown-outcome entry is looked for at the broker
+
 export default class ExpiryStrategy extends LimitEntryStrategy {
     protected readonly logTag = `Expiry:${this.userId}`;
     protected readonly strategyType = 'ExpiryStrategy';
@@ -119,8 +121,75 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
     protected async placeExit(leg: Leg): Promise<void> {
         if (leg.stopSell) { leg.exit = 'self'; return; }
         if (await this.takeOverRestingStop(leg)) return;
+        if (await this.takeOverRestingSells(leg)) return;
         const ex = this.exitFor(this.avgPrice(leg));
         await this.protectLeg(leg, ex.target, ex.stop);
+    }
+
+    // Any resting sell of this contract (a target sell placed before a restart, or for a lot adopted from the broker) is the leg's exit: no second
+    // protection goes over it. Quantity it does not cover gets its own target sell; the stop is the tick stop at the calculated price.
+    private async takeOverRestingSells(leg: Leg): Promise<boolean> {
+        const sells = await OrderClient.getInstance().getPendingSells(this.userId, leg.broker, leg.tsym);
+        const covered = sells.reduce((s, o) => s + Number(o.quantity || 0), 0);
+        if (covered <= 0) return false;
+        const ex = this.exitFor(this.avgPrice(leg));
+        const unsold = leg.filledQty - leg.soldQty;
+        leg.stop = ex.stop;
+        this.armSelfStop(leg);
+        if (covered < unsold) {
+            await OrderClient.getInstance().brokerPlaceLimitSellBare(this.userId, {
+                broker: leg.broker as any, tradingSymbol: leg.tsym, instrumentToken: leg.token, quantity: unsold - covered, price: ex.target, exchange: leg.exchange,
+            });
+        }
+        leg.exit = 'self';
+        this.save();
+        Log.log(`[${this.logTag}] ${leg.broker} ${leg.tsym}: a resting sell of ${covered} is already there - kept as the exit${covered < unsold ? `, the other ${unsold - covered} sells @ ${ex.target}` : ''}; stop ${ex.stop} watched on ticks`);
+        return true;
+    }
+
+    // An entry whose outcome was unknown (the order call failed without an answer) may have filled at the broker with no fill ever reported, so
+    // no leg booked it and nothing protects it (live 2026-12-02 kite: EX-kite-2 PE buy ECONNABORTED at 10:12:40, 195 lots held from 10:17:47, no
+    // sell). The broker's position is read: what this user's books hold, or what no user's books hold at all (never another strategy's lots),
+    // capped at the entry's size, is booked as this leg's fill at its limit price. The normal exit placement then protects it (placeExit checks the
+    // resting sells first). Throttled; keeps looking until the end of the day, since the unseen order may still fill later.
+    private adoptChecking = new Set<string>();
+    private adoptCheckedAt = new Map<string, number>();
+    private async adoptUnknownEntry(leg: Leg): Promise<void> {
+        const broker = leg.broker;
+        if (this.adoptChecking.has(broker) || Date.now() - (this.adoptCheckedAt.get(broker) ?? 0) < ADOPT_CHECK_MS) return;
+        this.adoptChecking.add(broker);
+        this.adoptCheckedAt.set(broker, Date.now());
+        try {
+            const client = OrderClient.getInstance();
+            const cancel = await client.cancelRestingLimitBuys(this.userId, { tradingSymbol: leg.tsym, broker: broker as any });
+            if (cancel.cancelFailed) return;
+            const h = await client.getContractHolders(this.userId, broker, leg.tsym);
+            const live = Math.max(0, Number(h?.live) || 0);
+            const byUser = h?.byUser ?? {};
+            const all = Object.values(byUser).reduce((s, q) => s + (Number(q) > 0 ? Number(q) : 0), 0);
+            const mine = Math.max(0, Number(byUser[this.userId]) || 0);
+            const qty = Math.min(leg.qty, live, Math.max(mine, live - all));
+            if (!(qty > 0) || leg.status !== 'failed' || !leg.entryUnknown || leg.filledQty > 0) return;
+            let price = leg.price;
+            if (mine > 0) {
+                const row = (await client.getOpenTrades(this.userId)).find((t: any) => t.tsym === leg.tsym && (t.broker ?? 'kite') === broker && Number(t.quantity) > 0);
+                const p = Number(row?.originalEntryPrice ?? row?.price);
+                if (p > 0) price = p;
+            }
+            leg.qty = qty;
+            leg.price = price;
+            leg.filledQty = qty;
+            leg.boughtValue = qty * price;
+            leg.entryCancelled = true;
+            leg.entryUnknown = false;
+            leg.status = 'filled';
+            this.save();
+            Log.log(`[${this.logTag}] ALERT: ${broker} ${leg.tsym}: the broker holds ${live} (this user's books ${mine}, all users' ${all}) - the entry whose outcome was unknown did fill; booked ${qty} @ ${price.toFixed(2)}, its exit is placed next`);
+        } catch (e: any) {
+            Log.log(`[${this.logTag}] ${broker} ${leg.tsym}: could not read the broker for the unknown-outcome entry (will retry): ${e?.message ?? e}`);
+        } finally {
+            this.adoptChecking.delete(broker);
+        }
     }
 
     protected async topUpExit(leg: Leg, delta: number): Promise<void> {
@@ -258,6 +327,7 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         for (const broker of brokers) {
             if (!this.placingNext) this.decideCycleEnd(broker); // not while an entry is being placed: its leg is not recorded yet
             const leg = this.state.legs[broker];
+            if (leg && leg.status === 'failed' && leg.entryUnknown && leg.filledQty <= 0 && !isPastEodClose()) await this.adoptUnknownEntry(leg);
             if (leg && this.unfilledBuy(leg) && this.driftPoints() !== null) this.armSelfStop(leg); // the drift needs the option's ticks (idempotent; also after a restart)
         }
         if (this.driftPoints() === null && !this.driftWarned) { this.driftWarned = true; Log.log(`[${this.logTag}] ALERT: driftPoints (${(this.cfg() as any).driftPoints}) must be a positive number - the drift flip is OFF`); }
@@ -287,6 +357,8 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         if (!p || this.placingNext) return;
         const drop = (why: string, alert = false) => { b.pending = undefined; this.save(); Log.log(`[${this.logTag}] ${alert ? 'ALERT: ' : ''}${broker} ${p.reason}: BUY ${p.right} not placed - ${why}`); };
         if (Date.now() - p.at > PENDING_MAX_AGE_MS) return drop('it is more than 2 minutes old', true);
+        const unknown = this.state.legs[broker];
+        if (unknown && unknown.status === 'failed' && unknown.entryUnknown && unknown.filledQty <= 0) return; // its unknown-outcome entry is still being looked for at the broker: a new cycle would drop that leg
         if (this.legBusy(broker) || this.drifting.has(broker)) return; // this broker's leg is still placing / resting / held: wait until it is flat
         if (!(this.niftyLtp > 0)) return;
         if (this.pastEntryWindow()) return drop('the end-of-day close has passed');
