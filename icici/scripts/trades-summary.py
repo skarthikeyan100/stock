@@ -256,7 +256,7 @@ for strat in sorted({r['strategy'] for r in rows}):
     for broker in sorted({r['broker'] for r in rows if r['strategy'] == strat}):
         for title, rs in rounds(strat, [r for r in rows if r['strategy'] == strat and r['broker'] == broker]):
             label = f'{broker} · {title}'
-            t, sub = table(sorted(rs, key=lambda x: x['exit']))
+            t, sub = table(sorted(rs, key=lambda x: (x['buy_t'], x['entry'], x['exit'])))
             sections.append(f'<h3>{html.escape(label)}</h3>\n{t}')
             summary.append((strat, label, len(rs), sub))
 
@@ -290,7 +290,7 @@ table.sum{{min-width:0;max-width:760px}} .grand td{{font-size:16px;font-weight:7
 ul.notes{{color:var(--muted);max-width:900px}}
 </style></head><body>
 <h1>Trades, {args.date}</h1>
-<p class="meta">One row per closed buy+sell pair ({len(rows)} trades). P&amp;L is gross of brokerage and taxes. Realized is the cumulative realized P&amp;L of that table's strategy and broker after that exit, in exit-time order.</p>
+<p class="meta">One row per closed buy+sell pair ({len(rows)} trades). P&amp;L is gross of brokerage and taxes. Rows are in buy-time order. Realized is the cumulative realized P&amp;L of that table's strategy and broker after that exit (computed in exit-time order).</p>
 {''.join(sections)}
 <h2>Totals (sum of P&amp;L)</h2>
 <table class="sum"><thead><tr><th>Strategy</th><th>Broker · round</th><th class="n">Trades</th><th class="n">P&amp;L</th></tr></thead><tbody>
