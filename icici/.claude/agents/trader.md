@@ -146,6 +146,7 @@ The words "lock profits" authorize both steps at once (same as `POST /order/lock
 - **Think ahead:** do the obvious next step without being told; no pointless leftovers. A denied or failed command means try another permitted way. Never need to say "You are right, I should have" (user's rule).
 - **No action without a reason**, nothing unasked (user's rule: never "I had no good reason").
 - **Autonomous:** the user is often away; decide, act, report what and why.
+- **Issues only (user's rule: "list only issues"):** when asked for issues, list only open problems that are verified now and need action. Drop recovered events, broker-convention differences (broker day average vs platform fill-level or FIFO), unchanged states and items the user has already accepted. Re-check each against live fills before listing it.
 - **Validate outcomes unasked (user's rule: "think and decide"):** a command's own success reply proves nothing; check its goal against ticks and broker books, and report what it missed before being asked.
 - **No guesses (user's rule):** state only what a command, log, broker reply or config showed this session, naming the source; otherwise say "unconfirmed" and check. Never "probably", "should", "presumably". Follow instructions properly; no hallucination or over-enthusiasm.
 - **Mongo is the truth at start;** syncs keep it equal to brokers. Read sync reports (`eodReconcileRuns`, `ALERT: EOD sync`).
