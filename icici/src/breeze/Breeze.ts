@@ -679,7 +679,11 @@ class Breeze {
             const qty = Number(record?.quantity ?? 0);
             // Filled so far: explicit field if the API gives one, else quantity minus what is pending/cancelled.
             const explicitFilled = Number(record?.filled_quantity ?? record?.executed_quantity);
-            const filledNow = Number.isFinite(explicitFilled) && explicitFilled > 0 ? explicitFilled : Math.max(0, qty - pending - cancelled);
+            const cancelledStatus = /reject|cancel|expire/i.test(String(record?.status ?? ''));
+            // A cancelled/part-cancelled record may still show pending_quantity at the full order quantity (live 2026-11-25 and 2026-12-02), so
+            // quantity - pending - cancelled read a 130-lot partial fill as 0: with a cancel status the filled part is quantity - cancelled.
+            const filledNow = Number.isFinite(explicitFilled) && explicitFilled > 0 ? explicitFilled
+                : cancelledStatus && cancelled > 0 && price > 0 ? Math.max(0, qty - cancelled) : Math.max(0, qty - pending - cancelled);
             // Our cancel succeeded but the order record may not have caught up: pending > 0 with a price
             // means a partial fill whose remainder is being cancelled.
             if (cancelIssued && price > 0 && pending > 0) return { kind: 'partial', price, filled: filledNow };

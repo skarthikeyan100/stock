@@ -34,7 +34,8 @@ export interface ExState {
 export const MAX_ENTRY_RETRIES = 2;
 export const PENDING_MAX_AGE_MS = 2 * 60_000;
 
-export type ExitKind = 'target' | 'stop' | 'other';
+// 'lock' = the exit was the platform's own lock-profits / latch sell (disableAllAndLockProfits) and not at the target or stop price.
+export type ExitKind = 'target' | 'stop' | 'lock' | 'other';
 
 // How a closed cycle ended, from its average entry and exit price. 'other' is anything in between (an end-of-day close, a manual sell): no re-entry.
 // The halves of the target / stop distances are the boundaries, so a market stop that filled a little above the stop price is still a stop.
@@ -45,11 +46,12 @@ export function classifyExit(entry: number, exitPrice: number, target: number, s
     return 'other';
 }
 
-// What follows a closed cycle: a target re-buys the same contract at the bought price, a stop buys the opposite right at the ATM, anything else nothing.
+// What follows a closed cycle: a target re-buys the same contract at the bought price, a stop buys the opposite right at the ATM, a platform lock close buys the SAME right again at a fresh ATM (no hedge, no opposite), anything else nothing.
 export function nextAfterExit(kind: ExitKind, right: Right, strike: number | undefined, entryAvg: number): ExPending | null {
     const at = Date.now();
     if (kind === 'target') return { right, price: entryAvg, strike, reason: 'target hit: buy again at the same price', at };
     if (kind === 'stop') return { right: opposite(right), reason: 'stop hit: buy the opposite right', at };
+    if (kind === 'lock') return { right, reason: 'platform lock closed the leg: buy the same right again', at };
     return null;
 }
 

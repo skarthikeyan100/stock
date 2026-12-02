@@ -987,14 +987,14 @@ function needsGttAdoption(t: Trade): boolean {
         && (!gttAdoptTried.has(adoptKey(t)) || gttAdoptNow.has(t.tsym));
 }
 function adoptUntrackedGtts(liveGtts: any[]): void {
-    const owned = new Set<any>();
+    const owned = new Set<any>(bookkeeping.firedGttIds());
     for (const t of bookkeeping.trades) {
         if (t.gttTriggerId != null) owned.add(t.gttTriggerId);
         for (const x of t.extraGttTriggerIds ?? []) owned.add(x);
     }
     for (const t of bookkeeping.trades.filter(needsGttAdoption)) {
         gttAdoptTried.add(adoptKey(t));
-        let matches = liveGtts.filter((g: any) => g?.condition?.tradingsymbol === t.tsym && (g.status === 'active' || g.status === 'triggered')
+        let matches = liveGtts.filter((g: any) => g?.condition?.tradingsymbol === t.tsym && g.status === 'active' // a fired GTT is never live: the platform's own fired ones (earlier cycles) are booked by the poll / handed over
             && !owned.has(g.id) && !handedOverGtts.has(g.id) && Number(g.orders?.[0]?.quantity) === t.quantity);
         if (matches.length > 1 && t.targetPrice != null && t.stopLossPrice != null) {
             // Two users on one contract with the same quantity (a mirror pair) is normal: tell the GTTs apart by this leg's own stop/target pair.

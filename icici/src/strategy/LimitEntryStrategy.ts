@@ -88,6 +88,7 @@ export interface Leg {
     // last placed for. Saved before the order goes out: no target sell is placed over it, also after a restart.
     stopSell?: { price: number; covered: number };
     outcomeRecorded?: boolean;
+    platformClosed?: boolean; // closed by the platform's OWN sell that filled while the strategy was disabled (lock-profits / latch), booked by reconcile
 }
 
 export interface State {
@@ -1010,6 +1011,7 @@ export abstract class LimitEntryStrategy extends Strategy {
                     leg.soldValue += qty * price;
                     if (leg.soldQty >= leg.filledQty) {
                         leg.status = 'closed';
+                        leg.platformClosed = true;
                         this.unwatch(leg);
                         this.recordOutcomeOnce(leg);
                         closedAny = true;

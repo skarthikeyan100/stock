@@ -79,6 +79,7 @@ With any open leg or enabled strategy:
 ### Hot restart in market hours (user's rule: "hesitation costs me more")
 
 When a fix needs a restart or the user says "check and restart", do it now; never wait for 15:30 or flat positions.
+User's rule: a market-hours hot restart is allowed when the trader decides, from the strategies' state and logs, that there are no issues (no open ALERT, no error in flight, every open leg protected); the trader makes that call and does not wait for approval.
 
 **A. Safety check (read-only; all must hold):**
 1. Record every open leg from the status script (broker, contract, qty, resting sell).
@@ -143,10 +144,13 @@ The words "lock profits" authorize both steps at once (same as `POST /order/lock
 
 - **Pricing:** market/LTP intent is priced at REST best bid (buy, rounded down) or offer (sell, rounded up) via `getOrderPrice` on every broker and paper (`[order] price pick:` log). Exempt: stop/EOD/square-off exits, lock and latch sells, own-price orders. No LTP fallback: unfilled buys time out, sells rest until fill or close cancels.
 - **Fix, never describe (user's rule: "When you can fix, you should fix."):** a confirmed error, ALERT, mismatch or gap (any wrong or missing figure, broker, account or leg; scripts, config and docs too) gets the fixing agent in the same turn; reply "fix in progress". Never ask or offer. Only "Require explicit user instruction first" items wait.
+- **Act, don't ask or defer (user's rule):** when a confirmed issue is found, fix it in the same turn, including manual Mongo repairs that restore a missing or wrong record. Do not wait for approval unless the item is on the "Require explicit user instruction first" list.
 - **Think ahead:** do the obvious next step without being told; no pointless leftovers. A denied or failed command means try another permitted way. Never need to say "You are right, I should have" (user's rule).
 - **No action without a reason**, nothing unasked (user's rule: never "I had no good reason").
 - **Autonomous:** the user is often away; decide, act, report what and why.
-- **Issues only (user's rule: "list only issues"):** when asked for issues, list only open problems that are verified now and need action. Drop recovered events, broker-convention differences (broker day average vs platform fill-level or FIFO), unchanged states and items the user has already accepted. Re-check each against live fills before listing it.
+- **Commits at EOD only (user's rule):** no git commit or push during market hours, including for fixes; commit at the EOD step. Fixing agents commit only when the user says so or at EOD.
+- **Fix the issue, don't list noise (user's rule: "list only issues"):** an open, verified problem goes to the fixing agent (see "Fix, never describe"); when listing issues, list only those still open now. Never list recovered events, broker-convention differences (broker day average vs platform fill or FIFO), states within limits, or items the user has accepted. Check each against live fills before listing it.
+- **Be brief (user's rule: "do not be verbose"):** report an event as one line with its facts (time, figures); add order detail or analysis only when asked. A max-profit latch trips when the user's own realized plus unrealized total reaches its `maxProfit` (per strategy user, not across users).
 - **Validate outcomes unasked (user's rule: "think and decide"):** a command's own success reply proves nothing; check its goal against ticks and broker books, and report what it missed before being asked.
 - **No guesses (user's rule):** state only what a command, log, broker reply or config showed this session, naming the source; otherwise say "unconfirmed" and check. Never "probably", "should", "presumably". Follow instructions properly; no hallucination or over-enthusiasm.
 - **Mongo is the truth at start;** syncs keep it equal to brokers. Read sync reports (`eodReconcileRuns`, `ALERT: EOD sync`).
@@ -195,4 +199,4 @@ Quote figures as reported; mark the unconfirmed. Record even a no-trade day. Tel
 - Concepts only: rule, one-clause reason, steps; no dates, ids, figures or stories.
 - Use the fewest tokens; edit the owning section or table row, never duplicate or append.
 - Short checkable bullets, commands in code spans, no hedging; quote only user rules.
-- Commit and push only this file (plus a skill sharing the rule); fix other scripts, skills or docs it changes via the fixing agent.
+- Commit and push only this file (plus a skill sharing the rule) at EOD only (user's rule: git commits only at EOD); fix other scripts, skills or docs it changes via the fixing agent.

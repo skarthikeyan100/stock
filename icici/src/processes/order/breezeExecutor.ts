@@ -1,5 +1,6 @@
 import { fitToBudget } from '../../util/buyBudget';
 import { ownerFields } from './neverShortClass';
+import { recordOrderOwner } from './orderOwners';
 import Log from '../../util/Log';
 import Breeze from '../../breeze/Breeze';
 import ANT from '../../ant/ANT';
@@ -513,6 +514,9 @@ export async function squareOffOnBreeze(userId: string, tsym: string, quantity: 
             Log.log(`[order] Squaring off ${tsym} qty=${remainingQty}/${quantity} @ ${bestBid} (limit, attempt ${attempt}/${maxAttempts}) for ${userId} via Breeze`);
             const { orderId } = await placeLimitOptionOrder(contract, 'sell', remainingQty, bestBid);
             lastOrderId = orderId;
+            // The order's owner goes in the ledger the moment it exists (live 2026-12-02 SimpleContinuousStrategy-Breeze 202612023800004008: a sell that
+            // part-filled 130 of 455 before its cancel was never tracked, its fill never booked, and the end-of-day sync found no owner for it).
+            recordOrderOwner(orderId, userId, 'breeze');
             try {
                 const exitPrice = await waitForBreezeFill(orderId, contract.exchange, 8000, 1, 7000, false);
                 await recordSellFill(orderId, exitPrice, remainingQty);
@@ -562,7 +566,13 @@ export async function squareOffOnBreeze(userId: string, tsym: string, quantity: 
                         const filledQty = cancelErr.filledQuantity;
                         let lateFillPrice: number;
                         try {
-                            lateFillPrice = await Breeze.getInstance().getFillPrice(contract.exchange, orderId, 3, 2000);
+                            // The order record's own average price first: it is the price of exactly the quantity the cancel recheck confirmed (filledQty).
+                            // getFillPrice reads a part-filled-then-cancelled record as 'filled=0' when Breeze leaves pending_quantity at the full order
+                            // quantity (live 2026-12-02: status 'Partially Executed And Cancelled', 130 of 455 filled @ 160.10) and then threw, so the
+                            // fill was never booked.
+                            let recordPrice = 0;
+                            try { recordPrice = (await getBreezeOrderFillInfo(orderId, contract.exchange))?.avgPrice ?? 0; } catch { recordPrice = 0; }
+                            lateFillPrice = recordPrice > 0 ? recordPrice : await Breeze.getInstance().getFillPrice(contract.exchange, orderId, 3, 2000);
                         } catch (fillPriceErr) {
                             // Deliberately NOT wrapping the recordSellFill call
                             // below in this same catch (confirmed via code
@@ -570,7 +580,8 @@ export async function squareOffOnBreeze(userId: string, tsym: string, quantity: 
                             // different problem than a price-fetch failure,
                             // and would otherwise get misreported under this
                             // "fetching its price failed" message.
-                            Log.log(`[order] Square-off order ${orderId} confirmed already filled (qty=${filledQty}) but fetching its price failed after retries - not retrying a fresh sell (would double-sell); leaving for the next reconcile cycle:`, fillPriceErr);
+                            Log.log(`[order] Square-off order ${orderId} confirmed already filled (qty=${filledQty}) but fetching its price failed after retries - not retrying a fresh sell (would double-sell); leaving it on the pending list so the poller books it:`, fillPriceErr);
+                            keepUnsettled(orderId, remainingQty, bestBid);
                             throw fillPriceErr;
                         }
                         Log.log(`[order] Square-off order ${orderId} confirmed already filled qty=${filledQty} at ${lateFillPrice} during cancel - recording it${filledQty < remainingQty ? ' and retrying the genuine remainder' : ''}`);

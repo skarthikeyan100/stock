@@ -35,6 +35,7 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
     protected readonly strategyType = 'ExpiryStrategy';
     private niftyLtp = 0;
     private placingNext = false;
+    private unknownAlerted = ''; // cycle key whose unknown-outcome entry was already alerted (log throttle only)
     private drifting = new Set<string>(); // brokers whose drift cancel is in flight (decideCycleEnd must not see the half-way state)
     private driftWarned = false;
     private rightWarned = false;
@@ -176,6 +177,11 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
                 const p = Number(row?.originalEntryPrice ?? row?.price);
                 if (p > 0) price = p;
             }
+            // The Buy never reached Mongo (no order id was ever reported): write it as a normal fill first (the later sell, a restart and the
+            // end-of-day sync need it). Books only what this user's books lack, so a repeat or a restart books nothing twice. A failure throws to the
+            // retry below with the leg untouched.
+            const booked = await client.bookAdoptedBuy(this.userId, { broker, tradingSymbol: leg.tsym, token: leg.token, quantity: qty, price });
+            if (mine <= 0 && booked.booked > 0 && booked.price > 0) price = booked.price;
             leg.qty = qty;
             leg.price = price;
             leg.filledQty = qty;
@@ -183,8 +189,11 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
             leg.entryCancelled = true;
             leg.entryUnknown = false;
             leg.status = 'filled';
+            // The cycle's end was not decided while its entry was unknown (decideCycleEnd); a decidedKey left by an older state would skip the end of this now-held leg.
+            const bs = this.bs(broker);
+            if (bs.seq && bs.decidedKey === this.cycleKey(broker, bs.seq)) bs.decidedKey = undefined;
             this.save();
-            Log.log(`[${this.logTag}] ALERT: ${broker} ${leg.tsym}: the broker holds ${live} (this user's books ${mine}, all users' ${all}) - the entry whose outcome was unknown did fill; booked ${qty} @ ${price.toFixed(2)}, its exit is placed next`);
+            Log.log(`[${this.logTag}] ALERT: ${broker} ${leg.tsym}: the broker holds ${live} (this user's books ${mine}, all users' ${all}) - the entry whose outcome was unknown did fill; booked ${qty} @ ${price.toFixed(2)} (${booked.booked} written to Mongo), its exit is placed next`);
         } catch (e: any) {
             Log.log(`[${this.logTag}] ${broker} ${leg.tsym}: could not read the broker for the unknown-outcome entry (will retry): ${e?.message ?? e}`);
         } finally {
@@ -273,17 +282,24 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         if (!b.seq || this.drifting.has(broker)) return;
         const key = this.cycleKey(broker, b.seq);
         if (b.decidedKey === key || this.legBusy(broker)) return;
-        b.decidedKey = key;
         const right = b.cycleRight ?? this.configuredRight();
         const leg = this.state.legs[broker];
         const tag = `${broker} cycle ${key}`;
+        // An entry whose outcome is unknown has no end yet: adoptUnknownEntry may still book its fill, and then its exit ends the cycle. Not decided
+        // (decidedKey stays unset) so that evaluation happens; nothing is bought meanwhile (runPending waits on the unknown leg). Alerted once per key.
+        if ((!leg || leg.filledQty <= 0) && leg?.entryUnknown) {
+            if (this.unknownAlerted !== key) {
+                this.unknownAlerted = key;
+                Log.log(`[${this.logTag}] ALERT: ${tag}: the entry order's outcome is unknown (it may be live at the broker) - not bought again, no further entry until it is resolved on ${broker}; check by hand`);
+            }
+            return;
+        }
+        b.decidedKey = key;
         if (!leg || leg.filledQty <= 0) {
             const tries = b.retries ?? 0;
             // A permanent rejection (IP, login, order parameters) placed nothing and uses up no retry: the entry waits out the broker's pause.
             const refused = this.retry.permanent(`entry:${broker}`);
-            if (leg?.entryUnknown) {
-                Log.log(`[${this.logTag}] ALERT: ${tag}: the entry order's outcome is unknown (it may be live at the broker) - not bought again, no further entry today on ${broker}; check by hand`);
-            } else if (right && (refused || tries < MAX_ENTRY_RETRIES) && !this.pastEntryWindow()) {
+            if (right && (refused || tries < MAX_ENTRY_RETRIES) && !this.pastEntryWindow()) {
                 b.retries = refused ? tries : tries + 1;
                 b.pending = { right, price: b.cyclePrice, strike: b.cyclePrice !== undefined ? b.cycleStrike : undefined, reason: 'entry not filled', at: Date.now() };
                 Log.log(`[${this.logTag}] ${tag} ended with nothing filled (entry refused, cancelled or unaffordable) - trying ${right} again (${b.retries}/${MAX_ENTRY_RETRIES})`);
@@ -305,11 +321,13 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         try { ex = this.exitFor(entry); } catch (e: any) { Log.log(`[${this.logTag}] ALERT: ${tag}: ${e?.message ?? e} - no further entry on ${broker}`); this.save(); return; }
         const exitPx = leg.soldValue / leg.soldQty;
         const byPrice = classifyExit(entry, exitPx, ex.target, ex.stop);
-        const kind = byPrice === 'other' && leg.stopSell ? 'stop' : byPrice; // a triggered stop sell may fill above its price: still the stop
+        // Rule: a close the platform's own lock sell made (booked by reconcile as platformClosed) that is neither at the target nor at the stop is a 'lock' exit.
+        const lockedByPlatform = byPrice === 'other' && leg.platformClosed === true;
+        const kind = lockedByPlatform ? 'lock' : byPrice === 'other' && leg.stopSell ? 'stop' : byPrice; // a triggered stop sell may fill above its price: still the stop
         const next = nextAfterExit(kind, right, b.cycleStrike, entry);
         if (next) {
             b.pending = next;
-            Log.log(`[${this.logTag}] ${kind === 'target' ? 'TARGET' : 'STOP'} on ${broker}: ${right} ${leg.tsym} bought @ ${entry.toFixed(2)}, sold @ ${exitPx.toFixed(2)} (target ${ex.target}, stop ${ex.stop}) -> ${next.reason}${next.price !== undefined ? ` @ ${next.price.toFixed(2)}` : ''}: BUY ${next.right}`);
+            Log.log(`[${this.logTag}] ${kind === 'target' ? 'TARGET' : kind === 'lock' ? 'LOCK' : 'STOP'} on ${broker}: ${right} ${leg.tsym} bought @ ${entry.toFixed(2)}, sold @ ${exitPx.toFixed(2)} (target ${ex.target}, stop ${ex.stop}) -> ${next.reason}${next.price !== undefined ? ` @ ${next.price.toFixed(2)}` : ''}: BUY ${next.right}`);
         } else {
             Log.log(`[${this.logTag}] ${tag}: ${right} ${leg.tsym} bought @ ${entry.toFixed(2)}, sold @ ${exitPx.toFixed(2)} - neither the target (${ex.target}) nor the stop (${ex.stop}) (end-of-day or manual close) - no further entry on ${broker}`);
         }

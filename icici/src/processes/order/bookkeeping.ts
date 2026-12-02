@@ -356,6 +356,8 @@ class OrderBookkeeping {
     // Sell order id -> id of the Kite GTT whose trigger placed it (set by the GTT poll before it books the exit). recordFill reads it: a GTT-fired exit
     // sold ONE lot, so the row's other GTTs (the other lots' exits) stay live while lots remain.
     private readonly gttFiredOrders = new Map<string, number>();
+    /** Ids of GTTs the platform saw fire (this process): never untracked broker GTTs. */
+    firedGttIds(): number[] { return Array.from(this.gttFiredOrders.values()); }
     markGttExit(broker: string, orderId: string | number, gttId: number): void { const k = this.fk(broker, orderId); this.brokerOwnedExitOrderIds.add(k); this.gttFiredOrders.set(k, gttId); }
     isBrokerOwnedExit(broker: string | undefined, orderId: string | number | undefined): boolean { return orderId != null && orderId !== '' && this.brokerOwnedExitOrderIds.has(this.fk(broker, orderId)); }
     // Kite GTT support injected by kiteExecutor (this module cannot import it): the order ids that triggered GTTs of the platform's open rows placed
@@ -1368,7 +1370,7 @@ class OrderBookkeeping {
 
     // Records a fill directly (used by the Kite buy/GTT-trigger path, which
     // doesn't go through Prism's websocket 'om' message shape at all).
-    async recordFill(tradeEvent: Trade): Promise<void> {
+    async recordFill(tradeEvent: Trade, notify = true): Promise<void> {
         this.rollPnlDay();
         // A NaN/negative price or a non-positive quantity would poison the aggregate average, every later P&L and the investment gate
         // (NaN >= cap is false, so the gate opens). Quantity cannot be repaired. recordFill has no broker context (callers pass the price they
@@ -1484,7 +1486,8 @@ class OrderBookkeeping {
         // Newly booked (every duplicate / already-stored path returned above): only now may a parked Sell be cleared.
         if (tradeEvent.action === 'Sell') this.clearParkedSells(tradeEvent, hadRow);
         // One throwing listener must not skip the rest (the strategy notification) after the position is already booked.
-        for (const l of this.fillListeners) {
+        // notify=false: the caller books its own leg from the answer (bookAdoptedBuy), a notification would book it twice.
+        for (const l of notify ? this.fillListeners : []) {
             try { l(tradeEvent.user || 'Default', tradeEvent); } catch (e) { Log.log(`[order] ALERT: a fill listener threw for ${tradeEvent.tsym} order ${tradeEvent.brokerOrderId} (the other listeners still ran):`, e); }
         }
         // 'Whenever another trade happens': any booked trade of this broker and contract re-checks it for a non-platform sell (debounced; a sell booked by
@@ -2443,6 +2446,32 @@ class OrderBookkeeping {
         for (const t of candidates) groups.set(t.tsym, [...(groups.get(t.tsym) ?? []), t]);
         let booked = 0;
         for (const [, ts] of groups) {
+            // A sell the PLATFORM placed itself (owner ledger / tracked order) that filled but is not booked yet (live 2026-12-02 SimpleContinuousStrategy-Breeze:
+            // 130 of a 455 square-off filled @ 160.10 before its cancel and was booked here as 'closed outside the platform' @ the entry price) is booked from
+            // that order's real fill, never as an estimate: those lots left by our own order. When its fill cannot be read yet, nothing is booked this run.
+            let ownSellPending = false;
+            if (!ghosts.has(ts[0])) {
+                try {
+                    const fills = await this.readBrokerFills(broker);
+                    const have = fills ? await this.mongoFillKeys(broker) : null;
+                    if (fills && have) {
+                        const sample = ts[0];
+                        const cand = fills.filter((f) => f.action === 'Sell' && (f.tsym === sample.tsym || (f.token != null && sample.token != null && String(f.token) === String(sample.token)))
+                            && !have.keys.has(`Sell|${this.fk(broker, f.orderId)}`) && !this.processedFillIds.has(this.fk(broker, f.orderId)));
+                        const owners = await loadOrderOwners(cand.map((f) => f.orderId), broker);
+                        const mine = cand.filter((f) => { const o = owners.get(f.orderId); return o !== undefined && ts.some((t) => t.user === o); });
+                        if (mine.length > 0) {
+                            const n = await this.bookMissingSellFills(broker, mine, rows2, []);
+                            booked += n;
+                            ownSellPending = n === 0;
+                        }
+                    }
+                } catch (e: any) {
+                    Log.log(`[order] syncExternalCloses ${broker} ${ts[0].tsym}: own-sell check failed (nothing booked as external this run):`, e?.message ?? e);
+                    ownSellPending = true;
+                }
+            }
+            if (ownSellPending) continue;
             const live = ts.filter((t) => (ghosts.has(t) || this.trades.includes(t)) && Number(t.quantity) > 0); // a fill may have closed one while the price was looked up
             if (live.length === 0) continue;
             const qty = live.reduce((s, t) => s + Number(t.quantity), 0);
@@ -2957,6 +2986,50 @@ class OrderBookkeeping {
             Log.log('[order] mongoFillKeys: Mongo read failed:', e?.message ?? e);
             return null;
         }
+    }
+
+    // A strategy found a lot at the broker that its entry order (outcome unknown: the call failed with no answer) really bought, and no fill was ever
+    // booked (live 2026-12-02 Expiry-NIFTY: the Buy of 195 @ 192.80 never reached Mongo, so the later sell had no Buy and no closed trade was written). The
+    // missing Buy is booked here as a normal fill, so Mongo, the later sell and the end-of-day sync agree: the broker's own unbooked Buy fill(s) of this
+    // contract (not owned by another user, not stored, not claimed) up to what this user's books still lack, under their real order id and price; when
+    // the trade book cannot be read or has none, a fill of `fallbackPrice` under a synthetic id (reported). Nothing is booked when this user's books
+    // already hold `quantity` (a second attempt, a restart). No strategy notification: the caller books its own leg from the answer.
+    async bookAdoptedBuy(p: { user: string; broker: BrokerKey; tradingSymbol: string; token: string; quantity: number; fallbackPrice: number }): Promise<{ booked: number; price: number }> {
+        const { user, broker, tradingSymbol: tsym } = p;
+        const mine = this.trades.filter((t) => t.tsym === tsym && t.user === user && (t.broker ?? 'kite') === broker && Number(t.quantity) > 0).reduce((s, t) => s + Number(t.quantity), 0);
+        let need = Math.max(0, Math.floor(Number(p.quantity) || 0) - mine);
+        if (need <= 0) return { booked: 0, price: p.fallbackPrice };
+        const make = (qty: number, price: number, orderId: string): Trade => {
+            const t = new Trade();
+            t.tsym = tsym; t.token = p.token; t.quantity = qty; t.price = price; t.lastTradePrice = price;
+            t.action = 'Buy'; t.status = 'COMPLETE'; t.user = user; t.broker = broker; t.brokerOrderId = orderId;
+            return t;
+        };
+        let value = 0; let got = 0;
+        const fills = await this.readBrokerFills(broker).catch(() => null);
+        const have = fills ? await this.mongoFillKeys(broker) : null;
+        if (fills && have) {
+            const cand = fills.filter((f) => f.action === 'Buy' && f.tsym === tsym && !have.keys.has(`Buy|${this.fk(broker, f.orderId)}`) && !this.processedFillIds.has(this.fk(broker, f.orderId)));
+            const owners = await loadOrderOwners(cand.map((f) => f.orderId), broker);
+            const mineOrNobody = cand.filter((f) => { const o = owners.get(f.orderId); return !o || o === user; });
+            // The fill that is exactly the quantity wanted first, then the others in book order.
+            mineOrNobody.sort((a, b) => Number(b.qty === need) - Number(a.qty === need));
+            for (const f of mineOrNobody) {
+                if (need <= 0) break;
+                const q = Math.min(f.qty, need);
+                recordOrderOwner(f.orderId, user, broker);
+                await this.recordFill(make(q, f.price > 0 ? f.price : p.fallbackPrice, f.orderId), false);
+                Log.log(`[order] ALERT: ${broker} ${user} ${tsym}: a Buy of ${q} @ ${f.price.toFixed(2)} (order ${f.orderId}) was at the broker but never booked (the entry's outcome was unknown) - booked as ${user}'s fill`);
+                need -= q; got += q; value += q * (f.price > 0 ? f.price : p.fallbackPrice);
+            }
+        }
+        if (need > 0) {
+            const id = `adopted-${tsym}-${user}-${Date.now()}`;
+            await this.recordFill(make(need, p.fallbackPrice, id), false);
+            Log.log(`[order] ALERT: ${broker} ${user} ${tsym}: ${need} held at the broker for an entry of unknown outcome have no readable Buy fill - booked ${need} @ ${p.fallbackPrice.toFixed(2)} under ${id}; the end-of-day sync may still list the broker's own Buy as unattributed`);
+            got += need; value += need * p.fallbackPrice;
+        }
+        return { booked: got, price: got > 0 ? value / got : p.fallbackPrice };
     }
 
     // Books a Sell the broker reports but Mongo does not have, to the user whose tracked position it closed: the order-owner ledger names the owner, or the
