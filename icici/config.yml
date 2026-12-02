@@ -23,6 +23,7 @@ settings:
   entryStartTime: '10:00'
   maxProfit: 5000
   combinedMaxProfit: 100000
+  combinedMaxLoss: 100000
   resetTripEnabled: true
   mirrorPercentage: 100%
   levelRules:
@@ -53,6 +54,9 @@ strategies:
     enabled: false
     brokers:
       - kite
+      - ant
+      - breeze
+      - prism
     initialQuantity: 65
     slDistance: 10
     targetDistance: 5
@@ -333,10 +337,10 @@ strategies:
   - type: RecommendationStrategy
     enabled: false
     userId: Recommendation-1
-    contract: 25700 PE
-    entryPrice: 130
-    targetPrice: 150
-    stopLoss: 110
+    contract: 25100 PE
+    entryPrice: 150
+    targetPrice: 170
+    stopLoss: 130
     entryOffset: 5
     entryTolerance: 10
     maxInvestment: 100000
@@ -464,73 +468,75 @@ strategies:
     brokers:
       - kite
   - type: ExpiryStrategy
-    enabled: false
+    enabled: true
     userId: Expiry-NIFTY
-    right: CE
-    maxInvestment: 100000
+    right: PE
+    maxInvestment: 50000
     maxProfit: 20000
-    target: 3
-    stopLoss: 8
+    target: 10
+    stopLoss: 10
     driftPoints: 10
     index: NIFTY
     brokers:
-      - paper
-  - type: SimpleContinuousStrategy
-    enabled: false
-    brokers:
-      - kite
-      - prism
-      - ant
       - breeze
-    initialQuantity: 1300
-    skipNearestExpiryOnExpiryDay: false
-    onePositionPerSide: true
-    maxInvestment: 100000
+      - kite
     maxInvestmentByBroker:
       kite: 100000
       ant: 50000
-      prism: 50000
       breeze: 50000
-    maxProfit: 10000
-    priceDiff: 10
-    maxLegsPerSide: 5
-    stackRecoveryPoints: 20
-    slDistance: 50
+      prism: 50000
   - type: SimpleContinuousStrategy
-    userId: SimpleContinuous-2
-    enabled: false
+    enabled: true
     brokers:
       - kite
-    initialQuantity: 130
+    initialQuantity: 65
     skipNearestExpiryOnExpiryDay: false
     onePositionPerSide: true
-    maxInvestment: 100000
-    maxProfit: 10000
+    maxInvestment: 50000
+    maxInvestmentByBroker:
+      kite: 100000
+      ant: 50000
+      breeze: 100000
+      prism: 50000
+    maxProfit: 5000
     priceDiff: 10
+    sellDrift: 50
     maxLegsPerSide: 5
     stackRecoveryPoints: 20
     slDistance: 50
   - type: ScaledHedgedStrategy
-    enabled: false
+    enabled: true
     brokers:
       - kite
-    initialQuantity: 260
+      - prism
+    initialQuantity: 65
     skipNearestExpiryOnExpiryDay: false
     onePositionPerSide: true
-    maxInvestment: 200000
+    maxInvestment: 50000
+    maxInvestmentByBroker:
+      kite: 100000
+      prism: 50000
     maxProfit: 5000
     priceDiff: 10
+    sellDrift: 50
+    slDistance: 50
   - type: ExperimentalScaledStrategy
     userId: Experimental-Scaled-1
-    enabled: false
+    enabled: true
     brokers:
       - kite
-    initialQuantity: 130
+      - ant
+    initialQuantity: 65
     skipNearestExpiryOnExpiryDay: false
     onePositionPerSide: true
-    maxInvestment: 200000
+    maxInvestment: 50000
+    maxInvestmentByBroker:
+      kite: 100000
+      ant: 50000
     maxProfit: 5000
     priceDiff: 10
+    sellDrift: 50
+    slDistance: 50
   - type: FrontendStrategy
     users:
       - skarthikeyan100@gmail.com
@@ -577,7 +583,6 @@ forecast:
     monthlyCap: 0
     retainerMonthly: 0
     minParticipationDays: 15
-# Detector tuning shared by SupportResistanceStrategy and the offline SupportResistanceHypothesisTest/Backtest (restored from git history, commit b3f4d78^).
 srHypothesis:
   confirmWindowMin: 2
   maxJump: 15
