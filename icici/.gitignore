@@ -72,3 +72,6 @@ logs/
 backtest-results/
 certs/
 storage/
+
+# Generated EOD / backtest reports (not tracked)
+docs/reports/
