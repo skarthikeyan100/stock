@@ -932,6 +932,13 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
                 return { kind: 'response', id: req.id, ok: true, result: { live, byUser } };
             }
 
+            case 'bookAdoptedBuy': {
+                const { broker, tradingSymbol, token, quantity, price } = req.payload as { broker: string; tradingSymbol: string; token: string; quantity: number; price: number };
+                if (reconcileInFlight) await reconcileInFlight;
+                const result = await bookkeeping.bookAdoptedBuy({ user: req.userId, broker: normalizeBrokerName(broker) as any, tradingSymbol, token: String(token), quantity: Number(quantity), fallbackPrice: Number(price) });
+                return { kind: 'response', id: req.id, ok: true, result };
+            }
+
             case 'getPendingSells': {
                 // Broker-uniform: dispatch to whichever tracker owns this broker's pending
                 // orders, filter to SELL generically here (not per-tracker) since all four

@@ -161,6 +161,31 @@ const tick = (l: any, ltp: number) => Object.assign(new OptionQuote(), { token: 
         const cp = clearPrice(st.L2, [st.L2, st.L5], 0, 5000);
         assert(Number.isFinite(cp) && 1170 * (cp - 154.744) + 130 * (st.L5.sellPrice - 100) >= 5000 - 1e-6, `clearPrice for the 1170 leg: ${cp}`);
     }
+    console.log('root sizing: initialQuantity > 0 is the root quantity (with onePositionPerSide too); only initialQuantity <= 0 sizes by maxInvestment');
+    {
+        const rootBuy = () => calls.filter((c) => c.fn === 'buyContractBare' && c.args[1] === 'N25100CE').map((c) => c.args[3]);
+        for (const mode of [{}, { onePositionPerSide: true }]) {
+            calls = [];
+            const s = make({ ...mode, initialQuantity: 65, maxInvestment: 100000 });
+            await s.openRoot('CE', 25000, 65, 100000);
+            assert(JSON.stringify(rootBuy()) === '[65]', `${JSON.stringify(mode)} initialQuantity 65 -> root buys 65 (${JSON.stringify(rootBuy())})`);
+        }
+        calls = [];
+        const over = make({ onePositionPerSide: true, initialQuantity: 65, maxInvestment: 5000 });
+        await over.openRoot('CE', 25000, 65, 5000);
+        assert(rootBuy().length === 0 && count('buyContractBare') === 0, 'initialQuantity 65 x premium 140 > maxInvestment 5000 -> root refused, nothing bought');
+        calls = [];
+        const inv = make({ onePositionPerSide: true, initialQuantity: 0, maxInvestment: 100000 });
+        await inv.openRoot('CE', 25000, 0, 100000);
+        assert(JSON.stringify(rootBuy()) === '[650]', `initialQuantity 0 + onePositionPerSide -> sized by maxInvestment: 10 lots = 650 (${JSON.stringify(rootBuy())})`);
+        calls = [];
+        const inv2 = make({ initialQuantity: -1, maxInvestment: 100000 });
+        await inv2.openRoot('CE', 25000, -1, 100000);
+        assert(JSON.stringify(rootBuy()) === '[650]', `initialQuantity -1, no onePositionPerSide -> sized by maxInvestment: 650 (${JSON.stringify(rootBuy())})`);
+        // onePositionPerSide with the root open: a second CE is held back (side blocked), a PE is not
+        const side = make({ onePositionPerSide: true, initialQuantity: 65, maxInvestment: 100000 }, [leg('L1', 'N25100CE', 'CE')]);
+        assert((side as any).sideBlocked('CE') === true && (side as any).sideBlocked('PE') === false, 'onePositionPerSide: open CE blocks a second CE, not a PE');
+    }
     for (const f of fs.readdirSync('/tmp').filter((x) => x.startsWith('simple-no-double-up-') && x.includes(String(process.pid)))) fs.unlinkSync(`/tmp/${f}`);
     process.exit(process.exitCode ?? 0); // the config watcher keeps the process alive otherwise
 })();

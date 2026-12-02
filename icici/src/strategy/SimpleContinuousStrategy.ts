@@ -32,14 +32,19 @@ import { MOCK_BROKER, PCR_WINDOW_POINTS, INDEX_LOT_SIZE, NIFTY_FREEZE_QUANTITY }
 
 // SimpleContinuousStrategy (config keys: initialQuantity, maxInvestment, priceDiff, plus enabled/brokers):
 //   1. PCR gives the direction of the ROOT entry (PCR > 1 -> PE, else CE), `initialQuantity` at market. There is ONE root per day;
-//      every later order is a hedge. With `onePositionPerSide: true` `initialQuantity` is IGNORED: the root buys as many whole
-//      lots as the free part of `maxInvestment` pays for at the picked premium (capped at the NIFTY freeze quantity).
+//      every later order is a hedge. `initialQuantity` > 0 is the root quantity (with onePositionPerSide too). Only when `initialQuantity` <= 0
+//      the root buys as many whole lots as the free part of `maxInvestment` pays for at the picked premium (capped at the NIFTY freeze quantity).
 //   2. Right after the fill a resting limit sell is placed at entry + priceDiff.
-//   3. EVERY leg (root or hedge) is hedged exactly once, by buying the opposite option at the strike nearest the money for the same quantity, either when its price
-//      falls to entry - priceDiff (adverse) or when its resting sell fills (target met, at the then-current price). The hedge buy is a
-//      leg of its own with its own resting sell at its entry + priceDiff, and it is hedged once in turn, so the chain is unlimited.
+//   3. An open leg whose price is at or below entry - priceDiff needs an open leg of the opposite right as its hedge. When none is open (none in
+//      flight), the opposite option at the strike nearest the money is bought for the same quantity. A hedge that has closed does not block a new
+//      one: the open opposite leg decides, not a flag (2026-12-02 rule). Two open legs on one side are never allowed with onePositionPerSide.
+//      The hedge buy is a leg of its own with its own resting sell (see 3b), and it is hedged in turn, so the chain is unlimited.
 //      A leg whose sell fills at a profit is followed by the SAME right (follow the direction), root and hedge legs alike; a hedge
 //      triggered by an adverse move (nothing sold) or by a sell at a loss buys the opposite right. This is fixed, not configurable.
+//   3b. Hedge level and target (`hedgeTargetStep`, points, optional; absent / 0 = off): the level of a hedge is
+//      floor((entry of the open leg it protects - that leg's price) / priceDiff), at least 1. The hedge's resting sell is at
+//      entry + priceDiff + hedgeTargetStep x (level - 1). Example, priceDiff 10, hedgeTargetStep 5: root bought at 100; hedge bought when the root
+//      is at 90 -> level 1, sell at +10; hedge bought when the root is at 80 -> level 2, sell at +15.
 //   4. Stop loss (`slDistance`, points, optional; absent / 0 = none, a leg then ends only through its resting sell or the EOD close): when ANY leg's
 //      price falls to entry - slDistance it is exited (its resting sell is cancelled and the rest sold at market) and the loss is booked through
 //      the normal fill path (realizedPnl / the maxProfit total). The hedge of a falling leg is bought at entry - priceDiff and then follows the
@@ -110,6 +115,7 @@ export interface SimpleLeg {
     lockPrice?: number; // since a max-profit trip: the price of its locked sell, never moved lower (maxProfitLock.ts). Persisted; cleared by the next trip
     niftyAt?: number;    // Nifty LTP when this leg was bought (the stacking guard's reference; absent on adopted / older legs)
     hedgeSame?: boolean; // the held-back hedge follows the leg's direction (it closed at a profit) instead of going opposite
+    hedgeLevel?: number; // for a hedge leg: the level it was bought at (see header 3b); absent = 1 (roots, older state files)
     hedgeWaiting?: boolean; // the hedge for this leg is held back by the stacking guard (retried from Nifty ticks once the leg is closed)
     doubleDue?: boolean; // LEGACY (double-up removed 2026-11-13): ignored, never triggers a buy
     pnlRef?: number;        // price the maxProfit total values this leg from (a legacy double-up blended it); absent = its entry
@@ -123,7 +129,7 @@ export interface SimpleLeg {
     // through hedgeWaiting; filled -> adopted as the hedge child, never bought again). Persisted, so it survives a restart and a manual-review reset
     // (2026-11-25 Breeze L12: the flag stayed true with no hedge leg after the restart cleared the in-memory latch, so the leg hung unhedged).
     // `inFlight`: recorded BEFORE the buy call (which waits up to BUY_FILL_WAIT), so a restart in the middle of the wait cannot buy it twice.
-    pendingHedge?: { tsym: string; token: string; exchange: 'NFO' | 'BFO'; strike: number; right: Right; premium: number; qty: number; same: boolean; at: number; noFunds?: string; inFlight?: boolean };
+    pendingHedge?: { tsym: string; token: string; exchange: 'NFO' | 'BFO'; strike: number; right: Right; premium: number; qty: number; same: boolean; at: number; level?: number; noFunds?: string; inFlight?: boolean };
 }
 
 interface State { day: string; legs: Record<string, SimpleLeg>; seq: number; pnlStarted?: boolean; realizedPnl: number; profitTripped: boolean;
@@ -203,6 +209,25 @@ export default class SimpleContinuousStrategy extends Strategy {
     private slDistance(): number {
         const v = Number(this.cfg()?.slDistance);
         return Number.isFinite(v) && v > 0 ? v : 0;
+    }
+
+    // hedgeTargetStep (points, optional): each level above 1 of a hedge adds this to its sell target (header 3b). Absent / 0 / invalid = off.
+    private hedgeTargetStep(): number {
+        const v = Number(this.cfg()?.hedgeTargetStep);
+        return Number.isFinite(v) && v > 0 ? v : 0;
+    }
+
+    // Sell target of a leg: entry + priceDiff, plus hedgeTargetStep for each level above 1 the leg was bought at.
+    private targetOf(leg: SimpleLeg): number {
+        return roundToTick(leg.entry + this.priceDiff() + this.hedgeTargetStep() * (Math.max(1, leg.hedgeLevel ?? 1) - 1));
+    }
+
+    // Level of a hedge that protects `protectedLeg` (header 3b): how many priceDiff steps it is below its entry. 1 when there is no such leg.
+    private hedgeLevelFor(protectedLeg: SimpleLeg | undefined): number {
+        const pd = this.priceDiff();
+        const px = Number(protectedLeg?.lastLtp);
+        if (!protectedLeg || !(pd > 0) || !(px > 0)) return 1;
+        return Math.max(1, Math.floor((protectedLeg.entry - px) / pd));
     }
 
     // maxProfit (rupees) is required in the block or as settings.maxProfit: no default here. Missing / not a positive number blocks every new entry (see the gate in
@@ -476,7 +501,7 @@ export default class SimpleContinuousStrategy extends Strategy {
                 leg.resting = restingFromPending(leg, pending); // before the price below is assumed: an assumed price never caps the max-profit total
                 leg.sellQty = pending.reduce((s, p) => s + Number(p.quantity || 0), 0);
                 if (leg.resting.length && !leg.resting.some((r) => r.price === leg.sellPrice)) leg.sellPrice = leg.resting[0].price; // the order side's price wins over a stale record
-                if (leg.sellQty > 0 && !leg.sellPrice) leg.sellPrice = roundToTick(leg.entry + this.priceDiff());
+                if (leg.sellQty > 0 && !leg.sellPrice) leg.sellPrice = this.targetOf(leg);
                 // Some of the leg rests but not all of it (2026-11-11: a clamped placement after an old double-up left 325 of 650 resting): the rest is placed from ticks.
                 leg.sellShortfall = leg.sellQty > 0 && leg.sellQty < this.remaining(leg) ? this.remaining(leg) - leg.sellQty : 0;
                 if (leg.sellShortfall > 0) Log.log(`${this.tag} ALERT: reconcile: ${leg.tsym} holds ${this.remaining(leg)} but only ${leg.sellQty} rests as a sell - placing the other ${leg.sellShortfall} from ticks`);
@@ -561,7 +586,7 @@ export default class SimpleContinuousStrategy extends Strategy {
         const cfg = this.cfg();
         const qty = Number(cfg.initialQuantity);
         const maxInvestment = Number(cfg.maxInvestment);
-        if ((!(qty > 0) && !this.onePerSide()) || !(maxInvestment > 0) || !(this.priceDiff() > 0) || !(this.maxProfit() > 0)) { this.gateLog.log('initialQuantity / maxInvestment / priceDiff / maxProfit not set'); return; }
+        if (!(maxInvestment > 0) || !(this.priceDiff() > 0) || !(this.maxProfit() > 0)) { this.gateLog.log('maxInvestment / priceDiff / maxProfit not set'); return; }
         // One root per day: after it, every order is a hedge. Adopted legs count (reconcile gives them role 'root').
         // A root whose profit ended the first-order cycle (`restarted`) does not count: the selection starts over.
         if (this.state.rootNoFunds) { this.gateLog.log('root buy refused for insufficient funds - not retried today (reset re-arms)'); return; }
@@ -592,8 +617,8 @@ export default class SimpleContinuousStrategy extends Strategy {
         if (!this.brokerRetry.due('root')) return; // a refused root buy waits out its back-off or its broker's pause
         const ops = brokerLegOps(() => this.cfg()?.broker);
         const contract = await ops.pickContract(this.userId, ltp, right, ROOT_MIN_PREMIUM, [], expiryDayOverrideOf(this.cfg()));
-        if (this.onePerSide()) {
-            // onePositionPerSide: size by the investment, not initialQuantity. Whole lots only, never above one exchange order (freeze quantity).
+        if (!(qty > 0)) {
+            // initialQuantity <= 0: size by the investment. Whole lots only, never above one exchange order (freeze quantity).
             const lot = INDEX_LOT_SIZE.NIFTY;
             const lots = contract.premium > 0 ? Math.floor((maxInvestment - this.invested()) / contract.premium / lot) : 0;
             qty = Math.min(lots * lot, Math.floor(NIFTY_FREEZE_QUANTITY / lot) * lot);
@@ -676,13 +701,14 @@ export default class SimpleContinuousStrategy extends Strategy {
         }
     }
 
-    private addLeg(trade: Trade, contract: { tradingSymbol: string; token: string; exchange: 'NFO' | 'BFO'; strike: number; premium: number }, right: Right, role: 'root' | 'hedge', hedged: boolean, parentId?: string): SimpleLeg {
+    private addLeg(trade: Trade, contract: { tradingSymbol: string; token: string; exchange: 'NFO' | 'BFO'; strike: number; premium: number }, right: Right, role: 'root' | 'hedge', hedged: boolean, parentId?: string, hedgeLevel?: number): SimpleLeg {
         const filled = Number(trade.quantity) > 0 ? Number(trade.quantity) : 0;
         const price = Number(trade.price) > 0 ? Number(trade.price) : contract.premium;
         const leg: SimpleLeg = {
             id: this.newLegId(), broker: this.brokerOrKite(), tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, right, role,
             parentId, entry: price, qty: filled, soldQty: 0, soldValue: 0, hedged, status: 'open', sellQty: 0, sellPrice: 0,
             ...(this.lastNiftyLtp > 0 ? { niftyAt: this.lastNiftyLtp } : {}),
+            ...(hedgeLevel && hedgeLevel > 1 ? { hedgeLevel } : {}),
         };
         this.state.legs[leg.id] = leg;
         this.watch(leg);
@@ -786,7 +812,7 @@ export default class SimpleContinuousStrategy extends Strategy {
         if (quantity <= 0) return;
         this.busy.add(leg.id);
         this.lastSellAttempt.set(leg.id, Date.now());
-        const price = roundToTick(leg.entry + this.priceDiff());
+        const price = this.targetOf(leg);
         this.placing.set(leg.id, { qty: quantity, price });
         try {
             const res = await OrderClient.getInstance().chunkedSquareOffLimit(this.userId, {
@@ -828,7 +854,7 @@ export default class SimpleContinuousStrategy extends Strategy {
         if (quantity <= 0) { leg.sellShortfall = 0; return; }
         this.busy.add(leg.id);
         this.lastSellAttempt.set(leg.id, Date.now());
-        const price = roundToTick(leg.entry + this.priceDiff());
+        const price = this.targetOf(leg);
         this.placing.set(leg.id, { qty: quantity, price });
         try {
             const res: any = await OrderClient.getInstance().chunkedSquareOffLimit(this.userId, {
@@ -893,20 +919,21 @@ export default class SimpleContinuousStrategy extends Strategy {
                 await this.placeShortfall(leg);
             }
         }
-        if (!leg.hedged && ltp <= leg.entry - this.priceDiff()) {
-            await this.hedge(leg, 'adverse move');
-        } else if (this.hedgeGap(leg)) {
-            // The leg is flagged hedged but no opposite leg is open (its hedge sell was missed or lost): hedge it on this tick.
+        if (ltp <= leg.entry - this.priceDiff() && this.needsHedge(leg)) {
+            // Down priceDiff with no live opposite leg. A flagged leg (its earlier hedge closed or was lost) is named as such in the log.
+            const reason = leg.hedged ? 'no open opposite leg' : 'adverse move';
             leg.hedged = false;
-            await this.hedge(leg, 'no hedged leg on tick');
+            await this.hedge(leg, reason);
         }
     }
 
-    // Tick guard (2026-12-02): a leg that was hedged (`hedged` set) with no OPEN leg of the opposite right and no hedge buy in flight has no live
-    // hedge, whatever its flag says. The flag is not trusted on its own: a hedge sell the strategy never saw (filled while it was disabled, or lost in
-    // a network outage) leaves it set, and the leg would stay unhedged for the rest of the day. A leg that was never hedged is left to the adverse rule.
-    private hedgeGap(leg: SimpleLeg): boolean {
-        if (!leg.hedged || leg.status !== 'open' || leg.hedgeWaiting || leg.pendingHedge || leg.noFunds) return false;
+    // Header 3: whether an open leg needs a hedge now. A leg never hedged always does (runHedge decides side, funds and in-flight buys). A flagged leg
+    // needs one when no open leg of the opposite right exists, whatever its flag says: a hedge sell the strategy never saw (filled while it was
+    // disabled, or lost in a network outage) leaves the flag set (2026-12-02 tick guard). A hedge that closed does not block a new one.
+    private needsHedge(leg: SimpleLeg): boolean {
+        if (leg.status !== 'open') return false;
+        if (!leg.hedged) return true;
+        if (leg.hedgeWaiting || leg.pendingHedge || leg.noFunds) return false;
         if (this.hedging.has(leg.id) || this.busy.has(leg.id) || this.settling.has(leg.id) || this.pendingSides.has(opposite(leg.right))) return false;
         return !this.openLegs().some((l) => l.right === opposite(leg.right));
     }
@@ -1007,7 +1034,7 @@ export default class SimpleContinuousStrategy extends Strategy {
                     continue;
                 }
                 const adopted = Object.assign(new Trade(), { quantity: res.qty, price: res.price });
-                const hedgeLeg = this.addLeg(adopted, { tradingSymbol: p.tsym, token: p.token, exchange: p.exchange, strike: p.strike, premium: p.premium }, p.right, 'hedge', false, leg.id);
+                const hedgeLeg = this.addLeg(adopted, { tradingSymbol: p.tsym, token: p.token, exchange: p.exchange, strike: p.strike, premium: p.premium }, p.right, 'hedge', false, leg.id, p.level);
                 Log.log(`${this.tag} pending hedge buy of ${p.tsym} had filled: adopted qty=${hedgeLeg.qty} @${hedgeLeg.entry} as the hedge of ${leg.tsym}`);
                 if (!this.isStopped()) await this.placeSell(hedgeLeg); // when stopped the close-all path sells it
             } catch (e) {
@@ -1049,6 +1076,8 @@ export default class SimpleContinuousStrategy extends Strategy {
             return;
         }
         const right = same ? leg.right : opposite(leg.right);
+        // Header 3b: the level is measured on the open leg this hedge protects, the open leg of the other right (the leg itself on an adverse move).
+        const level = this.hedgeLevelFor(this.openLegs().find((l) => l.right === opposite(right)));
         if (this.sideBlocked(right)) {
             // Stacking guard / side occupied: leave the leg un-hedged. An open leg is retried by its own ticks, a closed one from Nifty ticks.
             if (!leg.hedgeWaiting) {
@@ -1063,7 +1092,7 @@ export default class SimpleContinuousStrategy extends Strategy {
             if (leg.status === 'closed' && !leg.hedgeWaiting) { leg.hedgeWaiting = true; leg.hedgeSame = same; this.save(); }
             return;
         }
-        if (leg.hedgeWaiting) { leg.hedgeWaiting = false; Log.log(`${this.tag} hedge of ${leg.tsym} released (${reason})`); }
+        if (leg.hedgeWaiting) { leg.hedgeWaiting = false; Log.log(`${this.tag} hedge of ${leg.tsym} (${right}) released (${reason}): no open ${right} leg now`); }
         leg.hedged = true; // synchronous, before any await: a second tick must not buy a second hedge
         if (this.onePerSide()) this.pendingSides.add(right); // same synchronous section as the sideBlocked check above
         this.hedging.add(leg.id);
@@ -1074,7 +1103,7 @@ export default class SimpleContinuousStrategy extends Strategy {
             // premium floor of 1 only skips a strike with no price. A strike already held on that side is skipped (one position per contract).
             const contract = await ops.pickContract(this.userId, this.lastNiftyLtp, right, 1, this.excludeStrikes(right), expiryDayOverrideOf(this.cfg()));
             // Recorded before the buy (it waits up to BUY_FILL_WAIT), so a restart mid-wait settles this order instead of buying a second hedge.
-            leg.pendingHedge = { tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, right, premium: contract.premium, qty: leg.qty, same, at: Date.now(), inFlight: true };
+            leg.pendingHedge = { tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, right, premium: contract.premium, qty: leg.qty, same, level, at: Date.now(), inFlight: true };
             this.save();
             let trade: Trade;
             try {
@@ -1104,7 +1133,7 @@ export default class SimpleContinuousStrategy extends Strategy {
                 if (res.kind === 'unknown') {
                     // hedged stays true (no second buy) but the order is RECORDED: settled from the broker (cancelled -> hedged cleared and retried,
                     // filled -> adopted) by the cancel notification / the Nifty-tick poll, also after a restart or a manual-review reset. No buy meanwhile.
-                    leg.pendingHedge = { tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, right, premium: contract.premium, qty: leg.qty, same, at: Date.now(), ...(isInsufficientFunds(e) ? { noFunds: String((e as any)?.message ?? e) } : {}) };
+                    leg.pendingHedge = { tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, right, premium: contract.premium, qty: leg.qty, same, level, at: Date.now(), ...(isInsufficientFunds(e) ? { noFunds: String((e as any)?.message ?? e) } : {}) };
                     Log.log(`${this.tag} ALERT: hedge buy ${contract.tradingSymbol} may be live at the broker (${res.why}) - recorded as pending on ${leg.tsym}; no new buys until it is settled from the broker`);
                     this.save();
                     return;
@@ -1113,13 +1142,13 @@ export default class SimpleContinuousStrategy extends Strategy {
                 const adopted = new Trade();
                 adopted.quantity = res.qty;
                 adopted.price = res.price;
-                const hedgeLeg = this.addLeg(adopted, contract, right, 'hedge', false, leg.id);
+                const hedgeLeg = this.addLeg(adopted, contract, right, 'hedge', false, leg.id, level);
                 Log.log(`${this.tag} hedge buy of ${contract.tradingSymbol} had filled after all: adopted qty=${hedgeLeg.qty} @${hedgeLeg.entry} as the hedge of ${leg.tsym}`);
                 await this.placeSell(hedgeLeg);
                 return;
             }
             leg.pendingHedge = undefined; // saved together with the new leg (addLeg)
-            const hedgeLeg = this.addLeg(trade, contract, right, 'hedge', false, leg.id);
+            const hedgeLeg = this.addLeg(trade, contract, right, 'hedge', false, leg.id, level);
             this.brokerRetry.forget(`hedge:${leg.id}`);
             Log.log(`${this.tag} hedged ${leg.tsym} (${reason}) with ${hedgeLeg.tsym} qty=${hedgeLeg.qty} @${hedgeLeg.entry}`);
             await this.placeSell(hedgeLeg);

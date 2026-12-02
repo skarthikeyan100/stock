@@ -86,6 +86,8 @@ export type OrderRequestType =
     // Read-only: the broker's live net quantity of one contract plus what this platform's bookkeeping holds open on it per user, so a strategy can
     // tell a position closed outside the platform from lots another strategy of this platform holds (LegManager.reconcileLegsWithBroker).
     | 'contractHolders'
+    // Books the Buy of an entry whose outcome was unknown but that filled at the broker (ExpiryStrategy.adoptUnknownEntry); see bookkeeping.bookAdoptedBuy. payload: { broker, tradingSymbol, token, quantity, price }.
+    | 'bookAdoptedBuy'
     // ANT-specific (not broker-generic like the 'Bare' family above, which
     // has no ant branch) - used by TopStockOptionsOpeningGapStrategy, which
     // runs in the separate `strategies` process and so cannot call

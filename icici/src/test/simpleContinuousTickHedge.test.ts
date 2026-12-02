@@ -36,7 +36,7 @@ function make(id: string, legs: any[]) {
     let s = make('A', [leg('L1', 'CE', '1', { role: 'root', hedged: true, entry: 130 }), leg('L2', 'PE', '2', { status: 'closed', hedged: false })]);
     await s.legTick(s.state.legs.L1, 120);
     assert(s.hedgeCalls.length === 1 && s.hedgeCalls[0].id === 'L1', 'one hedge on the flagged leg');
-    assert(s.hedgeCalls[0].reason === 'no hedged leg on tick' && s.hedgeCalls[0].hedgedAtCall === false, 'flag cleared before the hedge is placed');
+    assert(s.hedgeCalls[0].reason === 'no open opposite leg' && s.hedgeCalls[0].hedgedAtCall === false, 'flag cleared before the hedge is placed');
 
     console.log('flagged leg with an open opposite leg: no hedge');
     s = make('B', [leg('L1', 'CE', '1', { role: 'root', hedged: true }), leg('L2', 'PE', '2')]);
@@ -63,6 +63,31 @@ function make(id: string, legs: any[]) {
     s = make('F', [leg('L1', 'CE', '1', { role: 'root', hedged: true, noFunds: true })]);
     await s.legTick(s.state.legs.L1, 120);
     assert(s.hedgeCalls.length === 0, 'noFunds leg is never retried');
+
+    console.log('hedge after an earlier hedge closed: the open opposite leg decides, not the flag');
+    s = make('G', [leg('L1', 'CE', '1', { role: 'root', hedged: true, entry: 100 }), leg('L2', 'PE', '2', { status: 'closed', hedged: true })]);
+    s.cfg = () => ({ priceDiff: 10 });
+    await s.legTick(s.state.legs.L1, 90);
+    assert(s.hedgeCalls.length === 1 && s.hedgeCalls[0].reason === 'no open opposite leg', 'root down 10 with its PE closed: a new PE');
+    s = make('H', [leg('L1', 'CE', '1', { role: 'root', hedged: true, entry: 100 }), leg('L2', 'PE', '2', { hedged: false, entry: 70 })]);
+    s.cfg = () => ({ priceDiff: 10 });
+    assert(s.needsHedge(s.state.legs.L1) === false, 'open PE present: no new hedge needed');
+
+    console.log('hedge level: steps the protected leg is below its entry (header 3b)');
+    s = make('I', [leg('L1', 'CE', '1', { role: 'root', hedged: false, entry: 100 })]);
+    s.cfg = () => ({ priceDiff: 10, hedgeTargetStep: 5 });
+    const root = s.state.legs.L1;
+    root.lastLtp = 90; assert(s.hedgeLevelFor(root) === 1, 'root at 90 -> level 1');
+    root.lastLtp = 80; assert(s.hedgeLevelFor(root) === 2, 'root at 80 -> level 2');
+    root.lastLtp = 70; assert(s.hedgeLevelFor(root) === 3, 'root at 70 -> level 3');
+    assert(s.hedgeLevelFor(undefined) === 1, 'no open protected leg -> level 1');
+
+    console.log('sell target: entry + priceDiff + hedgeTargetStep x (level - 1)');
+    assert(s.targetOf({ entry: 80, hedgeLevel: 2 }) === 95, 'level 2 with step 5 -> 80 + 10 + 5');
+    assert(s.targetOf({ entry: 80, hedgeLevel: 3 }) === 100, 'level 3 with step 5 -> 80 + 10 + 10');
+    assert(s.targetOf({ entry: 80 }) === 90, 'no level (root / older state) -> +10');
+    s.cfg = () => ({ priceDiff: 10, hedgeTargetStep: 0 });
+    assert(s.targetOf({ entry: 80, hedgeLevel: 2 }) === 90, 'step 0 -> every hedge +10 (today)');
 
     for (const f of fs.readdirSync('/tmp')) if (f.startsWith('tick-hedge-test-') && f.endsWith(`-${process.pid}.json`)) fs.unlinkSync(`/tmp/${f}`);
     process.exit(process.exitCode ?? 0);

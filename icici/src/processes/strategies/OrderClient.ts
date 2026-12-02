@@ -518,6 +518,12 @@ class OrderClient {
 
 
 
+    // Books the Buy fill of an entry whose outcome was unknown but that filled at the broker (see bookkeeping.bookAdoptedBuy). `booked` is what this
+    // call wrote (0 when this user's books already held `quantity`); `price` is the average price of that fill. Throws when it could not be booked.
+    async bookAdoptedBuy(userId: string, p: { broker: string; tradingSymbol: string; token: string; quantity: number; price: number }): Promise<{ booked: number; price: number }> {
+        return this.call('bookAdoptedBuy', userId, p);
+    }
+
     // Bare (unprotected, self-monitored) execution path used by LegManager
     // (ContinuousStrategy/SupportResistanceStrategy) - see
     // src/processes/order/kiteExecutor.ts/breezeExecutor.ts. Bypasses the
