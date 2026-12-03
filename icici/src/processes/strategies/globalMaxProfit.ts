@@ -7,7 +7,7 @@ import { isOpenedToday } from '../../util/openedToday';
 import { effectiveMaxProfit } from '../../strategy/effectiveMaxProfit';
 import { clearPrice, LockLeg, tripSellPrice, keepTripSell, TripGuard, isNonTransientRejection, MAX_NON_TRANSIENT } from '../../strategy/maxProfitLock';
 import { latchGlobalMaxProfit, globalMaxProfitStates, saveGlobalMaxProfitState, GlobalProfitState, NO_MAX_PROFIT_TYPES } from '../../strategy/globalMaxProfitLatch';
-import { resetTripEnabled, stepResetTrip, hasRestingOrders, RELEASE_MESSAGE, profitLockoutText } from '../../strategy/resetTrip';
+import { profitLockoutText } from '../../strategy/resetTrip';
 import { isPastEodClose } from '../../util/eodClose';
 import { NonFiniteAlert } from '../../strategy/finiteGuard';
 import OrderClient from './OrderClient';
@@ -23,8 +23,8 @@ import type { Strategy } from '../../strategy/strategy';
 // trip LOCKS the cap - every open position of that strategy on that broker gets one limit sell at the price that makes the total equal the cap
 // (never the live bid) - and no new buy of that strategy on that broker is placed for the rest of the day (the latch is durable in Mongo, see
 // globalMaxProfitLatch.ts, and enforced by the order process in bookkeeping.canPlaceOrder). A disabled strategy is never touched.
-// With settings.resetTripEnabled the latch is released once the scope has been flat for 10 minutes (resetTrip.ts); the next trip is measured from
-// the day P&L at that moment (`baseline`).
+// The latch is never released automatically: it holds until the strategy is reset on demand. After that reset the next trip is measured from
+// the day P&L at the reset (`baseline`).
 const OWN_MAX_PROFIT = new Set([
     'ContinuousStrategy', 'SupportResistanceStrategy', 'BulkPcrStrategy', 'BulkPcrAutoStartStrategy', 'SimpleContinuousStrategy', 'ScaledHedgedStrategy', 'ExperimentalScaledStrategy',
 ]);
@@ -93,33 +93,6 @@ export async function rebaseAfterReset(userId: string, broker: string, stats: { 
     if (!(await saveGlobalMaxProfitState(userId, broker, { baseline: total, rebase: false }))) return;
     forgetTripSells(userId, broker, todaysRows(userId, broker, stats).all.map((t) => String(t.tsym)));
     Log.log(`[GlobalMaxProfit] ${userId} ${broker}: reset - counting restarts at zero (day P&L so far ${Math.round(total)})`);
-}
-
-// settings.resetTripEnabled: releases a latched scope that has been flat (no open position opened today, no resting order on its contracts) for
-// 10 minutes. True on the call that released it; false = still latched.
-export async function releaseWhenFlat(userId: string, broker: string, state: GlobalProfitState, stats: { trades: any[]; closedTrades: any[] },
-    freshStats: () => Promise<{ trades: any[]; closedTrades: any[] }>): Promise<boolean> {
-    if (!resetTripEnabled()) {
-        if (state.flatSince !== undefined) await saveGlobalMaxProfitState(userId, broker, { flatSince: null });
-        return false;
-    }
-    if (isPastEodClose()) return false;
-    const before = todaysRows(userId, broker, stats);
-    const tsyms = before.all.map((t) => String(t.tsym));
-    let flat = before.open.length === 0 && !(await hasRestingOrders(userId, broker, tsyms));
-    let latest = stats;
-    if (flat) { latest = await freshStats(); flat = todaysRows(userId, broker, latest).open.length === 0; } // read after the orders: a fill in between shows here
-    const step = stepResetTrip(flat, state.flatSince);
-    if (!step.due) {
-        if (step.flatSince !== state.flatSince) await saveGlobalMaxProfitState(userId, broker, { flatSince: step.flatSince ?? null });
-        return false;
-    }
-    const { total } = await valuationOf(userId, broker, latest);
-    if (!Number.isFinite(total)) return false;
-    if (!(await saveGlobalMaxProfitState(userId, broker, { maxProfitTripped: false, baseline: total, flatSince: null, rebase: false }))) return false;
-    forgetTripSells(userId, broker, tsyms);
-    Log.log(`[GlobalMaxProfit] ${userId} ${broker}: ${RELEASE_MESSAGE} (day P&L so far ${Math.round(total)})`);
-    return true;
 }
 
 // `freshStats` re-reads the snapshot after the resting sells (see restingByContract); by default the given one is used.
@@ -246,7 +219,6 @@ async function runOnce(list: Strategy[]): Promise<void> {
                 const fresh = () => OrderClient.getInstance().stats();
                 try {
                     if (state?.rebase) { await rebaseAfterReset(c.userId, broker, stats); continue; }
-                    if (state?.latched && await releaseWhenFlat(c.userId, broker, state, stats, fresh)) continue;
                     await checkOne(c.userId, broker, cap, stats, latched, fresh, state?.baseline ?? 0);
                 } catch (e) { Log.log(`[GlobalMaxProfit] ${c.userId} ${broker} check failed:`, e); }
             }

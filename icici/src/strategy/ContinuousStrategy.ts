@@ -67,7 +67,6 @@ export default class ContinuousStrategy extends Strategy {
             ops: brokerLegOps(() => this.cfg()?.broker), // follows this instance's own `broker:` key, read at call time
             onSpawnBuyError: (e) => this.noteUnconfirmedBuy(e),
             isOrderingBlocked: () => this.manualReview,
-            isEnabled: () => this.enabled,
         });
     }
 

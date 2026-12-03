@@ -20,7 +20,6 @@ function make(cfg: any) {
 }
 
 async function main() {
-    (configService.getConfig().settings as any).resetTripEnabled = false; // the cooldown rule applies only with the automatic release off
     // maxProfit 4% of 100000 = 4000
     const cfg: any = { maxInvestment: 100000, maxProfit: '4%', profitCooldownSeconds: 60 };
     cfg.maxProfit = 4;

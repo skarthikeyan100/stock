@@ -124,7 +124,7 @@ export function validateNumericRanges(label: string, obj: Record<string, any>): 
         }
     }
 
-    // settings.resetTripEnabled: global only; true releases a max-profit latch 10 minutes after its scope is flat (strategy/resetTrip.ts).
+    // settings.resetTripEnabled: global only, type-checked only. It is no longer read: a max-profit latch is never released automatically (reset on demand).
     if (obj.resetTripEnabled !== undefined && obj.resetTripEnabled !== null) {
         if (label !== 'settings') errors.push(`${label}.resetTripEnabled is a global setting - move it to settings.resetTripEnabled`);
         else if (typeof obj.resetTripEnabled !== 'boolean') errors.push(`settings.resetTripEnabled must be true or false (got ${JSON.stringify(obj.resetTripEnabled)})`);

@@ -55,7 +55,6 @@ export default class SupportResistanceStrategy extends Strategy {
             getLastUnderlyingLtp: () => this.lastNiftyLtp,
             recordOutcome: (outcome, pnl) => this.recordOutcome(outcome, pnl),
             getBroker: () => this.cfg()?.broker,
-            isEnabled: () => this.enabled,
             ops: brokerLegOps(() => this.cfg()?.broker), // `broker: ant` used to throw here: the ANT-only contract pick was never wired in
         });
     }

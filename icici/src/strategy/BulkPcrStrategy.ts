@@ -16,7 +16,7 @@ import { isPastMarketClose, isWithinTradingWindow } from '../util/marketHours';
 import { isPastEodClose } from '../util/eodClose';
 import { watchTokenOnSource, unwatchTokenOnSource } from '../processes/strategies/tokenRouter';
 import { PnlStop } from './PnlStop';
-import { resetTripEnabled, stepResetTrip, RESET_TRIP_POLL_MS, RELEASE_MESSAGE, profitLockoutText } from './resetTrip';
+import { profitLockoutText } from './resetTrip';
 import { toPercentNumber } from '../prism/percentConfig';
 import { TrailStop } from './TrailStop';
 import { sleep } from '../util/sleep';
@@ -256,7 +256,6 @@ interface PersistedState {
     // (the profit target restarts from it). Both only valid when realizedDay is today.
     profitCooldownUntil?: Partial<Record<BrokerName, number>>;
     profitBaselineByBroker?: Partial<Record<BrokerName, number>>;
-    profitFlatSince?: Partial<Record<BrokerName, number>>;
     realizedDay?: string;
 }
 
@@ -371,9 +370,6 @@ export default class BulkPcrStrategy extends Strategy {
     private profitCooldownUntil = new Map<BrokerName, number>();
     private profitBaselineByBroker = new Map<BrokerName, number>();
     private profitReleaseTimers = new Map<BrokerName, NodeJS.Timeout>();
-    // settings.resetTripEnabled: since when each profit-tripped broker has been flat (durable), and the timer that checks it.
-    private profitFlatSince = new Map<BrokerName, number>();
-    private profitFlatTimers = new Map<BrokerName, NodeJS.Timeout>();
     // Last tick price per slot key, in memory only. Feeds the unrealized part of the stop check.
     private lastLtpByKey = new Map<string, number>();
     // Local day the stop accumulators belong to. A rollover clears them (see ensureToday).
@@ -551,7 +547,6 @@ export default class BulkPcrStrategy extends Strategy {
             lossCooldownUntil: Object.fromEntries(this.lossCooldownUntil),
             profitCooldownUntil: Object.fromEntries(this.profitCooldownUntil),
             profitBaselineByBroker: Object.fromEntries(this.profitBaselineByBroker),
-            profitFlatSince: Object.fromEntries(this.profitFlatSince),
             realizedDay: this.statsDay,
         };
         return this.writer.enqueue(() => Mongo.getInstance()?.db.collection(STATE_COLLECTION).replaceOne({ userId: this.userId }, doc, { upsert: true }));
@@ -647,9 +642,6 @@ export default class BulkPcrStrategy extends Strategy {
         for (const t of this.profitReleaseTimers.values()) clearTimeout(t);
         this.profitReleaseTimers.clear();
         this.profitCooldownUntil.clear();
-        for (const t of this.profitFlatTimers.values()) clearTimeout(t);
-        this.profitFlatTimers.clear();
-        this.profitFlatSince.clear();
     }
 
     // A broker's maxLossPerOrder just tripped (called once per broker per check): cut its cap and start the cooldown after which the
@@ -694,7 +686,7 @@ export default class BulkPcrStrategy extends Strategy {
             this.persistState();
         };
         if (this.profitStopFor(broker).isTripped()) {
-            if (this.profitCooldownUntil.has(broker) || resetTripEnabled()) { this.scheduleRelease(broker, 5000); return; } // the profit lockout will release too: wait for it
+            if (this.profitCooldownUntil.has(broker)) { this.scheduleRelease(broker, 5000); return; } // the profit lockout will release too: wait for it
             return giveUp('maxProfit also tripped');
         }
         if (!(this.effectiveCap(broker) > 0)) return giveUp(`investment cap is ${this.effectiveCap(broker)} after the cuts`);
@@ -709,8 +701,6 @@ export default class BulkPcrStrategy extends Strategy {
     // A broker's maxProfit just tripped (once per trip): start the cooldown after which the lockout is released and the profit target
     // restarts (profitCooldownSeconds = 0: no release, locked for the day). Durable via the persistState that lockOutBroker does.
     private onProfitTrip(broker: BrokerName): void {
-        this.profitFlatSince.delete(broker);
-        this.scheduleFlatRelease(broker);
         const cooldownMs = Number(this.cfg().profitCooldownSeconds ?? 0) * 1000;
         if (!(cooldownMs > 0)) return;
         this.profitCooldownUntil.set(broker, Date.now() + cooldownMs);
@@ -733,7 +723,6 @@ export default class BulkPcrStrategy extends Strategy {
     private async maybeReleaseProfit(broker: BrokerName): Promise<void> {
         const until = this.profitCooldownUntil.get(broker);
         if (until === undefined || this.eodDone) return;
-        if (resetTripEnabled()) { this.scheduleProfitRelease(broker, RESET_TRIP_POLL_MS); return; } // the 10-minutes-after-flat rule replaces the cooldown
         if (Date.now() < until) { this.scheduleProfitRelease(broker); return; }
         const stop = this.profitStopFor(broker);
         if (stop.isTripped() && !stop.isLatched()) {
@@ -748,43 +737,6 @@ export default class BulkPcrStrategy extends Strategy {
         await stop.release();
         await this.persistState();
         Log.log(`[BulkPcrStrategy] [${broker}] profit cooldown over - lockout released, the profit target restarts from day P&L ${Math.round(this.dayPnl(broker))}`);
-    }
-
-    // The timer of the automatic release (settings.resetTripEnabled, resetTrip.ts), running while a broker's profit latch is tripped.
-    private scheduleFlatRelease(broker: BrokerName): void {
-        clearTimeout(this.profitFlatTimers.get(broker));
-        const timer = setTimeout(() => { void this.maybeReleaseFlatProfit(broker); }, RESET_TRIP_POLL_MS);
-        timer.unref?.();
-        this.profitFlatTimers.set(broker, timer);
-    }
-
-    // Releases a broker's profit latch once it has been flat (every slot done, nothing in flight or possibly live) for 10 minutes; the target then
-    // restarts from the day P&L at that moment. Never while disabled, after EOD, during a reconcile or with an unreadable latch.
-    private async maybeReleaseFlatProfit(broker: BrokerName): Promise<void> {
-        const stop = this.profitStopFor(broker);
-        if (!stop.isTripped()) return;
-        if (!resetTripEnabled()) {
-            if (this.profitFlatSince.delete(broker)) this.persistState();
-            this.scheduleFlatRelease(broker);
-            return;
-        }
-        if (!this.enabled || this.eodDone || isPastEodClose() || this.reconciling || !stop.isLatched()) { this.scheduleFlatRelease(broker); return; }
-        const flat = !this.brokerBusy(broker) && !this.liveRemainder.has(broker) && this.slotsOf(broker).every((p) => p.phase === 'done');
-        const before = this.profitFlatSince.get(broker);
-        const step = stepResetTrip(flat, before);
-        if (!step.due) {
-            if (step.flatSince === undefined) this.profitFlatSince.delete(broker); else this.profitFlatSince.set(broker, step.flatSince);
-            if (step.flatSince !== before) this.persistState();
-            this.scheduleFlatRelease(broker);
-            return;
-        }
-        this.profitFlatSince.delete(broker);
-        clearTimeout(this.profitReleaseTimers.get(broker));
-        this.profitCooldownUntil.delete(broker);
-        this.profitBaselineByBroker.set(broker, this.dayPnl(broker));
-        await stop.release();
-        await this.persistState();
-        Log.log(`[BulkPcrStrategy] [${broker}] ${RELEASE_MESSAGE} (day P&L so far ${Math.round(this.dayPnl(broker))})`);
     }
 
     // Either side of the broker has a tripped order stop.
@@ -861,9 +813,6 @@ export default class BulkPcrStrategy extends Strategy {
             for (const [broker, base] of Object.entries(persisted?.profitBaselineByBroker ?? {})) {
                 if (Number.isFinite(Number(base)) && !this.profitBaselineByBroker.has(broker as BrokerName)) this.profitBaselineByBroker.set(broker as BrokerName, Number(base));
             }
-            for (const [broker, since] of Object.entries(persisted?.profitFlatSince ?? {})) {
-                if (!this.profitFlatSince.has(broker as BrokerName)) this.profitFlatSince.set(broker as BrokerName, Number(since));
-            }
         }
         for (const broker of PAIR_BROKERS) { // every pair broker: a broker AutoStart dropped from `brokers:` keeps today's lockout
             if (this.cutsByBroker.has(broker)) this.pushCap(broker);
@@ -890,7 +839,6 @@ export default class BulkPcrStrategy extends Strategy {
             if (!profitLatchReadOk && profitStop.isTripped() && !profitStop.isLatched()) {
                 Log.log(`[BulkPcrStrategy] [${broker}] ALERT: profit lockout state unreadable - broker held closed until it can be read`);
             }
-            if (profitStop.isTripped()) this.scheduleFlatRelease(broker);
         }
         // A restored cooldown: release now if it already elapsed (outside reconcile, so the auto-start sees the broker free), else wait it out.
         // During reconcile the release waits until the restored positions are in and the lockout has closed what it must.

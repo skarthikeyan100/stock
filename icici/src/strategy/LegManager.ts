@@ -8,7 +8,6 @@ import Log from '../util/Log';
 import { CALL, PUT } from '../constants';
 import { resolveMaxInvestment } from '../prism/configVocabulary';
 import { globalMaxProfit } from './effectiveMaxProfit';
-import { resetTripEnabled, stepResetTrip, RESET_TRIP_POLL_MS, RELEASE_MESSAGE } from './resetTrip';
 import { isPastEodClose } from '../util/eodClose';
 import { Trade } from '../model/model';
 import AntContractMaster from '../ant/AntContractMaster';
@@ -160,6 +159,9 @@ export function isUnconfirmedBuyError(e: any): boolean {
     return message.includes(HEDGE_UNCONFIRMED_TAG) || message.includes(ORDER_MAY_BE_LIVE_TAG);
 }
 
+// How often a max-profit cooldown (profitCooldownSeconds) is re-checked. Nothing else polls the max-profit latch.
+const COOLDOWN_POLL_MS = 5000;
+
 export interface LegManagerDeps {
     userId: string;
     ownerType: string; // log-prefix + legLineage discriminator
@@ -182,8 +184,6 @@ export interface LegManagerDeps {
     // The broker this owner trades on (its `broker:` key); unset = kite. Used only to read the broker's live quantity of a contract when a sell
     // is refused as 'nothing sellable' (see onSellFailed).
     getBroker?: () => unknown;
-    // The owner's config.yml `enabled`: a disabled strategy's max-profit latch is never released (settings.resetTripEnabled). Unset = enabled.
-    isEnabled?: () => boolean;
 }
 
 // A cancel that lost the race to a fill. The order process throws OrderAlreadyFilledError (name + filledQuantity), but
@@ -226,7 +226,6 @@ export class LegManager {
     private lossCooldownTimer: ReturnType<typeof setTimeout> | null = null;
     // Epoch ms when the max-profit lockout may be released; null = locked for the day. Persisted with the latch.
     private profitCooldownUntil: number | null = null;
-    private profitFlatSince: number | undefined; // since when the tripped manager has been flat (settings.resetTripEnabled)
     private profitCooldownTimer: ReturnType<typeof setTimeout> | null = null;
     // Target-hit / square-off closes delete the leg from legsByToken BEFORE their sell await, and a target-hit root
     // registers its refill only after that await. Without this counter isIdle() is true for that whole window, so
@@ -736,11 +735,9 @@ export class LegManager {
         this.maxProfitTripped = true;
         const cooldownSec = Number(cfg.profitCooldownSeconds ?? 0);
         this.profitCooldownUntil = Number.isFinite(cooldownSec) && cooldownSec > 0 ? Date.now() + cooldownSec * 1000 : null;
-        this.profitFlatSince = undefined;
         this.persistProfitState();
         this.armProfitReleaseCheck();
-        const lockout = resetTripEnabled() ? 'blocking new entries until released 10 min after the strategy is flat (settings.resetTripEnabled)'
-            : this.profitCooldownUntil != null ? `blocking new entries for ${cooldownSec}s (released once flat, the target then restarts from there)` : 'permanently blocking new entries for the rest of this session';
+        const lockout = this.profitCooldownUntil != null ? `blocking new entries for ${cooldownSec}s (released once flat, the target then restarts from there)` : 'permanently blocking new entries for the rest of this session';
         Log.log(`[${this.deps.ownerType}] MAX PROFIT TRIPPED - cumulative=${Math.round(cumulative)} threshold=${Math.round(threshold)} (${capDesc}) - closing all legs, cancelling all pending re-entries, and ${lockout}`);
     }
 
@@ -768,7 +765,6 @@ export class LegManager {
         this.lossCooldownUntil = null;
         this.clearLossCooldownTimer();
         this.profitCooldownUntil = null;
-        this.profitFlatSince = undefined;
         this.clearProfitCooldownTimer();
         this.eodClosing = false;
         this.maxProfitBaseline = this.realizedPnL;
@@ -798,9 +794,8 @@ export class LegManager {
             if (doc?.maxProfitTripped) {
                 this.maxProfitTripped = true;
                 this.profitCooldownUntil = doc.profitCooldownUntil != null ? Number(doc.profitCooldownUntil) : null;
-                this.profitFlatSince = typeof doc.profitFlatSince === 'number' ? doc.profitFlatSince : undefined;
                 this.armProfitReleaseCheck();
-                const lockout = resetTripEnabled() ? 'released 10 min after the strategy is flat (settings.resetTripEnabled)' : this.profitCooldownUntil != null ? 'lockout releases once its cooldown has passed and the strategy is flat' : 'staying stopped after the restart (reset the strategy to trade again)';
+                const lockout = this.profitCooldownUntil != null ? 'lockout releases once its cooldown has passed and the strategy is flat' : 'staying stopped after the restart (reset the strategy to trade again)';
                 Log.log(`[${this.deps.ownerType}] max-profit stop was already tripped earlier today - ${lockout}`);
             }
             if (doc?.maxLossTripped) {
@@ -860,14 +855,15 @@ export class LegManager {
         const col = Mongo.getInstance()?.db.collection('strategyLatches');
         if (!col) return;
         const key = { ownerType: this.deps.ownerType, userId: this.deps.userId, day: LegManager.latchDay() };
-        col.updateOne(key, { $set: { maxProfitTripped: this.maxProfitTripped, profitCooldownUntil: this.profitCooldownUntil, profitFlatSince: this.profitFlatSince ?? null, updatedAt: new Date() } }, { upsert: true })
+        col.updateOne(key, { $set: { maxProfitTripped: this.maxProfitTripped, profitCooldownUntil: this.profitCooldownUntil, updatedAt: new Date() } }, { upsert: true })
             .catch((e) => Log.log(`[${this.deps.ownerType}] strategyLatches profit-state write failed (continuing):`, e));
     }
 
-    // A tripped latch is looked at again later: at the end of its cooldown, else every few seconds (settings.resetTripEnabled applies live).
+    // A tripped latch with a profitCooldownSeconds cooldown is looked at again when the cooldown ends (every COOLDOWN_POLL_MS). Without a
+    // cooldown nothing is polled: the latch stays tripped until the strategy is reset (on demand).
     private armProfitReleaseCheck(): void {
-        const cooling = this.profitCooldownUntil != null && !resetTripEnabled();
-        this.armProfitCooldownTimer(cooling ? Math.min(this.profitCooldownUntil! - Date.now(), RESET_TRIP_POLL_MS) : RESET_TRIP_POLL_MS);
+        if (this.profitCooldownUntil == null) { this.clearProfitCooldownTimer(); return; }
+        this.armProfitCooldownTimer(Math.min(Math.max(0, this.profitCooldownUntil - Date.now()), COOLDOWN_POLL_MS));
     }
 
     private armProfitCooldownTimer(delayMs: number): void {
@@ -876,7 +872,7 @@ export class LegManager {
             this.profitCooldownTimer = null;
             this.maybeReleaseMaxProfit().catch((e) => Log.log(`[${this.deps.ownerType}] max-profit release failed:`, e));
         }, Math.max(0, delayMs));
-        if (this.profitCooldownUntil == null || resetTripEnabled()) this.profitCooldownTimer.unref?.(); // a poll never keeps the process alive
+        this.profitCooldownTimer.unref?.(); // a poll never keeps the process alive
     }
 
     private clearProfitCooldownTimer(): void {
@@ -884,28 +880,14 @@ export class LegManager {
         this.profitCooldownTimer = null;
     }
 
-    // Releases the max-profit lockout. With settings.resetTripEnabled: once the strategy has been flat (no leg, refill or close in flight) for 10
-    // minutes. Otherwise: once the profitCooldownSeconds cooldown has passed and it is flat (none set: locked for the day). Either way the
-    // baseline moves to the realized P&L so far, so the target restarts from here instead of tripping again at once on the same profit.
+    // Releases the max-profit lockout once the profitCooldownSeconds cooldown has passed and the manager is idle (no leg, refill or close in
+    // flight). No cooldown set = locked for the day (reset on demand). Either way the baseline moves to the realized P&L so far, so the target
+    // restarts from here instead of tripping again at once on the same profit.
     private async maybeReleaseMaxProfit(): Promise<void> {
-        if (!this.maxProfitTripped) return;
-        if (resetTripEnabled()) {
-            await this.withOpLock(async () => {
-                if (!this.maxProfitTripped || this.eodClosing || isPastEodClose() || this.deps.isEnabled?.() === false) return;
-                const step = stepResetTrip(this.isIdle(), this.profitFlatSince);
-                const changed = step.flatSince !== this.profitFlatSince;
-                this.profitFlatSince = step.flatSince;
-                if (step.due) this.releaseMaxProfit(RELEASE_MESSAGE);
-                else if (changed) this.persistProfitState();
-            });
-            if (this.maxProfitTripped) this.armProfitCooldownTimer(RESET_TRIP_POLL_MS);
-            return;
-        }
-        if (this.profitFlatSince !== undefined) { this.profitFlatSince = undefined; this.persistProfitState(); }
-        if (this.profitCooldownUntil == null) { this.armProfitCooldownTimer(RESET_TRIP_POLL_MS); return; }
+        if (!this.maxProfitTripped || this.profitCooldownUntil == null) return;
         const remaining = this.profitCooldownUntil - Date.now();
-        if (remaining > 0) { this.armProfitCooldownTimer(Math.min(remaining, RESET_TRIP_POLL_MS)); return; } // short steps: the setting applies live
-        if (!this.isIdle()) { this.armProfitCooldownTimer(5000); return; }
+        if (remaining > 0) { this.armProfitCooldownTimer(Math.min(remaining, COOLDOWN_POLL_MS)); return; }
+        if (!this.isIdle()) { this.armProfitCooldownTimer(COOLDOWN_POLL_MS); return; }
         await this.withOpLock(async () => {
             if (!this.maxProfitTripped || this.profitCooldownUntil == null || !this.isIdle()) return;
             this.releaseMaxProfit('max-profit cooldown over - lockout released');
@@ -915,7 +897,6 @@ export class LegManager {
     private releaseMaxProfit(why: string): void {
         this.maxProfitTripped = false;
         this.profitCooldownUntil = null;
-        this.profitFlatSince = undefined;
         this.clearProfitCooldownTimer();
         this.maxProfitBaseline = this.realizedPnL;
         this.persistProfitState();
@@ -1830,7 +1811,6 @@ export class LegManager {
         this.lossCooldownUntil = null;
         this.clearLossCooldownTimer();
         this.profitCooldownUntil = null;
-        this.profitFlatSince = undefined;
         this.clearProfitCooldownTimer();
         this.persistLatch(null);
         this.eodClosing = false;

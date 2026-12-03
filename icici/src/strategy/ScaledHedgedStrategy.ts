@@ -22,7 +22,7 @@ import { localDayKey } from './dayKey';
 import { roundToTick, NFO_TICK_SIZE } from '../util/tick';
 import { clearPrice, tripSellPrice, keepTripSell, TripGuard, TRIP_FILL_WAIT_MS, isNonTransientRejection, MAX_NON_TRANSIENT, isCoveredByOthers, COVERED_RETRY_MS } from './maxProfitLock';
 import { effectiveMaxProfit } from './effectiveMaxProfit';
-import { resetTripEnabled, stepResetTrip, hasRestingOrders, RESET_TRIP_POLL_MS, RELEASE_MESSAGE, profitLockoutText } from './resetTrip';
+import { profitLockoutText } from './resetTrip';
 import { RestingSell, legRestingSells, noteRestingPlaced, noteRestingFilled, restingFromPending } from './restingCover';
 import { expiryDayOverrideOf } from '../util/expirySkip';
 import { isPastEodClose } from '../util/eodClose';
@@ -69,7 +69,7 @@ import { MOCK_BROKER, PCR_WINDOW_POINTS, INDEX_LOT_SIZE, NIFTY_FREEZE_QUANTITY }
 //      per leg (the same contract is bought again for the parent's quantity, its resting sell is re-placed for the new total at the
 //      new average + priceDiff). maxInvestment does not gate it (2026-11-11).
 //   5b. `maxProfit` (REQUIRED, rupees, per broker, no default in code): when the day's realized + unrealized P&L of this broker's legs, CE and PE
-//      together, reaches it, every open leg is closed and the strategy stays idle for the rest of the day, or with settings.resetTripEnabled until 10 minutes after it is flat (resetTrip.ts) (persisted in the state file). The
+//      together, reaches it, every open leg is closed and the strategy stays idle for the rest of the day until reset() (persisted in the state file). The
 //      total is measured from the start of counting (first load of a state file without the fields, or reset()), not from the morning: a leg
 //      that was already open then is valued from its first tick after it (`pnlRef`), so it does not carry its earlier P&L into the total.
 //   6. maxInvestment (per broker) gates the root only. Hedge buys and the double-up ignore it (a hedge refused by the cap would leave a
@@ -147,7 +147,6 @@ export interface SimpleLeg {
 interface PairContract { tradingSymbol: string; token: string; exchange: 'NFO' | 'BFO'; strike: number; premium: number }
 interface State { day: string; legs: Record<string, SimpleLeg>; pair?: { CE?: PairContract; PE?: PairContract }; seq: number; pnlStarted?: boolean; realizedPnl: number; profitTripped: boolean;
     rootNoFunds?: boolean; // the root buy was refused for insufficient funds: not retried today (reset() re-arms)
-    profitFlatSince?: number; // since when the tripped strategy has been flat (settings.resetTripEnabled, see resetTrip.ts)
     pendingRoot?: PendingRootBuy; // the root buy in flight (it waits up to BUY_FILL_WAIT): persisted, so a restart mid-wait cannot buy a second root
     // Broker order ids of the sells this strategy's fill handler (or a reconcile that attributed a platform sell) already booked. sellIdsTracked is set only on a state
     // created by code that records them: a state without it is legacy and its reconcile falls back to quantities (see platformSells.ts).
@@ -187,8 +186,6 @@ export default class ScaledHedgedStrategy extends Strategy {
     private brokerRetry = new BrokerRetry(); // back-off and broker pause of refused sells / buys (util/brokerRetry.ts)
     private exits = new LegExits(); // market exits by a price rule (in-memory throttle only: the fill event closes the leg)
     private lastEodAttempt = 0;
-    private checkingFlat = false;
-    private lastFlatCheck = 0;
     private lastStrandedCancel = 0;
     private lastWaitingHedgeRetry = 0;
     private lastDoubleAttempt = new Map<string, number>();
@@ -593,7 +590,6 @@ export default class ScaledHedgedStrategy extends Strategy {
         await this.settlePendingHedges(false); // an unconfirmed hedge buy is settled even at EOD / after the max-profit trip (a fill is then closed with the rest)
         await this.settlePendingRoot(); // a root buy a restart left in flight, or one whose outcome was unknown
         if (this.isStopped()) {
-            if (await this.releaseTripWhenFlat()) return; // released: the next tick runs the normal entry path
             if (Date.now() - this.lastEodAttempt > EOD_RETRY_MS) {
                 this.lastEodAttempt = Date.now();
                 await this.closeAllLegs(this.isEod() ? 'EOD' : 'MAX PROFIT');
@@ -1629,51 +1625,11 @@ export default class ScaledHedgedStrategy extends Strategy {
         }
     }
 
-    // Nothing open, resting in this strategy's own records, in flight or unconfirmed.
-    private flatInState(): boolean {
-        return this.openLegs().length === 0 && !this.state.pendingRoot && !this.rootInFlight && !this.entering && !this.manualReview
-            && this.hedging.size === 0 && this.pendingSides.size === 0 && this.busy.size === 0 && this.placing.size === 0
-            && !Object.values(this.state.legs).some((l) => !!l.pendingHedge || !!l.cancelSell);
-    }
-
-    // settings.resetTripEnabled (resetTrip.ts): releases the maxProfit latch once the tripped strategy has been flat for 10 minutes, checked from
-    // the Nifty ticks (so only while enabled). True on the call that released it.
-    private async releaseTripWhenFlat(): Promise<boolean> {
-        if (!this.state.profitTripped || this.isEod() || this.checkingFlat) return false;
-        if (!resetTripEnabled()) {
-            if (this.state.profitFlatSince !== undefined) { this.state.profitFlatSince = undefined; this.save(); }
-            return false;
-        }
-        if (Date.now() - this.lastFlatCheck < RESET_TRIP_POLL_MS) return false;
-        if (!this.stateLoaded || this.blocked) return false;
-        this.lastFlatCheck = Date.now();
-        this.checkingFlat = true;
-        try {
-            const state = this.state;
-            let flat = this.flatInState();
-            if (flat) flat = !(await hasRestingOrders(this.userId, this.brokerOrKite(), Object.values(state.legs).map((l) => l.tsym)));
-            if (state !== this.state || !state.profitTripped || !this.enabled || this.isEod()) return false; // changed while the orders were read
-            const step = stepResetTrip(flat && this.flatInState(), state.profitFlatSince);
-            if (step.flatSince !== state.profitFlatSince) { state.profitFlatSince = step.flatSince; this.save(); }
-            if (!step.due) return false;
-            this.rearmAfterTrip('max-profit release');
-            this.save();
-            Log.log(`${this.tag} ${RELEASE_MESSAGE}`);
-            return true;
-        } catch (e) {
-            Log.log(`${this.tag} max-profit release: the pending orders could not be read, staying locked:`, e);
-            return false;
-        } finally {
-            this.checkingFlat = false;
-        }
-    }
-
-    // Clears the maxProfit trip: used by reset() and by the automatic release.
+    // Clears the maxProfit trip: used by reset().
     private rearmAfterTrip(why: string): void {
         // Re-arms maxProfit: counting starts again from zero (open legs are valued from their next tick).
         this.state.realizedPnl = 0;
         this.state.profitTripped = false;
-        this.state.profitFlatSince = undefined;
         for (const leg of Object.values(this.state.legs)) if (leg.status === 'closed') leg.exiting = undefined; // a stopped chain is not revived from its exit
         for (const leg of this.openLegs()) { leg.pnlRef = undefined; leg.pnlRefPending = true; }
         // Opens the one-root gate: closed roots (e.g. closed by the MAX PROFIT lock) are marked `restarted` so the contract selection runs again for a
