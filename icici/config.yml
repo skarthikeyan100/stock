@@ -414,7 +414,7 @@ strategies:
     brokers:
       - kite
   - type: OptimizedTradeStrategy
-    enabled: false
+    enabled: true
     userId: OptimizedTrade-NIFTY
     skipNearestExpiryOnExpiryDay: true
     firstSlot: '09:30'
@@ -422,12 +422,15 @@ strategies:
     slotMinutes: 1
     maxInvestment: 50000
     momentumThreshold: 5
+    candleDuration: 10       # candle condition: latest completed candle of this many minutes must be green (CE) / red (PE) per bodyDominance / closeLocation
+    bodyDominance: 60
+    closeLocation: 70
     target: 10
     stopLoss: 10
     entryTimeoutMinutes: 5
     index: NIFTY
     brokers:
-      - kite
+      - paper
   - type: NextWeekStrategy
     enabled: false
     userId: NextWeek-NIFTY
@@ -453,7 +456,7 @@ strategies:
     brokers:
       - paper
   - type: HighLowStrategy
-    enabled: false
+    enabled: true
     userId: HighLow-NIFTY
     quantity: 130
     target: 10
@@ -466,7 +469,7 @@ strategies:
     lastEntryTime: '15:00'
     index: NIFTY
     brokers:
-      - kite
+      - paper
   - type: ExpiryStrategy
     enabled: true
     userId: Expiry-NIFTY

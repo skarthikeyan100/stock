@@ -38,8 +38,8 @@ import { INDEX_LOT_SIZE } from '../constants';
 //   lastEntryTime: '15:00'   - no entry at or after this time
 //   index: NIFTY, brokers: [paper]
 const DEFAULT_CANDLE_MINUTES = 10;
-const DEFAULT_BODY_DOMINANCE = 60;
-const DEFAULT_CLOSE_LOCATION = 70;
+export const DEFAULT_BODY_DOMINANCE = 60;
+export const DEFAULT_CLOSE_LOCATION = 70;
 const MAX_CANDLE_MINUTES = 375; // the whole 09:15-15:30 session
 const SESSION_OPEN_SECONDS = 9 * 3600 + 15 * 60;
 const SESSION_CLOSE_SECONDS = 15 * 3600 + 30 * 60;

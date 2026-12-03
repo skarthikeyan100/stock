@@ -651,15 +651,16 @@ stays open indefinitely.
 **Config keys**: `enabled`, `averageThreshold`, `targetPrice`,
 `orderQuantity`, `sentiment` (`call`/`put`), `loopCount`.
 
-### OptimizedTradeStrategy (`OptimizedTradeStrategy.ts`, on `LimitEntryStrategy`, exit code inherited from MomentumAtFixedTime) — config: `enabled: false`, multi-broker
+### OptimizedTradeStrategy (`OptimizedTradeStrategy.ts`, on `LimitEntryStrategy`, exit code inherited from MomentumAtFixedTime) — config: `enabled: true`, `brokers: [paper]`
 The live form of `scripts/claude/random-strategy-backtest.js`. Pure decision in `decideSlot()` (unit test `src/test/optimizedTradeStrategy.test.ts`). At every slot from `firstSlot` to `lastSlot` every `slotMinutes`:
 1. **PCR** (`OrderClient.getPCR`, window `PCR_WINDOW_POINTS`) at the Nifty LTP: PCR > 1 gives PE, otherwise CE.
 2. **Order-book surplus**: `tbq - tsq` on the ATM CE / PE (`MomentumSignal.readDepth`, the same reads as MomentumAtFixedTime). The larger positive surplus gives its side.
 3. **Agreement**: PCR side must equal surplus side. The side is stored as the slot's `slotSide` (durable per day, `LimitEntryStrategy.getSlotSide`).
 4. **Previous slot**: the previous slot's `slotSide` must be the same side. A missed slot or an unagreed slot resets it.
 5. **Momentum**: the Nifty move since the previous slot must be in the agreed direction by at least `momentumThreshold` points (config 5).
+6. **Candle condition** (only when `candleDuration` is set; config 10, with `bodyDominance` 60 and `closeLocation` 70): the latest completed Nifty candle of `candleDuration` minutes (09:15 grid, built from index ticks in memory) must be a HighLowStrategy-style candle for the agreed side. CE needs a green candle, PE a red one, with the body and close-location rules of HighLow's c2 filter (`c2QualityFailure`). A missing, incomplete (first candle after a start) or stale (closed more than 2 candle lengths before the slot) candle blocks the entry. The condition gates the entry only; the slot's agreed side still feeds the previous-slot rule. Absent `candleDuration` = condition off.
 
-Entry as MomentumAtFixedTime (one position at a time, sized from `maxInvestment` per broker, config 50000). Exits from `target` / `stopLoss` (config 10 / 10, as the backtest). `noGainTimeoutMinutes` and `quantity` are rejected by config validation. Config ships disabled.
+Entry as MomentumAtFixedTime (one position at a time, sized from `maxInvestment` per broker, config 50000). Exits from `target` / `stopLoss` (config 10 / 10, as the backtest). `noGainTimeoutMinutes` and `quantity` are rejected by config validation. Config ships enabled on the paper broker only.
 
 ### MomentumAtFixedTimeStrategy (`MomentumAtFixedTimeStrategy.ts`, on `LimitEntryStrategy`) — config: `enabled: false`, multi-broker
 Revived from the deleted `Minutes5Decision` prototype (commit `9765032`). At each `times` slot (same slot rules as NiftyChange: once a day per

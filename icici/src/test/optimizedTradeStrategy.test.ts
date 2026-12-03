@@ -2,7 +2,7 @@
  * OptimizedTradeStrategy's slot decision (decideSlot) on its own - no broker, no order process.
  * Run: npx tsc, then: node ./dist/test/optimizedTradeStrategy.test.js
  */
-import { decideSlot, SlotInput } from '../strategy/OptimizedTradeStrategy';
+import { candleSideOf, decideSlot, SlotInput } from '../strategy/OptimizedTradeStrategy';
 
 function assert(condition: boolean, message: string) {
     console.log(`  ${condition ? 'PASS' : 'FAIL'}: ${message}`);
@@ -67,3 +67,43 @@ assert(zero.side === 'PE' && flat.side === null, `threshold 0 (move ${zero.side}
 console.log('No Nifty price at the previous slot: no trade');
 const noPrev = decideSlot({ ...base, prevPrice: null });
 assert(noPrev.side === null && noPrev.agreed === 'PE', `no previous price (got ${noPrev.reason})`);
+
+console.log('Candle condition off (candleSide undefined): PE still trades');
+const candleOff = decideSlot({ ...base });
+assert(candleOff.side === 'PE', `candle off (got ${candleOff.side}: ${candleOff.reason})`);
+
+console.log('Candle condition: latest candle red (PE) with PE agreed: PE trades');
+const redOk = decideSlot({ ...base, candleSide: 'PE' });
+assert(redOk.side === 'PE', `red candle for PE (got ${redOk.side}: ${redOk.reason})`);
+
+console.log('Candle condition: latest candle green (CE) while PE agreed: no trade');
+const greenAgainst = decideSlot({ ...base, candleSide: 'CE' });
+assert(greenAgainst.side === null && greenAgainst.agreed === 'PE', `green against PE (got ${greenAgainst.reason})`);
+
+console.log('Candle condition: no qualifying candle (null): no trade');
+const noCandle = decideSlot({ ...base, candleSide: null });
+assert(noCandle.side === null && noCandle.agreed === 'PE', `no qualifying candle (got ${noCandle.reason})`);
+
+console.log('Candle condition with CE agreed and a green candle: CE trades');
+const ceGreen = decideSlot({ ...base, pcr: 0.8, ceSurplus: 500, peSurplus: -100, prevSide: 'CE', prevPrice: 25790, candleSide: 'CE' });
+assert(ceGreen.side === 'CE', `CE with green candle (got ${ceGreen.side}: ${ceGreen.reason})`);
+
+console.log('candleSideOf: green candle with body 80% and close at 90% location = CE');
+const green = candleSideOf({ open: 100, high: 110, low: 99, close: 109 }, 60, 70);
+assert(green.side === 'CE', `green candle (got ${green.side}: ${green.reason})`);
+
+console.log('candleSideOf: red candle with body 80% and close at 10% location = PE');
+const red = candleSideOf({ open: 109, high: 110, low: 99, close: 100 }, 60, 70);
+assert(red.side === 'PE', `red candle (got ${red.side}: ${red.reason})`);
+
+console.log('candleSideOf: green candle with a small body (30%) = no side');
+const smallBody = candleSideOf({ open: 100, high: 110, low: 99, close: 103 }, 60, 70);
+assert(smallBody.side === null, `small body (got ${smallBody.reason})`);
+
+console.log('candleSideOf: green candle closing at 60% of its range (below 70%) = no side');
+const loc = candleSideOf({ open: 100, high: 110, low: 100, close: 106 }, 60, 70);
+assert(loc.side === null, `close location below 70% (got ${loc.reason})`);
+
+console.log('candleSideOf: doji (no range) = no side');
+const doji = candleSideOf({ open: 100, high: 100, low: 100, close: 100 }, 60, 70);
+assert(doji.side === null, `no range (got ${doji.reason})`);

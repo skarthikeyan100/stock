@@ -392,6 +392,9 @@ export function validateConfigFile(parsed: any): string[] {
             if (!isNum(s.momentumThreshold) || !(s.momentumThreshold >= 0)) errors.push(`${s.type}.momentumThreshold must be a number of points, 0 or more (got ${JSON.stringify(s.momentumThreshold)})`);
             if (s.noGainTimeoutMinutes !== undefined) errors.push(`${s.type}.noGainTimeoutMinutes is not supported - exits come from target / stopLoss`);
             if (s.index !== undefined && s.index !== 'NIFTY') errors.push(`${s.type}.index must be NIFTY (got ${JSON.stringify(s.index)})`);
+            // Candle condition (optional): absent = off. candleDuration = candle length in whole minutes; bodyDominance / closeLocation = HighLow's percentages.
+            if (s.candleDuration !== undefined && s.candleDuration !== null && !(isNum(s.candleDuration) && Number.isInteger(s.candleDuration) && s.candleDuration >= 1 && s.candleDuration <= 375)) errors.push(`${s.type}.candleDuration must be a whole number of minutes from 1 to 375 (got ${JSON.stringify(s.candleDuration)})`);
+            for (const key of ['bodyDominance', 'closeLocation']) if (s[key] !== undefined && s[key] !== null && !(isNum(s[key]) && s[key] >= 0 && s[key] <= 100)) errors.push(`${s.type}.${key} must be a percentage from 0 to 100 (got ${JSON.stringify(s[key])})`);
         }
         if (s.type === 'NextWeekStrategy' || s.type === 'BreakoutStrategy') {
             // A fixed quantity per broker (whole lots), not a rupee budget.
