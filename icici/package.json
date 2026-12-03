@@ -7,6 +7,7 @@
     "server": "tsc-watch --watchFile useFsEventsOnParentDirectory --onSuccess \"sh -c 'node ./dist/server.js 2>&1 | tee server.log'\"",
     "processes": "scripts/kill-stale-orchestrator.sh && tsc && concurrently -n tsc,orchestrator \"tsc -w --preserveWatchOutput --watchFile useFsEventsOnParentDirectory\" \"sh -c 'node ./dist/orchestrator.js 2>&1 | scripts/orchestrator-log.sh'\"",
     "sync": "scripts/sync.sh",
+    "status": "scripts/status-watch.sh",
     "eod-email": "tsc && node ./dist/tools/sendEodEmails.js",
     "contractor-email": "tsc && node ./dist/tools/sendContractorEmails.js",
     "salary-slips": "tsc && node ./dist/tools/makeSalarySlips.js",
