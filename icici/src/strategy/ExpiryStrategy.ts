@@ -13,10 +13,10 @@ import { LimitEntryStrategy, Leg } from './LimitEntryStrategy';
 import { exitDistance, exitRulesFrom, ExitRules } from './exitRules';
 import { ExBroker, ExPending, ExState, MAX_ENTRY_RETRIES, PENDING_MAX_AGE_MS, Right, atmStrike, classifyExit, drifted, nextAfterExit, opposite } from './expiryCycle';
 
-// Buys one option side of the block's index (NIFTY or SENSEX) from the moment the block is enabled (no time slots) and keeps cycling it. Pure rules: expiryCycle.ts.
+// Buys one option side of the block's index (NIFTY or SENSEX) once the block is enabled and inside the TimeWindow (10:00-15:00, Strategy.isTimeInRange) and keeps cycling it. Pure rules: expiryCycle.ts.
 //
 // Per broker (independent: each broker has its own cycle, leg, pending entry and retry count; `startCycle(..., [broker])`):
-//   1. First entry as soon as the strategy is enabled: the ATM option of `right` (nearest expiry, also on its own expiry day), ONE limit buy at the
+//   1. First entry as soon as the strategy is enabled and the TimeWindow is open: the ATM option of `right` (nearest expiry, also on its own expiry day), ONE limit buy at the
 //      central order price (best bid), quantity from maxInvestment (per broker; maxInvestmentByBroker overrides one broker). Target and stop in option points from the fill.
 //   2. Target hit: the position is sold at the target, and the SAME contract is bought again with a limit at the ORIGINAL bought price.
 //   3. Stop hit: a limit sell at the calculated stop price (entry - stopLoss) rests until it fills - never priced from the bid / LTP, never moved
@@ -24,6 +24,7 @@ import { ExBroker, ExPending, ExState, MAX_ENTRY_RETRIES, PENDING_MAX_AGE_MS, Ri
 //   4. Drift: while ANY buy (the first entry or a re-buy) is unfilled and the option's LTP is more than `driftPoints` above its limit price, the order is
 //      cancelled and the OPPOSITE right is bought (fresh ATM). A buy that has partly filled is not flipped: what filled is protected normally.
 //   5. A close that is neither target nor stop (end of day, a manual sell) ends it on that broker. Nothing is bought after the end-of-day close.
+//   6. Every buy (first, re-buy, opposite, drift flip) is placed only inside the TimeWindow; a pending buy waits for it (runPending).
 // Every new buy first checks the global max-profit latch of (this strategy, that broker); the order process also refuses a latched buy.
 //
 // Config: right (CE|PE), maxInvestment, target, stopLoss (points or "N%"; both required, not none; block or settings), driftPoints (option points),
@@ -371,7 +372,7 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         for (const broker of brokers) await this.runPending(broker);
     }
 
-    // The first entry on one broker becomes a pending entry the moment the strategy is enabled (same gates and placement as every later entry).
+    // The first entry on one broker becomes a pending entry the moment the strategy is enabled; runPending places it inside the TimeWindow (same gates as every later entry).
     private maybeFirstEntry(broker: string): void {
         const b = this.bs(broker);
         if (b.seq || b.pending) return;
@@ -392,6 +393,13 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         const p = b.pending;
         if (!p || this.placingNext) return;
         const drop = (why: string, alert = false) => { b.pending = undefined; this.save(); Log.log(`[${this.logTag}] ${alert ? 'ALERT: ' : ''}${broker} ${p.reason}: BUY ${p.right} not placed - ${why}`); };
+        // Every buy waits for the TimeWindow (Strategy.isTimeInRange: 10:00-15:00). Before it the pending entry is kept fresh, so the 2-minute age limit
+        // only counts inside the window; after it the entry is dropped. Exits and the stop / target logic never wait for it.
+        if (!this.isTimeInRange()) {
+            if (new Date().getHours() >= 15) return drop('the 15:00 end of the time window has passed');
+            p.at = Date.now();
+            return;
+        }
         if (Date.now() - p.at > PENDING_MAX_AGE_MS) return drop('it is more than 2 minutes old', true);
         const unknown = this.state.legs[broker];
         if (unknown && unknown.status === 'failed' && unknown.entryUnknown && unknown.filledQty <= 0) return; // its unknown-outcome entry is still being looked for at the broker: a new cycle would drop that leg

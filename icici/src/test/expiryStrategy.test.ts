@@ -53,10 +53,12 @@ const trade = (s: any, tsym: string, action: 'Buy' | 'Sell', price: number, brok
     s.updateTrade({ tsym, broker, action, quantity: 65, price, brokerOrderId });
 
 const files: string[] = [];
+let timeOpen = true; // stands in for the TimeWindow (Strategy.isTimeInRange, 10:00-15:00)
 function make(userId: string, extra: any = {}): any {
     const cfg: any = { type: 'ExpiryStrategy', userId, right: 'CE', maxInvestment: 6600, target: 10, stopLoss: 10, driftPoints: 10, brokers: ['kite'], index: 'NIFTY', ...extra };
     const s: any = new ExpiryStrategy(userId);
     s.enabled = true;
+    s.isTimeInRange = () => timeOpen;
     s.cfg = () => cfg;
     s.setting = (key: string) => settingFor(cfg, settings, key);
     const file = `/tmp/expiry-test-${userId}-${process.pid}.json`;
@@ -68,9 +70,20 @@ function make(userId: string, extra: any = {}): any {
 (async () => {
     console.log('ExpiryStrategy');
 
+    console.log('  no buy outside the TimeWindow; the pending first entry waits and is placed once it opens');
+    calls = []; optionLtp = 100; timeOpen = false;
+    let s = make('EX-window');
+    await nifty(s);
+    await nifty(s);
+    assert(buys().length === 0, 'no buy before the TimeWindow opens');
+    timeOpen = true;
+    await nifty(s);
+    assert(buys().length === 1, 'the waiting first entry is placed when the TimeWindow opens');
+    timeOpen = true;
+
     console.log('  first entry the moment it is enabled (no time slot)');
     calls = []; optionLtp = 100;
-    let s = make('EX-first');
+    s = make('EX-first');
     await nifty(s);
     assert(buys().length === 1 && resolves()[0].right === 'CE' && resolves()[0].strike === 23500, `one CE 23500 order (got ${JSON.stringify(resolves())})`);
     assert(buys()[0].args[3] === 65 && buys()[0].args[4] === 100, 'quantity from maxInvestment (6600 / (100 x 65) = 1 lot = 65) as one limit buy at the option LTP 100');
