@@ -179,6 +179,8 @@ async function main() {
         assert(ex({ driftPoints: 0 }).some((e) => e.includes('driftPoints')), 'ExpiryStrategy with driftPoints 0 is rejected');
         assert(ex({ maxInvestment: undefined }).some((e) => e.includes('maxInvestment')), 'ExpiryStrategy without maxInvestment is rejected');
         assert(ex({ quantity: 65 }).some((e) => e.includes('quantity is not used')), 'ExpiryStrategy with a quantity key is rejected');
+        assert(ex({ index: 'SENSEX' }).length === 0, 'ExpiryStrategy with index SENSEX is accepted');
+        assert(ex({ index: 'BANKNIFTY' }).some((e) => e.includes('index must be NIFTY or SENSEX')), 'ExpiryStrategy with an index other than NIFTY/SENSEX is rejected');
         assert(ex({}, {}).some((e) => e.includes('target is not set')) && ex({}, {}).some((e) => e.includes('stopLoss is not set')), 'ExpiryStrategy with no target / stopLoss anywhere is rejected');
         assert(ex({ stopLoss: 'none' }).some((e) => e.includes("stopLoss must not be 'none'")), "ExpiryStrategy with stopLoss 'none' is rejected");
         assert(ex({ target: 'none' }).some((e) => e.includes("target must not be 'none'")), "ExpiryStrategy with target 'none' is rejected");

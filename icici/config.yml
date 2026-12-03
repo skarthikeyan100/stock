@@ -488,6 +488,18 @@ strategies:
       ant: 50000
       breeze: 50000
       prism: 50000
+  - type: ExpiryStrategy
+    enabled: true
+    userId: Expiry-SENSEX
+    right: PE
+    maxInvestment: 50000
+    maxProfit: 20000
+    target: 50
+    stopLoss: 50
+    driftPoints: 10
+    index: SENSEX
+    brokers:
+      - paper
   - type: SimpleContinuousStrategy
     enabled: true
     brokers:

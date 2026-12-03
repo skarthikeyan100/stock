@@ -14,6 +14,7 @@ console.log('expiryCycle');
 console.log('  opposite / atmStrike');
 assert(opposite('CE') === 'PE' && opposite('PE') === 'CE', 'opposite flips the right');
 assert(atmStrike(23524) === 23500 && atmStrike(23526) === 23550 && atmStrike(23500) === 23500, 'ATM rounds to the nearest 50');
+assert(atmStrike(81524, 100) === 81500 && atmStrike(81550, 100) === 81600 && atmStrike(81550) === 81550, 'SENSEX ATM (step 100) rounds to the nearest 100; the default step stays 50');
 
 console.log('  classifyExit (entry 100, target 110, stop 90)');
 assert(classifyExit(100, 110, 110, 90) === 'target', 'sold at the target: target');

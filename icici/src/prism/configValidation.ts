@@ -428,7 +428,7 @@ export function validateConfigFile(parsed: any): string[] {
             if (!isNum(s.maxInvestment) || !(s.maxInvestment > 0)) errors.push(`${s.type}.maxInvestment is required for an enabled strategy (the rupee budget per broker, e.g. 100000)`);
             if (s.right !== 'CE' && s.right !== 'PE') errors.push(`${s.type}.right must be CE or PE (got ${JSON.stringify(s.right)})`);
             if (!isNum(s.driftPoints) || !(s.driftPoints > 0)) errors.push(`${s.type}.driftPoints must be a positive number of option points (got ${JSON.stringify(s.driftPoints)})`);
-            if (s.index !== undefined && s.index !== 'NIFTY') errors.push(`${s.type}.index must be NIFTY (got ${JSON.stringify(s.index)})`);
+            if (s.index !== undefined && s.index !== 'NIFTY' && s.index !== 'SENSEX') errors.push(`${s.type}.index must be NIFTY or SENSEX (got ${JSON.stringify(s.index)})`);
             for (const key of ['target', 'stopLoss']) {
                 const v = s[key] !== undefined && s[key] !== null ? s[key] : parsed.settings?.[key];
                 if (typeof v === 'string' && v.trim().toLowerCase() === 'none') errors.push(`${s.type}.${key} must not be 'none' (the strategy needs both a target and a stop)`);

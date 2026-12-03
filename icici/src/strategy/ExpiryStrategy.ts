@@ -1,5 +1,5 @@
 import Log from '../util/Log';
-import { NiftyQuote, OptionQuote } from '../model/model';
+import { NiftyQuote, OptionQuote, SensexQuote } from '../model/model';
 import OrderClient from '../processes/strategies/OrderClient';
 import { roundToTick } from '../util/tick';
 import { localDayKey } from './dayKey';
@@ -13,7 +13,7 @@ import { LimitEntryStrategy, Leg } from './LimitEntryStrategy';
 import { exitDistance, exitRulesFrom, ExitRules } from './exitRules';
 import { ExBroker, ExPending, ExState, MAX_ENTRY_RETRIES, PENDING_MAX_AGE_MS, Right, atmStrike, classifyExit, drifted, nextAfterExit, opposite } from './expiryCycle';
 
-// Buys one NIFTY option side from the moment the block is enabled (no time slots) and keeps cycling it. Pure rules: expiryCycle.ts.
+// Buys one option side of the block's index (NIFTY or SENSEX) from the moment the block is enabled (no time slots) and keeps cycling it. Pure rules: expiryCycle.ts.
 //
 // Per broker (independent: each broker has its own cycle, leg, pending entry and retry count; `startCycle(..., [broker])`):
 //   1. First entry as soon as the strategy is enabled: the ATM option of `right` (nearest expiry, also on its own expiry day), ONE limit buy at the
@@ -27,13 +27,14 @@ import { ExBroker, ExPending, ExState, MAX_ENTRY_RETRIES, PENDING_MAX_AGE_MS, Ri
 // Every new buy first checks the global max-profit latch of (this strategy, that broker); the order process also refuses a latched buy.
 //
 // Config: right (CE|PE), maxInvestment, target, stopLoss (points or "N%"; both required, not none; block or settings), driftPoints (option points),
-// brokers, index (NIFTY). entryTimeoutMinutes (block or settings) cancels an unfilled buy; the cycle then retries the same buy up to twice.
+// brokers, index (NIFTY, the default, or SENSEX). A NIFTY block is driven by NIFTY ticks and steps strikes by 50; a SENSEX block is driven by SENSEX
+// ticks (processSensexQuote), steps strikes by 100 and trades BFO options. entryTimeoutMinutes (block or settings) cancels an unfilled buy; the cycle then retries the same buy up to twice.
 const ADOPT_CHECK_MS = 60_000; // how often an unknown-outcome entry is looked for at the broker
 
 export default class ExpiryStrategy extends LimitEntryStrategy {
     protected readonly logTag = `Expiry:${this.userId}`;
     protected readonly strategyType = 'ExpiryStrategy';
-    private niftyLtp = 0;
+    private underlyingLtp = 0; // spot of this block's index (NIFTY or SENSEX)
     private placingNext = false;
     private unknownAlerted = ''; // cycle key whose unknown-outcome entry was already alerted (log throttle only)
     private drifting = new Set<string>(); // brokers whose drift cancel is in flight (decideCycleEnd must not see the half-way state)
@@ -46,8 +47,25 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         this.rightWarned = false;
     }
 
-    protected index(): 'NIFTY' {
-        return 'NIFTY';
+    protected index(): 'NIFTY' | 'SENSEX' {
+        return (this.cfg() as any).index === 'SENSEX' ? 'SENSEX' : 'NIFTY';
+    }
+
+    // Strike step of the block's index: NIFTY 50, SENSEX 100.
+    private strikeStep(): number {
+        return this.index() === 'SENSEX' ? 100 : 50;
+    }
+
+    // NIFTY ticks drive a NIFTY block only; SENSEX ticks drive a SENSEX block only (the other feed is ignored).
+    async processNiftyQuote(quote: NiftyQuote): Promise<void> {
+        if (this.index() !== 'NIFTY') return;
+        return super.processNiftyQuote(quote);
+    }
+
+    async processSensexQuote(quote: SensexQuote): Promise<void> {
+        if (this.index() !== 'SENSEX') return;
+        // The shared tick handler (LimitEntryStrategy.processNiftyQuote) reads only quote.ltp, the same for both indexes.
+        return super.processNiftyQuote(quote as unknown as NiftyQuote);
     }
 
     // The expiring contract is traded on its own expiry day (the global skipNearestExpiryOnExpiryDay would move it to next week).
@@ -334,12 +352,12 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         this.save();
     }
 
-    // ---- per NIFTY tick ----
+    // ---- per tick of the block's index (NIFTY or SENSEX spot) ----
 
     protected async onNiftyTick(quote: NiftyQuote): Promise<void> {
         const ltp = Number(quote.ltp);
         if (!(ltp > 0)) return;
-        this.niftyLtp = ltp;
+        this.underlyingLtp = ltp;
         this.exState();
         const brokers = configuredBrokersOf(this.cfg() as any);
         for (const broker of brokers) {
@@ -378,7 +396,7 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         const unknown = this.state.legs[broker];
         if (unknown && unknown.status === 'failed' && unknown.entryUnknown && unknown.filledQty <= 0) return; // its unknown-outcome entry is still being looked for at the broker: a new cycle would drop that leg
         if (this.legBusy(broker) || this.drifting.has(broker)) return; // this broker's leg is still placing / resting / held: wait until it is flat
-        if (!(this.niftyLtp > 0)) return;
+        if (!(this.underlyingLtp > 0)) return;
         if (this.pastEntryWindow()) return drop('the end-of-day close has passed');
         try {
             const rules = this.exitRules();
@@ -396,14 +414,15 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         try {
             b.seq = (b.seq ?? 0) + 1;
             const key = this.cycleKey(broker, b.seq);
-            const strike = p.price !== undefined && p.strike ? p.strike : atmStrike(this.niftyLtp);
+            const index = this.index();
+            const strike = p.price !== undefined && p.strike ? p.strike : atmStrike(this.underlyingLtp, this.strikeStep());
             b.pending = undefined;
             b.cycleRight = p.right;
             b.cycleStrike = strike;
             b.cyclePrice = p.price;
             this.save();
             Log.log(`[${this.logTag}] ${broker} ${p.reason}: BUY ${p.right} ${strike} (nearest expiry)${p.price !== undefined ? ` limit ${p.price.toFixed(2)}` : ' limit at the best bid'} [${key}]`);
-            await this.startCycle(key, { index: 'NIFTY', strike, right: p.right }, (br) => investmentForBroker(this.cfg() as any, br),
+            await this.startCycle(key, { index, strike, right: p.right },(br) => investmentForBroker(this.cfg() as any, br),
                 // A fixed price (buy again at the original price) stays as given; otherwise undefined = the central order price (the best bid).
                 p.price !== undefined ? async () => roundToTick(p.price as number) : undefined, [broker]);
             const leg = this.state.legs[broker];

@@ -236,6 +236,19 @@ function make(userId: string, extra: any = {}): any {
     await nifty(s);
     assert(buys().length === 0, "target 'none': nothing bought");
 
+    console.log('  SENSEX block: driven by SENSEX ticks only, ATM step 100, BFO');
+    calls = [];
+    s = make('EX-sensex', { index: 'SENSEX' });
+    await nifty(s, 23500);
+    assert(buys().length === 0, 'a NIFTY tick does not drive a SENSEX block');
+    await s.processSensexQuote({ ltp: 81540, ltt: String(1_700_000_000 + (tickSeq++)) });
+    assert(buys().length === 1 && resolves()[0].strike === 81500 && resolves()[0].right === 'CE', `SENSEX 81540 -> CE 81500 (got ${JSON.stringify(resolves()[0])})`);
+    assert(resolves()[0].index === 'SENSEX', `order resolved on SENSEX (got ${resolves()[0]?.index})`);
+    const sensexPe = make('EX-sensex-pe', { index: 'SENSEX', right: 'PE' });
+    calls = [];
+    await sensexPe.processSensexQuote({ ltp: 81551, ltt: String(1_700_000_000 + (tickSeq++)) });
+    assert(buys().length === 1 && resolves()[0].strike === 81600 && resolves()[0].right === 'PE', `SENSEX 81551 -> PE 81600 (got ${JSON.stringify(resolves()[0])})`);
+
     for (const f of files) { try { require('fs').unlinkSync(f); } catch { /* none */ } }
     process.exit(process.exitCode ?? 0);
 })();

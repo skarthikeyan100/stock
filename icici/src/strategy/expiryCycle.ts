@@ -60,6 +60,7 @@ export function drifted(ltp: number, orderPrice: number, driftPoints: number): b
     return Number.isFinite(ltp) && ltp > 0 && orderPrice > 0 && driftPoints > 0 && ltp > orderPrice + driftPoints;
 }
 
-export function atmStrike(niftyLtp: number): number {
-    return Math.round(niftyLtp / 50) * 50;
+// ATM strike of the index's spot: NIFTY strikes step 50, SENSEX strikes step 100 (ExpiryStrategy passes the step of its block's index).
+export function atmStrike(underlyingLtp: number, step = 50): number {
+    return Math.round(underlyingLtp / step) * step;
 }
