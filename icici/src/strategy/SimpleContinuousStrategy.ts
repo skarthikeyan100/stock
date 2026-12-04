@@ -1230,6 +1230,14 @@ export default class SimpleContinuousStrategy extends Strategy {
             leg.restarted = true;
             this.save();
             Log.log(`${this.tag} first order ${leg.tsym} closed at a profit with no hedge: no same-direction re-buy, the contract selection runs again for a new root`);
+        } else if (same && this.openLegs().filter((l) => l.id !== leg.id).length === 1) {
+            // 2026-12-04 rule: a leg closed at target while another leg is still open. The closed leg's job is done, so the OPEN leg gets the protection:
+            // its opposite right is bought, sized from the open leg's own quantity (not the closed leg's). No same-right re-buy of the closed leg.
+            const open = this.openLegs().find((l) => l.id !== leg.id) as SimpleLeg;
+            open.hedged = false; // re-armed: the open leg is hedged for this follow-up
+            this.save();
+            Log.log(`${this.tag} ${leg.tsym} closed at target while ${open.tsym} is open: the open leg is protected (opposite right, sized from its quantity ${open.qty})`);
+            await this.hedge(open, `open leg protected after ${leg.tsym} closed at target`, false);
         } else if (!leg.hedged) await this.hedge(leg, same ? 'target met' : 'closed at a loss', same);
         else if (!leg.restarted && !this.endedForFunds(leg) && this.chainDead()) {
             // The chain's last leg closed carrying a stale `hedged` flag (2026-11-25 Breeze: a hedge buy that was cancelled unfilled left it true with no hedge

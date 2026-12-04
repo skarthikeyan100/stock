@@ -47,6 +47,23 @@ function loadPcr(file: string): PcrRow[] {
 interface RestingSell { orderId: string; tsym: string; token: string; quantity: number; price: number }
 
 class SimpleBacktestClient extends BacktestOrderClient {
+    // Fills of market sells (chunkedSquareOff), delivered to the strategy by the replay loop: without this the strategy never books them and keeps selling.
+    pendingMarketFills: Trade[] = [];
+    // maxInvestment cap for every buy (hedges included): the broker fills only the whole lots that fit under the cap at the latest tick price,
+    // and refuses the buy when not one lot fits. Open cost = entry x quantity of every open ledger entry.
+    maxInvestment = Number(getArg('maxInvestment', '200000'));
+    async buyContractBare(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO', price?: number): Promise<Trade> {
+        const px = this.latestPrice.get(instrumentToken.slice(4));
+        if (this.maxInvestment > 0 && px != null && px > 0) {
+            let open = 0;
+            for (const e of this.openTrades.values()) open += e.entryPrice * e.quantity;
+            const lots = Math.floor((this.maxInvestment - open) / (px * 65));
+            const q = Math.min(quantity, Math.max(0, lots) * 65);
+            if (q <= 0) throw new Error(`maxInvestment ${this.maxInvestment}: no room for one lot of ${tradingSymbol} (open ${Math.round(open)})`);
+            quantity = q;
+        }
+        return super.buyContractBare(userId, tradingSymbol, instrumentToken, quantity, exchange, price);
+    }
     sells = new Map<string, RestingSell>(); // token -> resting sell
     pcrRows: PcrRow[] = [];
     private seq = 0;
@@ -88,6 +105,10 @@ class SimpleBacktestClient extends BacktestOrderClient {
         const price = this.latestPrice.get(key);
         if (price == null) throw new Error(`No known price for ${p.tradingSymbol} at sell time`);
         this.closeLeg(token, price);
+        const mf = new Trade();
+        mf.tsym = p.tradingSymbol; mf.token = token; mf.quantity = p.quantity; mf.price = price; mf.lastTradePrice = price;
+        mf.action = 'Sell'; mf.status = 'COMPLETE'; mf.user = 'Backtest';
+        this.pendingMarketFills.push(mf);
         return { quantity: p.quantity };
     }
 }
@@ -145,6 +166,7 @@ async function runDay(niftyFile: string, optionFile: string, pcrFile: string, da
                 if (strategy.canHandleOptionQuote(oq)) await strategy.processOptionQuote(oq);
                 j++;
             }
+            while (mock.pendingMarketFills.length) await strategy.updateTrade(mock.pendingMarketFills.shift()!);
             let inv = 0;
             for (const e of mock.openTrades.values()) inv += e.entryPrice * e.quantity;
             if (inv > maxInvested) maxInvested = inv;

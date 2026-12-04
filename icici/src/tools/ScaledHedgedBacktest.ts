@@ -35,6 +35,8 @@ function loadPcr(file: string): PcrRow[] {
 interface RestingSell { orderId: string; tsym: string; token: string; quantity: number; price: number }
 
 class SimpleBacktestClient extends BacktestOrderClient {
+    // Fills of market sells (chunkedSquareOff), delivered to the strategy by the replay loop: without this the strategy never books them and keeps selling.
+    pendingMarketFills: Trade[] = [];
     sells = new Map<string, RestingSell>();
     pcrRows: PcrRow[] = [];
     private seq = 0;
@@ -55,7 +57,12 @@ class SimpleBacktestClient extends BacktestOrderClient {
     async chunkedSquareOff(_u: string, p: { tradingSymbol: string; quantity: number }): Promise<any> {
         const token = this.tokenOfTsym(p.tradingSymbol); if (!token) throw new Error(`unknown contract ${p.tradingSymbol}`);
         const price = this.latestPrice.get(token.slice(4)); if (price == null) throw new Error(`No known price for ${p.tradingSymbol} at sell time`);
-        this.closeLeg(token, price); return { quantity: p.quantity };
+        this.closeLeg(token, price);
+        const mf = new Trade();
+        mf.tsym = p.tradingSymbol; mf.token = token; mf.quantity = p.quantity; mf.price = price; mf.lastTradePrice = price;
+        mf.action = 'Sell'; mf.status = 'COMPLETE'; mf.user = 'Backtest';
+        this.pendingMarketFills.push(mf);
+        return { quantity: p.quantity };
     }
 }
 
@@ -170,6 +177,7 @@ async function runDay(niftyFile: string, optionFile: string, pcrFile: string, da
                 if (strategy.canHandleOptionQuote(oq)) await strategy.processOptionQuote(oq);
                 j++;
             }
+            while (mock.pendingMarketFills.length) await strategy.updateTrade(mock.pendingMarketFills.shift()!);
             while (buysSeen < buys.length) { // attach the reason (the log event may land a moment after the buy returns) and index the fill
                 const b = buys[buysSeen];
                 if (events.length <= buysSeen) break;
