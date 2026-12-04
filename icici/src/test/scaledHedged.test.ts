@@ -126,7 +126,10 @@ const ceRoot = (s: any, entry = 180) => {
     calls = [];
     await s.updateTrade(fill('N23900PE', 'Sell', 130, 110));
     assert(!buys().some((b) => b.args[1] === 'N23900CE'), 'the hedge leg sold at a profit does NOT double the parent CE');
-    assert(buys().length === 1 && buys()[0].args[1] === 'N23900PE' && buys()[0].args[3] === 65, `it re-buys the same PE contract at initialQuantity (got ${buys()[0]?.args[1]} ${buys()[0]?.args[3]})`);
+    assert(buys().length === 0, `no same-right PE re-buy while the CE root is open (got ${buys()[0]?.args[1]} ${buys()[0]?.args[3]})`);
+    calls = [];
+    await s.processOptionQuote(tick('CE23900', 159)); // CE 180 -> 159: step 2 (drop 21): the PE hedge is sized by the total drop, 65 + 2 x 65
+    assert(buys().length === 1 && buys()[0].args[1] === 'N23900PE' && buys()[0].args[3] === 195, `CE's second step buys the PE at 195 (got ${buys()[0]?.args[1]} ${buys()[0]?.args[3]})`);
     calls = [];
     s = make();
     const open = ceRoot(s);

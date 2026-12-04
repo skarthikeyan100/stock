@@ -59,9 +59,11 @@ import { MOCK_BROKER, PCR_WINDOW_POINTS, INDEX_LOT_SIZE, NIFTY_FREEZE_QUANTITY }
 //      every later order is a hedge or a double-up. With `onePositionPerSide: true` `initialQuantity` is IGNORED: the root buys as many whole
 //      lots as the free part of `maxInvestment` pays for at the picked premium (capped at the NIFTY freeze quantity).
 //   2. Right after the fill a resting limit sell is placed at entry + priceDiff.
-//   3. EVERY leg (root or hedge) is hedged exactly once, by buying the opposite option at the strike nearest the money for the same quantity, either when its price
-//      falls to entry - priceDiff (adverse) or when its resting sell fills (target met, at the then-current price). The hedge buy is a
-//      leg of its own with its own resting sell at its entry + priceDiff, and it is hedged once in turn, so the chain is unlimited.
+//   3. EVERY open leg (root or hedge) is re-hedged at each further priceDiff step (2026-12-04): the first hedge when its price falls to entry - priceDiff,
+//      the next when it falls to entry - 2 x priceDiff, and so on; each hedge buys the opposite option at the strike nearest the money, sized by the
+//      leg's total drop (hedgeQuantity). A leg whose sell fills at target (not an adverse hedge) buys its opposite option at initialQuantity (rule B) when no
+//      other leg is open; while another leg is open it buys nothing and that leg is hedged at its next step. The hedge buy is a leg of its own with its own
+//      resting sell at its entry + priceDiff, and it is hedged in turn, so the chain is unlimited. `hedgeSteps` counts a leg's hedge buys.
 //      A leg whose sell fills at a profit is followed by the SAME right (follow the direction), root and hedge legs alike; a hedge
 //      triggered by an adverse move (nothing sold) or by a sell at a loss buys the opposite right. This is fixed, not configurable.
 //   4. There is no stop loss: a leg ends only through its resting sell (or the EOD close).
@@ -117,6 +119,7 @@ export interface SimpleLeg {
     soldQty: number;     // sold so far (fill events)
     soldValue: number;
     hedged: boolean;     // a hedge has been bought for this leg (or this leg is one)
+    hedgeSteps?: number; // hedge buys made for this leg, one per priceDiff step (absent on legs saved before the per-step re-hedge: normalised in the adverse trigger)
     doubled: boolean;    // the one-time double-up has been done (original legs only)
     status: 'open' | 'closed';
     sellQty: number;     // quantity currently resting as a limit sell
@@ -952,8 +955,12 @@ export default class ScaledHedgedStrategy extends Strategy {
         } else if ((leg.sellShortfall ?? 0) > 0 && leg.sellQty > 0 && !this.busy.has(leg.id) && Date.now() - (this.lastSellAttempt.get(leg.id) ?? 0) > SELL_RETRY_MS && this.brokerRetry.due(`sell:${leg.id}`)) {
             await this.placeShortfall(leg);
         }
-        if (!leg.hedged && quote.ltp <= leg.entry - this.priceDiff()) {
-            await this.hedge(leg, 'adverse move');
+        // Re-hedged at each further priceDiff step (1st at -1 step, 2nd at -2 steps, ...), each sized by the leg's total drop (hedgeQuantity).
+        if (leg.hedgeSteps === undefined && leg.hedged) leg.hedgeSteps = 1; // saved before per-step hedging: a hedged leg has made its one hedge
+        const stepDue = (leg.hedgeSteps ?? 0) + 1;
+        if (leg.status === 'open' && !this.hedging.has(leg.id) && !leg.pendingHedge && quote.ltp <= leg.entry - this.priceDiff() * stepDue) {
+            leg.hedged = false; // re-armed for this step (runHedge refuses a leg already hedged)
+            await this.hedge(leg, `adverse move (step ${stepDue})`);
         }
     };
 
@@ -1141,7 +1148,8 @@ export default class ScaledHedgedStrategy extends Strategy {
                 this.setPair({ ...(this.state.pair ?? {}), [right]: { tradingSymbol: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, premium: contract.premium } });
                 this.save();
             }
-            const wanted = this.hedgeQuantity(leg);
+            // A same-right re-buy after a target fill is initialQuantity (rule B); an adverse hedge is sized by the leg's drop.
+            const wanted = same ? Number(this.cfg()?.initialQuantity) : this.hedgeQuantity(leg);
             const hedgeQty = this.capQuantity(wanted, contract);
             if (hedgeQty <= 0) {
                 // Scaled (F): not even one lot fits under maxInvestment: held back, retried (own ticks / Nifty ticks) when room appears.
@@ -1200,6 +1208,7 @@ export default class ScaledHedgedStrategy extends Strategy {
                 return;
             }
             leg.pendingHedge = undefined; // saved together with the new leg (addLeg)
+            leg.hedgeSteps = (leg.hedgeSteps ?? 0) + 1;
             const hedgeLeg = this.addLeg(trade, contract, right, 'hedge', false, leg.id);
             this.brokerRetry.forget(`hedge:${leg.id}`);
             Log.log(`${this.tag} hedged ${leg.tsym} (${reason}) with ${hedgeLeg.tsym} qty=${hedgeLeg.qty} @${hedgeLeg.entry}`);
@@ -1283,6 +1292,11 @@ export default class ScaledHedgedStrategy extends Strategy {
             leg.restarted = true;
             this.save();
             Log.log(`${this.tag} first order ${leg.tsym} closed at a profit with no hedge: no same-direction re-buy, the contract selection runs again for a new root`);
+        } else if (!leg.hedged && same && this.openLegs().length > 0) {
+            // A hedge that closed at a profit is not re-bought while another leg is open: that open leg is hedged at its next priceDiff step instead.
+            leg.hedged = true;
+            this.save();
+            Log.log(`${this.tag} ${leg.tsym} closed at a profit while another leg is open: no same-right re-buy; the open leg is hedged at its next step`);
         } else if (!leg.hedged) await this.hedge(leg, same ? 'target met' : 'closed at a loss', same);
         else if (!leg.restarted && !leg.noFunds && this.chainDead(leg)) {
             // The chain's last leg closed carrying a stale `hedged` flag (a hedge buy that was cancelled unfilled left it true with no hedge leg; same defect as
