@@ -75,3 +75,18 @@ storage/
 
 # Generated EOD / backtest reports (not tracked)
 docs/reports/
+
+# Broker master files (re-downloaded by scripts/download-all-masters.sh)
+data/breeze/*ScripMaster.txt
+data/breeze/SecurityMaster.zip
+data/kite/*_instruments.csv
+data/prism/*_symbols.txt
+
+# Strategy state files
+.*Strategy.*.json
+
+# Trade and backtest reports
+trades-*.html
+backtest-*.html
+ContinuousStrategies.html
+FourStrategiesComparison.html
