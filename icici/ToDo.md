@@ -5,12 +5,12 @@ This file is a snapshot of pending/in-progress work, kept current by hand (there
 
 ## Open decisions / unfinished work
 
-- **No ANT bracket on manual buys (2026-11-27, item 184 in `open-review-items.md`; the server half loads at the next platform start; stopped since 14:29):** the platform watches target / stop itself; no stop rests at AliceBlue. Not live-verified.
-- **Trading page: one card after Buy, editable target / stop (2026-11-27, item 183 in `open-review-items.md`; the page is deployed, the server half loads at the next platform start; stopped since 14:29):** not seen in a browser, not live-verified. First-live check: one card after a buy; Edit a stop, confirm it (and a Kite GTT) changes.
+- **No ANT bracket on manual buys (2026-11-27, item 184 in `open-review-items.md`; the server half loaded at the 2026-12-01 22:34 start):** the platform watches target / stop itself; no stop rests at AliceBlue. Not live-verified.
+- **Trading page: one card after Buy, editable target / stop (2026-11-27, item 183 in `open-review-items.md`; the page is deployed, the server half loaded at the 2026-12-01 22:34 start):** not seen in a browser, not live-verified. First-live check: one card after a buy; Edit a stop, confirm it (and a Kite GTT) changes.
 - **Broker tags and order error text on the trading page name a broker to admins only (2026-11-27, deployed):** not seen in a browser.
 - **Trading page declutter (2026-11-27, item 181 in `open-review-items.md`):** success panels, button prices, Pending orders card, re-price, market selling and the square-off confirmation removed; not seen in a browser, not live-verified.
 
-- **Second review of the R01-R15 implementation (2026-11-24, code done, NOT committed, NOT live, needs a trading + frontend + order process restart after market hours, NOT LIVE-VERIFIED).** 11 findings plus the user's four follow-ups fixed (see `docs/review/CODE_REVIEW_2_PROGRESS.md`, findings in `CR2-*.md`; last reviewed commit `851f7fc`, the fixes are uncommitted). `tsc` clean, `npm test` 124/124. Decided: an unbooked Sell (unusable price) triggers a trade-book re-read, alerts every 15 min, shows in `stats.unresolvedFills`; Kite 'Too Many Requests' is a definite refusal; `trading` is given up after 2 failed spawns / 2 quick crashes (nothing watches its open legs until a code change or orchestrator restart). Open: Breeze 429 (proxy HTML page) is still not treated as not-placed.
+- **Breeze 429 (2026-11-24):** a proxy HTML 429 page is still not treated as not-placed (the rest of the second R01-R15 review is committed, a2c8f10 and later).
 - **Test runner (2026-11-23).** `scripts/test-autoexit.js` ends tests kept alive only by the config watchers. Cleaner fix: `.unref()` `FSEventWrap` (`ConfigService.ts:230`) and `StatWatcher` (`config.ts:83`).
 - **Automatic ANT contract-master refresh (2026-11-18).** `data/ant/{NFO,BFO,NSE}_contract.json` are only refreshed by running `scripts/download-all-masters.sh` (now in trader.md pre-market step 4). Decide whether to also refresh them at start-up in `AntContractMaster` like `KiteContractMaster.refreshAtStartup`. See `open-review-items.md`.
 - **One config-driven sell strategy for the trailing exits (2026-11-16).** The BulkPcr hedge trail (`hedgeTrailDistance`, `TrailStop.ts`, inside `BulkPcrStrategy`) and the half-at-target + trail exit (`halfTrail.ts` + `LimitEntryStrategy.placeHalfTrailExit`, currently switched on by no strategy since MandW was removed) are two separate mechanisms. Cover both in `config.yml` as a single sell strategy (one block shape: target / stop / half fraction / trail distance) that any strategy can use, instead of per-strategy keys; then move BulkPcr and the `LimitEntryStrategy` family onto it.
@@ -65,13 +65,11 @@ This file is a snapshot of pending/in-progress work, kept current by hand (there
 
 ## Two strategies on one Breeze contract (2026-11-18)
 
-- After the restart (market closed): `npm run sync -- --strategies`. Expected for NIFTY23NOV2625300CE: ScaledHedged-Breeze phantom L3 closed, a short round trip row of -474.50 written, Simple-Breeze 585; ScaledHedged cancels its resting 65 @188.25 on its next tick; check the log lines `order-id attribution breeze`.
 - Open (117): a fill delivered while a strategy is disabled is not in its realizedPnl (ScaledHedged-Breeze L5, +650); the trader decides.
 
 
 ## status net vs status discrepancy (2026-11-23)
 
-- Restart the order process after market hours to load open-review-items.md 131 (ANT booked the last chunk's price `flprc` instead of the order's `avgprc`; ANT trade-book `tradedPrice` is a cumulative average, now read via src/ant/tradeBook.ts). `status net` already uses the fix (script, no restart).
 - Optional, when the user agrees: `node scripts/repair-closed-trades.js` (dry run) then `node scripts/repair-closed-trades.js --apply` corrects today's 5 already-written rows (ant +50.70, prism -2.60, breeze -1.95); restart the order process afterwards so its in-memory rows match Mongo.
 
 
