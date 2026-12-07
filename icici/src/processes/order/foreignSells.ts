@@ -68,6 +68,24 @@ export function foreignSellExcess(fills: TimedFill[], isPlatformOrder: (orderId:
     return { pieces, foreignBuyQty, foreignSellQty, excessQty: pieces.reduce((s, p) => s + p.qty, 0) };
 }
 
+// The one case that needs no fill times: the broker is FLAT on the contract, all of the platform's `shortfall` lots are missing, the book holds exactly one
+// non-platform SELL order and the non-platform sells exceed the non-platform buys by exactly those lots. The platform did not sell them, so that order did,
+// whatever the order of the fills. `rows` = every non-platform row of the contract. null = not this case (a row without side or quantity included).
+export function soleSellWhenFlat(rows: { orderId: string; tradeId?: string; action?: 'Buy' | 'Sell'; qty?: number; price?: number; at?: number }[], platformQty: number, brokerQty: number, shortfall: number): (ForeignExcess & { sellAt?: number }) | null {
+    if (brokerQty !== 0 || !(shortfall > 0) || shortfall !== platformQty || rows.some((r) => !r.action || !(Number(r.qty) > 0))) return null;
+    const sum = (list: typeof rows) => list.reduce((s, r) => s + Number(r.qty), 0);
+    const sells = rows.filter((r) => r.action === 'Sell');
+    if (new Set(sells.map((r) => r.orderId)).size !== 1 || sells.some((r) => !(Number(r.price) > 0))) return null;
+    const foreignSellQty = sum(sells);
+    const foreignBuyQty = sum(rows.filter((r) => r.action === 'Buy'));
+    if (foreignSellQty - foreignBuyQty !== shortfall) return null;
+    const times = sells.map((r) => r.at).filter((at): at is number => at != null);
+    const sellAt = times.length > 0 ? Math.max(...times) : undefined;
+    const price = sells.reduce((s, r) => s + Number(r.qty) * Number(r.price), 0) / foreignSellQty;
+    const piece = { orderId: sells[0].orderId, qty: shortfall, price, at: sellAt ?? 0, tradeIds: sells.map((r) => r.tradeId ?? r.orderId) };
+    return { pieces: [piece], foreignBuyQty, foreignSellQty, excessQty: shortfall, sellAt };
+}
+
 // The pieces that explain `shortfall` lots: the NEWEST first (a manual sell consumes the user's own lots before the platform's, so the earlier
 // sells are the user's), each cut to what is still needed. Returned oldest first, for booking in time order.
 export function piecesForShortfall(pieces: ForeignSellPiece[], shortfall: number): ForeignSellPiece[] {

@@ -296,7 +296,7 @@ class OrderClient {
         return this.call('userOrderState', '', {}, timeoutMs);
     }
 
-    async manualBuy(userId: string, payload: { index?: 'NIFTY' | 'SENSEX'; right?: string; contract?: string; strikePrice?: number; price?: number; quantity?: number; targetPoints?: number; stopLossPoints?: number; limitPrice?: number; contractorBudget?: { amount: number; strict?: boolean } }): Promise<any> {
+    async manualBuy(userId: string, payload: { index?: 'NIFTY' | 'SENSEX'; right?: string; contract?: string; strikePrice?: number; price?: number; quantity?: number; targetPoints?: number; stopLossPoints?: number; limitPrice?: number; broker?: string; contractorBudget?: { amount: number; strict?: boolean } }): Promise<any> {
         // A resting limit entry returns at once; every other buy waits for its fill.
         return this.call('manualBuy', userId, payload, payload.limitPrice !== undefined ? undefined : buyRequestTimeoutMs(payload.quantity));
     }

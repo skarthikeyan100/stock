@@ -157,14 +157,14 @@ async function main() {
     assert(!docs.some((d) => d.brokerOrderId === AM0), 'ant: the earlier manual sell is not booked');
     // ANT trade book without any time field: ALERT only, nothing booked
     reset();
-    antBook = [antRow(uniq('26112000'), 'SELL', 195, 104)];
+    antBook = [antRow(uniq('26112000'), 'SELL', 130, 104), antRow(uniq('26112000'), 'SELL', 65, 104)]; // two untimed sells: not the sole-sell case
     b.trades.push(platformTrade('ant', AT, 'ContinuousStrategy-Ant', 195, 114, ist(10, 50, 5))); antNet = 0;
     n = await bookkeeping.bookForeignSellShortfall('ant', { notifyStrategies: false, graceMs: 0, confirm: false });
     assert(n === 0 && b.trades.length === 1 && docs.length === 0, 'ant: no fill time in the trade book -> nothing booked (ALERT)');
     assert(/gave no fill time/.test(await bookkeeping.explainNeverShort('ant', AT)), 'ant: the NEVER-SHORT cause line says the time is missing');
     // ... and the sync's logged fallback (single holder) for exactly that untimed order
     const rows = [{ tsyms: [AT], tokens: ['55555'], qty: 0 }];
-    const fills = [{ orderId: antBook[0].brokerOrderId, action: 'Sell' as const, tsym: AT, token: '55555', qty: 195, price: 104 }];
+    const fills = [{ orderId: antBook[0].brokerOrderId, action: 'Sell' as const, tsym: AT, token: '55555', qty: 195, price: 104 }]; // one order of the whole quantity, as the sync's book sums it
     const mism: any[] = [];
     const nf = await b.bookMissingSellFills('ant', fills, rows, mism);
     assert(nf === 1 && b.trades.length === 0 && docs.some((d) => d.action === 'Sell' && d.price === 104), 'ant: untimed order -> the logged single-holder FALLBACK books it in the sync');
@@ -212,11 +212,18 @@ async function main() {
     reset();
     // trade_date only (what the repo proves): untimed -> nothing booked
     const B1 = '202611203800010000', BM = '202611203800010020';
-    brBook = [brRow(B1, 'Buy', 195, 114), brRow(BM, 'Sell', 195, 104)];
+    brBook = [brRow(B1, 'Buy', 195, 114), brRow(BM, 'Sell', 130, 104), brRow('202611203800010021', 'Sell', 65, 104)];
     breeze.placedOrderIds.add(B1);
     b.trades.push(platformTrade('breeze', BTS, 'ContinuousStrategy-Breeze', 195, 114, ist(10, 50, 5), '')); brNet = 0;
     n = await bookkeeping.bookForeignSellShortfall('breeze', { notifyStrategies: false, graceMs: 0, confirm: false });
     assert(n === 0 && b.trades.length === 1 && docs.length === 0, 'breeze: the trade list carries a trade_date only -> no fill time -> nothing booked (ALERT)');
+    // no times, broker flat, one non-platform sell exceeding the non-platform buys by exactly the platform's lots: booked (live 2026-12-07)
+    reset();
+    brBook = [brRow(B1, 'Buy', 195, 114), brRow('202611203800010030', 'Buy', 1690, 77), brRow(BM, 'Sell', 1885, 82)];
+    b.trades.push(platformTrade('breeze', BTS, 'ContinuousStrategy-Breeze', 195, 114, ist(10, 50, 5), ''));
+    n = await bookkeeping.bookForeignSellShortfall('breeze', { notifyStrategies: false, graceMs: 0, confirm: false });
+    const sole = docs.filter((d) => d.action === 'Sell');
+    assert(n === 1 && sole.length === 1 && sole[0].brokerOrderId === BM && sole[0].quantity === 195 && sole[0].price === 82, 'breeze: untimed, flat, sole non-platform sell -> booked');
     // with a full date-time field the same book is attributed
     reset();
     brBook = [

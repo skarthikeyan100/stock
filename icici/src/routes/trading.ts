@@ -18,8 +18,9 @@ import { gateBuy, gateSetTarget } from '../levelGate';
 import { normalizeLevel } from '../levelRules';
 import { NOT_PLACED_TAG, ORDER_MAY_BE_LIVE_TAG } from '../ipc/orderProtocol';
 import { wasFlashContractShown } from './priceFeed';
-import { requireCsrfHeader, resolveUser, requireAuth, requireAdmin, requireSelfOrAdmin } from './session';
+import { requireCsrfHeader, resolveUser, requestIsLoopback, requireAuth, requireAdmin, requireSelfOrAdmin } from './session';
 import { USER_BROKERS_TEXT, isUserBroker } from '../util/brokerName';
+import { CALL } from '../constants';
 
 const router = asyncRouter();
 const orderClient = OrderClient.getInstance();
@@ -59,12 +60,19 @@ const MAX_FRONTEND_TRADES_PER_DAY = 3;
 // counts towards the daily trade limit. An object so a unit test can shorten it.
 export const MANUAL_BUY_REPLY = { afterMs: 75_000 };
 const STILL_WAITING = 'Your buy is placed and still waiting to fill. It is cancelled if it has not filled 5 minutes after placement. Check your positions before buying again.';
+// The frontend user a session-less loopback POST /order/buy is booked for.
+const LOOPBACK_BUY_USER = 'skarthikeyan100@gmail.com';
 const buysWaiting = new Map<string, Set<string>>(); // user -> the buys (contract, or index / side / strike) still waiting
 
 router.post('/order/buy', requireAuth, async function (req: express.Request, res) {
     try {
         const { right, index, strikePrice, price, contract, targetPoints, stopLossPoints } = req.query;
-        const user = resolveUser(req);
+        // A session-less loopback call (a local script) is the frontend user LOOPBACK_BUY_USER, on Kite only: the same route as that user's own
+        // frontend buy (level gate, trade limit, sizing, FrontendStrategy attribution, GTT exits). Anyone else without a session is refused.
+        const sessionUser = resolveUser(req);
+        const loopbackBuy = !sessionUser && requestIsLoopback(req);
+        const user = sessionUser ?? (loopbackBuy ? LOOPBACK_BUY_USER : null);
+        if (!user) { res.status(401).json({ error: 'Not logged in' }); return; }
         const invalid = validateBuyQuery({ right, index, strikePrice, price, contract, targetPoints, stopLossPoints });
         if (invalid) { res.status(400).json({ error: invalid }); return; }
         Log.log('Resolved order while placing an order ', user);
@@ -98,14 +106,23 @@ router.post('/order/buy', requireAuth, async function (req: express.Request, res
         if (mine.has(buyKey)) { res.status(409).json({ error: STILL_WAITING }); return; }
         mine.add(buyKey); // synchronous with the check: two clicks cannot both pass
         buysWaiting.set(user, mine);
+        // A loopback buy that names its price rests a Kite limit buy at exactly that price (the contract-limit path of manualBuyOnKite: no 5-minute
+        // cancel, GTT target/stop attached on the fill). A strike + right is turned into the canonical contract that path takes. Frontend buys and
+        // loopback buys without a price are unchanged.
+        const loopbackLimit = loopbackBuy && price ? parseFloat(price as string) : undefined;
+        const limitContract = loopbackLimit === undefined ? undefined
+            : contract ? String(contract)
+            : strikePrice && right ? `${String(index ?? 'NIFTY').toUpperCase()}_${parseInt(strikePrice as string)}_${right === CALL ? 'CE' : 'PE'}` : undefined;
         const order = orderClient.manualBuy(user, {
             index: index as any,
             right: right as string,
-            contract: contract as string,
+            contract: (limitContract ?? contract) as string,
             strikePrice: strikePrice ? parseInt(strikePrice as string) : undefined,
             price: price ? parseFloat(price as string) : undefined,
             targetPoints: gate.targetPoints,
             stopLossPoints: gate.stopLossPoints,
+            ...(limitContract ? { limitPrice: loopbackLimit } : {}),
+            ...(loopbackBuy ? { broker: 'kite' } : {}), // Kite only; the order process refuses it if kite is not one of the user's brokers
         }).finally(() => {
             mine.delete(buyKey);
             if (mine.size === 0 && buysWaiting.get(user) === mine) buysWaiting.delete(user);

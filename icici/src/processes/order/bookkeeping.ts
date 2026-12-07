@@ -13,7 +13,7 @@ import * as exitMonitor from './exitMonitor';
 import { collapseFillsByOrderId, netFifoLots, pairFillsFifo, netWithShortCover } from './fillNetting';
 import { recordOrderOwner, loadOrderOwners, loadOrderOwnerRows } from './orderOwners';
 import { setOwnerHoldingsLookup } from './neverShortClass';
-import { foreignSellExcess, piecesForShortfall } from './foreignSells';
+import { foreignSellExcess, soleSellWhenFlat, piecesForShortfall } from './foreignSells';
 import { ForeignSellWatch, type WatchReason } from './foreignSellWatch';
 import { antOrderAveragePrices } from '../../ant/tradeBook';
 import { timedFillsFromKite, timedFillsFromAnt, timedFillsFromBreeze, timedFillsFromPrism, describeRowKeys, parseBrokerTime, type TimedBook } from './timedFills';
@@ -1131,7 +1131,7 @@ class OrderBookkeeping {
     // already guard against for their OWN config reads; this is the same
     // mistake, just inside the shared risk gate instead of a strategy's own
     // config lookup.
-    private static readonly CAPITAL_ONLY_EXEMPT_TYPES = ['ContinuousStrategy', 'SimpleContinuousStrategy', 'ScaledHedgedStrategy', 'ExperimentalScaledStrategy', 'BulkPcrStrategy', 'HourlyStrategy', 'ExpiryStrategy'];
+    private static readonly CAPITAL_ONLY_EXEMPT_TYPES = ['ContinuousStrategy', 'SimpleContinuousStrategy', 'DoubledSimpleContinuousStrategy', 'ScaledHedgedStrategy', 'ExperimentalScaledStrategy', 'BulkPcrStrategy', 'HourlyStrategy', 'ExpiryStrategy'];
 
     private isCapitalOnlyExemptUser(user: string): boolean {
         const cfg = configService.getInstances().find((s) => (s.userId || s.type) === user);
@@ -1306,6 +1306,7 @@ class OrderBookkeeping {
     // Keyed broker|orderNo (ANT and Prism share Noren-style ids); only Prism's own placement path tracks orders here, hence the default.
     trackOrder(orderNo: string, user: string, broker: string = 'prism') {
         this.orderUserMap.set(this.fk(broker, orderNo), user);
+        recordOrderOwner(orderNo, user, broker); // orderUserMap dies with the process; the ledger does not
     }
 
     resolveUser(orderNo: string, tsym?: string, broker: string = 'prism'): string {
@@ -1585,8 +1586,11 @@ class OrderBookkeeping {
             const foreign = await this.noteBrokerOrderEvent('prism', { orderId: String(data.norenordno), side: data.trantype === 'S' ? 'Sell' : data.trantype === 'B' ? 'Buy' : null, tsym: data.tsym ? String(data.tsym) : undefined, filled: true, fillAt: parseBrokerTime(data.fltm) });
             if (foreign) { Log.log(`[order] prism order ${data.norenordno} (${data.trantype} ${data.tsym}) is not the platform's - not booked as a platform fill`); return; }
         }
-        const user = this.resolveUser(data.norenordno, data.tsym);
         if (data.flqty == undefined) return;
+        // After a restart orderUserMap is empty, so the persisted ledger answers before the contract-name guess of resolveUser (live 2026-12-07: a
+        // resting sell placed before a restart was booked as 'Default', and the sync then closed the strategy's leg a second time at an estimate).
+        const id = String(data.norenordno ?? '');
+        const user = this.orderUserMap.get(this.fk('prism', id)) ?? (await loadOrderOwners([id], 'prism')).get(id) ?? this.resolveUser(id, data.tsym);
 
         const tradeEvent = new Trade();
         tradeEvent.tsym = data.tsym as string;
@@ -2395,7 +2399,10 @@ class OrderBookkeeping {
         ev.brokerOrderId = `BROKER-SYNC-${t.broker}-${t.tsym}-${Date.now()}`;
         recordOrderOwner(ev.brokerOrderId, ev.user, ev.broker ?? 'kite', { foreign: true });
         Log.log(`[order] ALERT: ${t.user} ${t.tsym} (${t.broker}) qty=${t.quantity} was closed outside the platform (the broker position is flat) - booked as a sell @ ${price.toFixed(2)} ${how}; entry ${Number(t.price).toFixed(2)}`);
+        const broker = (t.broker ?? 'kite') as BrokerKey;
+        await this.outsideClose?.mark(broker, ev.user, ev.tsym);
         await this._processTradeEvent(ev);
+        void this.outsideClose?.run(broker, ev.user, ev.tsym);
     }
 
     // Closes every tracked trade of `broker` whose contract is flat at the broker. `minFlatMs` > 0 (the periodic run) also requires the contract to have
@@ -2631,7 +2638,7 @@ class OrderBookkeeping {
         const belongs = (x: { tsym: string; ts: Trade[] }, f: { tsym: string; aliases?: string[]; token?: string }) =>
             f.tsym === x.tsym || (f.token != null && x.ts.some((t) => t.token != null && String(t.token) === f.token)) || (f.aliases?.includes(x.tsym) ?? false);
         const wanted = book.fills.filter((f) => short.some((x) => belongs(x, f)));
-        const owners = await loadOrderOwners(Array.from(new Set(wanted.map((f) => f.orderId))), broker);
+        const owners = await loadOrderOwners(Array.from(new Set([...wanted, ...book.untimed.filter((u) => short.some((x) => belongs(x, u)))].map((f) => f.orderId))), broker);
         const own = opts.isOwnOrder ?? await this.clientOwnOrderTest(broker);
         const extraOwn = this.extraOwnOrderTests.get(broker);
         // A sell that a triggered Kite GTT of one of the platform's own rows placed is the platform's (cause class: gtt-fired). Until the GTT poll books
@@ -2661,7 +2668,14 @@ class OrderBookkeeping {
             const ambiguous = !mine.some((f) => f.tsym === x.tsym) && canon.size > 1;
             const untimed = book.untimed.filter((u) => !isPlatform(u.orderId) && belongs(x, u)).map((u) => u.orderId);
             for (const id of untimed) this.untimedForeignOrders.add(this.fk(broker, id));
-            const e = foreignSellExcess(mine, isPlatform, maxSellAt, x.since);
+            // Rows without a fill time block the time-ordered attribution, except where quantities alone settle it (soleSellWhenFlat). A sell time that IS
+            // known must still lie after the platform's buy and outside the settle window.
+            const sole = untimed.length > 0 && !x.mixed && !ambiguous
+                ? soleSellWhenFlat([...mine, ...book.untimed.filter((u) => belongs(x, u))].filter((f) => !isPlatform(f.orderId)), x.platformQty, x.brokerQty, x.shortfall)
+                : null;
+            const settled = sole && (sole.sellAt == null || (sole.sellAt >= x.since && sole.sellAt <= maxSellAt)) ? sole : null;
+            if (settled) untimed.length = 0;
+            const e = settled ?? foreignSellExcess(mine, isPlatform, maxSellAt, x.since);
             const blocked = untimed.length > 0 || x.mixed || ambiguous;
             return { tsym: x.tsym, platformQty: x.platformQty, brokerQty: x.brokerQty, shortfall: x.shortfall, excessQty: blocked ? 0 : e.excessQty, foreignBuyQty: e.foreignBuyQty, foreignSellQty: e.foreignSellQty, pieces: blocked ? [] : e.pieces, untimedOrders: untimed, mixedProducts: x.mixed, ambiguousTsym: ambiguous };
         });
@@ -2720,6 +2734,9 @@ class OrderBookkeeping {
         try { for (const o of this.pendingSource?.(broker) ?? []) if (o.action === 'Sell' && o.tradingSymbol === tsym) m.set(o.userId, (m.get(o.userId) ?? 0) + Number(o.quantity)); } catch { /* none known */ }
         return m;
     }
+    // Told about a close made outside the platform: `mark` before it is booked, `run` after (restingSellTrim.ts cancels the sells left resting).
+    private outsideClose?: { mark: (broker: BrokerKey, userId: string, tsym: string) => Promise<void>; run: (broker: BrokerKey, userId: string, tsym: string) => Promise<void> };
+    onOutsideClose(h: { mark: (broker: BrokerKey, userId: string, tsym: string) => Promise<void>; run: (broker: BrokerKey, userId: string, tsym: string) => Promise<void> }): void { this.outsideClose = h; }
     registerOwnOrderTest(broker: BrokerKey, test: (orderId: string) => boolean): void { this.extraOwnOrderTests.set(broker, test); }
     // Fill times learnt from the order-update streams (`<broker>|<order id>` -> epoch ms): complete a trade-book row that has no time.
     private eventFillTimes = new Map<string, number>();
@@ -2892,6 +2909,7 @@ class OrderBookkeeping {
                     ev.tsym = target.tsym; ev.token = target.token; ev.right = target.right; ev.quantity = qty; ev.price = piece.price;
                     ev.action = 'Sell'; ev.status = 'COMPLETE'; ev.user = target.user; ev.broker = broker; ev.strategy = target.strategy; ev.brokerOrderId = id;
                     Log.log(`[order] ALERT: ${target.user} ${target.tsym} (${broker}) - a sell made outside the platform (order ${id}, trade ${piece.tradeIds.join('/')}) took ${qty} of the platform's lots (platform held ${f.platformQty}, broker net ${f.brokerQty}; manual buys ${f.foreignBuyQty}, manual sells ${f.foreignSellQty}) - booking it as a sell @ ${piece.price.toFixed(2)} (entry ${Number(target.price).toFixed(2)}, P&L ${((piece.price - Number(target.price)) * qty).toFixed(2)})`);
+                    await this.outsideClose?.mark(broker, ev.user, ev.tsym);
                     recordOrderOwner(id, ev.user, broker, { foreign: true });
                     this.foreignBookedIds.add(this.fk(broker, id));
                     if (opts.notifyStrategies) await this.recordFill(ev);
@@ -2904,6 +2922,7 @@ class OrderBookkeeping {
                 }
                 outcome(f, bookedOrders.length > 0 ? 'booked' : 'already', bookedOrders.length > 0 ? `booked ${bookedOrders.join(', ')}` : 'the non-platform sell(s) were already booked', bookedOrders);
                 this.foreignShortfallAlerted.delete(`${broker}|${f.tsym}`);
+                if (bookedOrders.length > 0) void this.outsideClose?.run(broker, users[0], f.tsym);
             }
             return booked;
         } catch (e: any) {
@@ -3089,10 +3108,12 @@ class OrderBookkeeping {
                 booked++;
                 continue;
             }
+            if (!owner) await this.outsideClose?.mark(broker, ev.user, ev.tsym);
             this.processedFillIds.add(this.fk(broker, f.orderId));
             const hadQty = Number(target.quantity) > 0; // captured before the booking mutates the row
             try { await this._processTradeEvent(ev); } catch (e) { this.processedFillIds.delete(this.fk(broker, f.orderId)); throw e; }
             if (hadQty) this.markSellBooked(f.orderId, broker);
+            if (!owner) void this.outsideClose?.run(broker, ev.user, ev.tsym);
             booked++;
         }
         return booked;

@@ -43,6 +43,8 @@ import { buyIndexOnBreeze, manualBuyOnBreeze, getMarketableBreezeBuyPrice, tsymF
 import { attachProtection, cancelProtection } from './order/attachProtection';
 import { restStopSell, keepStopSellResting } from './order/stopSell';
 import { errorText } from '../util/brokerRetry';
+import { markRestingSellTrim, runRestingSellTrim, startRestingSellTrims, sweepRestingSellTrims } from './order/restingSellTrim';
+import type { CancelledListener } from './order/pendingOrderTracker';
 import { isLockedSell, onLockedSellCancelled, recordLockedSells, loadLockedSellsFromMongo } from './order/lockedSells';
 import { buyChunked, marketBuyBareChunked, squareOffChunked, squareOffAutoChunked, squareOffLimitChunked } from './order/chunkedOrder';
 import BreezeContractMaster, { breezeTsym } from '../breeze/BreezeContractMaster';
@@ -137,8 +139,10 @@ bookkeeping.onPositionsChanged(() => {
     broadcast({ kind: 'positionsChanged' });
 });
 
-for (const trackerBroker of TRACKER_BROKERS) {
-    TRACKERS[trackerBroker].onCancelled((userId, tradingSymbol, instrumentToken, quantity, exchange, action, broker, orderId, reason, rejectReason) => {
+for (const trackerBroker of TRACKER_BROKERS) TRACKERS[trackerBroker].onCancelled(trackerCancelListener(trackerBroker));
+
+function trackerCancelListener(trackerBroker: (typeof TRACKER_BROKERS)[number]): CancelledListener {
+    return (userId, tradingSymbol, instrumentToken, quantity, exchange, action, broker, orderId, reason, rejectReason) => {
         onLockedTrackerCancel(broker, orderId, quantity, reason, rejectReason);
         if (action === 'Buy') { void onEntryCancelled(userId, orderId); void forgetRestingMirror(userId, instrumentToken); }
         // A calculated-stop sell is placed again at its price by the order side (order/stopSell.ts); the strategies are not told.
@@ -157,7 +161,7 @@ for (const trackerBroker of TRACKER_BROKERS) {
             return;
         }
         broadcast({ kind: 'cancelled', userId, tradingSymbol, instrumentToken, quantity, exchange, action, broker, orderId, reason, rejectReason });
-    });
+    };
 }
 
 // exitMonitor watches live ticks for every monitored trade (both in-app
@@ -196,6 +200,7 @@ BreezeOrderNotifyStream.onPush = (d) => {
     void bookkeeping.noteBrokerOrderEvent('breeze', { orderId: String(d.orderReference ?? d.orderPipeId ?? ''), side: d.orderFlow === 'Sell' ? 'Sell' : d.orderFlow === 'Buy' ? 'Buy' : null, filled, fillAt: parseBrokerTime(`${d.messageDate ?? ''} ${d.messageTime ?? ''}`.trim()) });
 };
 bookkeeping.setPendingOrderSource((b) => TRACKERS[b].all());
+bookkeeping.onOutsideClose({ mark: markRestingSellTrim, run: runRestingSellTrim });
 
 function connectAntOrderNotifyIfSessionValid(context: string): void {
     if (!ANT.getInstance().getUserSession()) {
@@ -1700,6 +1705,10 @@ export async function startOrderProcess() {
     }
     await loadLockedEntries().catch((e) => Log.log('[order] startup: restoring the resting locked-price buys failed (continuing):', e));
     await loadUserExits().catch((e) => Log.log('[order] startup: restoring the resting square-off sells failed (continuing):', e));
+    // Resting sells left behind by a close made outside the platform (the trackers must be restored first).
+    await startRestingSellTrims((broker, order, token, quantity) =>
+        trackerCancelListener(broker)(order.userId, order.tradingSymbol, token, quantity, order.exchange, 'Sell', broker, order.orderId, 'CANCELLED'))
+        .catch((e) => Log.log('[order] startup: resting-sell trim failed (retried):', e));
 
     // cancelAnyRestingLimitSell is now module-scoped (see its definition above
     // handleRequest) so both this drawdown-breach handler and
@@ -1792,6 +1801,7 @@ export async function startOrderProcess() {
     // Each check reads the broker's positions once (the trade book only when the platform holds more than the broker) and the watch lets one check run
     // per (broker, contract) per 15 s and one per broker at a time, so it can never exceed a few reads a minute per broker.
     guardedInterval('pollForeignSells', async () => bookkeeping.pollForeignSells(), 15_000);
+    guardedInterval('sweepRestingSellTrims', () => sweepRestingSellTrims(), 15_000);
     // The broker -> Mongo sync is an END-OF-DAY job (user's design, 2026-11-11), not a periodic one: it runs once after the close (eodReconcileTick) and
     // on demand (`npm run sync` -> POST /sync). No broker is read intraday for it.
     guardedInterval('eodReconcile', eodReconcileTick, 60_000);

@@ -6,6 +6,8 @@ import OrderClient from '../processes/strategies/OrderClient';
 import StrategiesClient from '../ipc/StrategiesClient';
 import { asyncRouter } from './asyncRouter';
 import { requireAdmin } from './session';
+import { levelRules } from '../levelRules';
+import { toPercentNumber } from '../prism/percentConfig';
 const strategiesClient = StrategiesClient.getInstance();
 
 const router = asyncRouter();
@@ -83,6 +85,44 @@ router.post('/sync', requireAdmin, async (req, res) => {
         Log.log('[frontend] /sync failed:', e);
         res.status(500).json({ error: e?.message ?? 'sync failed' });
     }
+});
+
+// ============================== Per-trade loss budget ==============================
+// settings.levelRules.<level>.maxLossPerTradePercent (percent of the user's accountCapital one trade may lose at its stop). Read and written
+// only for these two keys; config.yml is hot-read (bookkeeping.lossBudgetFor reads configService.getConfig() on every call), so a save applies
+// to the next buy with no restart.
+const LOSS_LEVELS = ['beginner', 'advanced'] as const;
+
+router.get('/admin/level-loss-budget', requireAdmin, (req, res) => {
+    const settings = configService.getConfig().settings as any;
+    const out: Record<string, number> = {};
+    for (const lv of LOSS_LEVELS) out[lv] = levelRules(settings, lv).maxLossPerTradePercent;
+    res.json(out);
+});
+
+router.post('/admin/level-loss-budget', requireAdmin, (req, res) => {
+    const body = req.body || {};
+    const changes: Array<[typeof LOSS_LEVELS[number], number]> = [];
+    for (const lv of LOSS_LEVELS) {
+        if (body[lv] === undefined) continue;
+        const n = typeof body[lv] === 'number' || typeof body[lv] === 'string' ? toPercentNumber(body[lv]) : null;
+        if (n === null || !(n > 0 && n <= 100)) return res.status(400).json({ error: `${lv}: must be a percent above 0 and at most 100, e.g. 10 or 10%` });
+        changes.push([lv, n]);
+    }
+    if (changes.length === 0) return res.status(400).json({ error: 'send beginner and/or advanced' });
+    const config = configService.getConfig() as any;
+    config.settings = config.settings || {};
+    config.settings.levelRules = config.settings.levelRules || {};
+    for (const [lv, n] of changes) {
+        config.settings.levelRules[lv] = config.settings.levelRules[lv] || {};
+        config.settings.levelRules[lv].maxLossPerTradePercent = `${n}%`;
+    }
+    // The in-memory config is the object written, so ConfigService.mergeIntoFile applies only the keys that differ from the loaded snapshot onto a fresh read of the file.
+    configService.writeConfig(config);
+    const settings = configService.getConfig().settings as any;
+    const out: Record<string, number> = {};
+    for (const lv of LOSS_LEVELS) out[lv] = levelRules(settings, lv).maxLossPerTradePercent;
+    res.json(out);
 });
 
 // ============================== Configuration ==============================

@@ -7,6 +7,8 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import * as crypto from 'crypto';
+import * as v8 from 'v8';
 import { parse } from 'csv-parse/sync';
 import { Trade } from '../model/model';
 import { CALL, PUT } from '../constants';
@@ -37,14 +39,40 @@ export function round2(n: number): number {
     return Math.round(n * 100) / 100;
 }
 
+// Opt-in parse cache for the tick loaders. When BACKTEST_TICK_CACHE_DIR is set, the parsed
+// result of a CSV is serialized (v8, lossless for numbers and strings) under a key built from the
+// file's resolved path, size and mtime, so a changed CSV gets a new key. Unset = parse every time.
+// Only the loaders below use it; results are identical with or without the cache.
+function tickCacheFile(filePath: string): string | null {
+    const dir = process.env.BACKTEST_TICK_CACHE_DIR;
+    if (!dir) return null;
+    const st = fs.statSync(filePath);
+    const key = crypto.createHash('sha1').update(`${path.resolve(filePath)}|${st.size}|${st.mtimeMs}`).digest('hex');
+    return path.join(dir, key + '.v8');
+}
+
+function withTickCache<T>(filePath: string, build: () => T): T {
+    const cacheFile = tickCacheFile(filePath);
+    if (!cacheFile) return build();
+    if (fs.existsSync(cacheFile)) return v8.deserialize(fs.readFileSync(cacheFile));
+    const value = build();
+    fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+    const tmp = `${cacheFile}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, v8.serialize(value));
+    fs.renameSync(tmp, cacheFile);
+    return value;
+}
+
 export function loadNiftyTicks(filePath: string): NiftyTick[] {
-    const content = fs.readFileSync(filePath, 'utf-8');
-    const records: any[] = parse(content, { columns: true, skip_empty_lines: true, trim: true });
-    const ticks = records
-        .filter((r) => r.index === 'NIFTY')
-        .map((r) => ({ ltp: Number(r.ltp), ltt: Number(r.ltt) * 1000 }));
-    ticks.sort((a, b) => a.ltt - b.ltt);
-    return ticks;
+    return withTickCache(filePath, () => {
+        const content = fs.readFileSync(filePath, 'utf-8');
+        const records: any[] = parse(content, { columns: true, skip_empty_lines: true, trim: true });
+        const ticks = records
+            .filter((r) => r.index === 'NIFTY')
+            .map((r) => ({ ltp: Number(r.ltp), ltt: Number(r.ltt) * 1000 }));
+        ticks.sort((a, b) => a.ltt - b.ltt);
+        return ticks;
+    });
 }
 
 // Pre-filters to NIFTY-only lines by a raw string check before handing the
@@ -54,22 +82,24 @@ export function loadNiftyTicks(filePath: string): NiftyTick[] {
 // index column - a tsym like "NIFTY25AUG26C24050" never matches the exact
 // `,"NIFTY",` substring.
 export function loadNiftyOptionTicks(filePath: string): OptionTick[] {
-    const content = fs.readFileSync(filePath, 'utf-8');
-    const lines = content.split('\n');
-    const niftyLines = [lines[0]];
-    for (let i = 1; i < lines.length; i++) {
-        if (lines[i].includes(',"NIFTY",')) niftyLines.push(lines[i]);
-    }
-    const records: any[] = parse(niftyLines.join('\n'), { columns: true, skip_empty_lines: true, trim: true });
-    const ticks = records.map((r) => ({
-        strike: Number(r.strike),
-        optionType: r.optionType as 'CE' | 'PE',
-        tsym: r.tsym as string,
-        ltp: Number(r.ltp),
-        ltt: Number(r.ltt) * 1000,
-    }));
-    ticks.sort((a, b) => a.ltt - b.ltt);
-    return ticks;
+    return withTickCache(filePath, () => {
+        const content = fs.readFileSync(filePath, 'utf-8');
+        const lines = content.split('\n');
+        const niftyLines = [lines[0]];
+        for (let i = 1; i < lines.length; i++) {
+            if (lines[i].includes(',"NIFTY",')) niftyLines.push(lines[i]);
+        }
+        const records: any[] = parse(niftyLines.join('\n'), { columns: true, skip_empty_lines: true, trim: true });
+        const ticks = records.map((r) => ({
+            strike: Number(r.strike),
+            optionType: r.optionType as 'CE' | 'PE',
+            tsym: r.tsym as string,
+            ltp: Number(r.ltp),
+            ltt: Number(r.ltt) * 1000,
+        }));
+        ticks.sort((a, b) => a.ltt - b.ltt);
+        return ticks;
+    });
 }
 
 // --- Synthetic contract directory (no live broker involved) ---
@@ -194,6 +224,20 @@ export class BacktestOrderClient {
         if (price == null) throw new Error(`No known price for ${tradingSymbol} at sell time`);
         this.closeLeg(instrumentToken, price);
         return this.makeTrade(tradingSymbol, instrumentToken, quantity, price, 'Sell', userId);
+    }
+
+    // Market square-off through the chunked order path (LegBrokerOps.chunkedLegSell). Fills at the last
+    // known tick, like sellContractBare. Without it ContinuousStrategy's exits throw "chunkedSquareOff is
+    // not a function" in replay and no leg ever closes. SimpleContinuous/ScaledHedged/ExperimentalScaled
+    // backtests override it with the same behaviour.
+    async chunkedSquareOff(_userId: string, p: { tradingSymbol: string; quantity: number }): Promise<{ quantity: number }> {
+        let token: string | undefined;
+        for (const c of this.contractDirectory.values()) if (c.tsym === p.tradingSymbol) { token = c.token; break; }
+        if (!token) throw new Error(`unknown contract ${p.tradingSymbol}`);
+        const price = this.latestPrice.get(token.slice(4));
+        if (price == null) throw new Error(`No known price for ${p.tradingSymbol} at sell time`);
+        this.closeLeg(token, price);
+        return { quantity: p.quantity };
     }
 
     async placeLimitBuyBare(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, price: number, exchange: 'NFO' | 'BFO'): Promise<{ orderId: string }> {
