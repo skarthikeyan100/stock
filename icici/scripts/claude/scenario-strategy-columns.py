@@ -3,7 +3,7 @@
 The existing cells of A-F and the Comparison sheet are not written. Needs openpyxl. Run from the repo root."""
 import sys
 from openpyxl import load_workbook
-from openpyxl.styles import Font, PatternFill
+from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.worksheet.views import Selection
 
 path = sys.argv[1] if len(sys.argv) > 1 else 'docs/strategy-comparison.xlsx'
@@ -42,16 +42,16 @@ for c, h in enumerate(headers, start=7):
 
 # market movements without a strategy outcome yet: S.No., Scenario, Description, Example
 movements = [
-    [8, 'Whipsaw', 'CE swings repeatedly between the entry and the first stop',
-     'CE is bought at 50, falls to 40, back to 50, again to 40, back to 50'],
-    [9, 'Straight rally', 'CE rises through several targets without a pullback',
-     'CE is bought at 50 and moves to 60, 70, 80'],
-    [10, 'Slow fall, hedge never meets target', 'CE falls steadily and PE does not gain enough to meet its target',
-     'CE is bought at 50, now at 20\n PE is bought at 50, stays between 45 and 55'],
-    [11, 'Sideways decay', 'The market stays flat and both CE and PE lose value',
-     'CE is bought at 50, now at 30\n PE is bought at 50, now at 35'],
-    [12, 'Fall and sharp reversal', 'CE falls two stops and then rallies past its target in one move',
-     'CE is bought at 50, falls to 30, then rises to 60'],
+    [8, 'Whipsaw: back at stop', 'CE fell to the stop, recovered to the original price and fell to the stop again\nPE still exists',
+     'CE is bought at 50 and now at 40\nPE is bought at 60, fell to 50 and now at 60'],
+    [9, 'Second target in a rally', 'CE met the target, was bought again as the new root and met the target again',
+     'CE is bought at 50 and sold at 60\nCE is bought at 60 and sold at 70'],
+    [10, 'Deep fall, hedge below target', 'CE is 3 stops down and PE has not met its target',
+     'CE is bought at 50 and now at 20\nPE is bought at 60 and now at 69'],
+    [11, 'Both losing', 'The market stayed flat: CE and PE have both lost value',
+     'CE is bought at 50 and now at 35\nPE is bought at 60 and now at 45'],
+    [12, 'Sharp reversal to CE target', 'CE was 2 stops down, then rallied to its target in one move\nPE hedge is caught at a loss',
+     'CE is bought at 50, fell to 30 and is sold at 60\nPE is bought at 60 and sold at 70\nPE is bought at 80 and now at 40'],
 ]
 for r, values in enumerate(movements, start=9):
     for c, v in enumerate(values, start=1):
@@ -66,6 +66,11 @@ for c in range(1, 12):
     cell = ws.cell(1, c)
     cell.font = Font(name='Arial', size=10, bold=True, color='FFFFFF')
     cell.fill = PatternFill('solid', fgColor='1F4E78')
+
+# multi-line cells must wrap, or only one of their lines shows
+for r in range(2, LAST + 1):
+    for c in (3, 4):
+        ws.cell(r, c).alignment = Alignment(wrap_text=True, vertical='top')
 
 ws.column_dimensions.clear()
 for letter, width in zip('ABCDEFGHIJK', [7, 34, 60, 60, 36, 66, 55, 55, 70, 80, 70]):
