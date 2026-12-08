@@ -1,10 +1,12 @@
 /**
  * AntDataStream: a failed INITIAL connect must retry with bounded backoff (it used to be logged as "will retry" and never retried),
- * a login-needed failure must back off slowly, and a manual reconnect must join an in-flight attempt instead of duplicating it.
+ * a startup failure for want of a login must NOT retry, and a manual reconnect must join an in-flight attempt instead of duplicating it.
  * Run: npx tsc, then node ./dist/test/antDataStreamRetry.test.js
  */
 import AntDataStream from '../processes/data/AntDataStream';
 import AntSession from '../ant/AntSession';
+import BreezeDataStream from '../processes/data/BreezeDataStream';
+import Breeze from '../breeze/Breeze';
 // AntDataStream does not retry after the market close; pin the clock to market hours so the test does not depend on the time of day it runs.
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const marketHoursModule = require('../util/marketHours') as { isPastMarketClose: (now?: Date) => boolean };
@@ -62,14 +64,38 @@ async function run() {
     await sleep(100);
     assert(attempts === afterStop, 'disconnect() stops the retries');
 
-    // login-needed failure backs off slowly (no hammering)
+    // startup without a login: one attempt, no retry timer (the login's 'reconnect' command connects the feed)
+    for (const [label, err] of [['no session', new Error('ANT userSession not available. Complete OAuth login first (/ant/login).')], ['HTTP 401', http(401)]] as const) {
+        (session as any).prepareWsSession = async () => { attempts++; throw err; };
+        (stream as any).reconnectDelayMs = 5;
+        const b2 = attempts;
+        let failed = false;
+        await stream.connectWithRetry().catch(() => { failed = true; });
+        await sleep(100);
+        assert(failed && attempts - b2 === 1 && !(stream as any).reconnectTimer, `startup ${label}: one attempt, no retry`);
+        stream.disconnect();
+    }
+
+    // a login-needed failure AFTER startup (manual / login reconnect) still retries, slowly
     (session as any).prepareWsSession = async () => { attempts++; throw http(401); };
     (stream as any).reconnectDelayMs = 1000;
-    const b2 = attempts;
-    await stream.connectWithRetry().catch(() => {});
-    assert((stream as any).reconnectDelayMs >= RECONNECT_AUTH_MIN_MS, 'after a 401 the next delay is the slow floor');
-    await sleep(100);
-    assert(attempts - b2 === 1, 'only one attempt right after a 401');
+    await stream.reconnect().catch(() => {});
+    assert(!!(stream as any).reconnectTimer && (stream as any).reconnectDelayMs >= RECONNECT_AUTH_MIN_MS, 'after startup a 401 still schedules a slow retry');
     stream.disconnect();
+
+    // Breeze: same startup rule, and its reconnect() keeps retrying
+    const breeze = Breeze.getInstance();
+    let checks = 0;
+    (breeze as any).hasValidSession = async () => { checks++; return false; };
+    const bs = BreezeDataStream.getInstance(() => {});
+    (bs as any).retryDelayMs = 5;
+    let breezeFailed = false;
+    await bs.connectWithRetry().catch(() => { breezeFailed = true; });
+    await sleep(100);
+    assert(breezeFailed && checks === 1 && !(bs as any).retryTimer, `Breeze startup without a login: one check, no retry (checks=${checks})`);
+    (bs as any).retryDelayMs = 1000;
+    await bs.reconnect().catch(() => {});
+    assert(!!(bs as any).retryTimer, 'Breeze reconnect() after startup still schedules a retry');
+    bs.disconnect();
 }
 main().then(() => process.exit(process.exitCode ?? 0));

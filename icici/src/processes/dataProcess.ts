@@ -100,7 +100,7 @@ async function main() {
         stream!
             .connectWithRetry()
             .then(() => Log.log(`[data] ${source} stream ready`))
-            .catch((e) => Log.log(`[data] Initial ${source} connect failed (retrying with backoff until connected, or a manual/login reconnect):`, e?.message ?? e));
+            .catch((e) => Log.log(`[data] Initial ${source} connect failed (not retried without a login; other failures retry with backoff):`, e?.message ?? e));
     }
     Log.log('[data] Ready - NIFTY/SENSEX always subscribed (ANT), streaming on the data socket.');
 }

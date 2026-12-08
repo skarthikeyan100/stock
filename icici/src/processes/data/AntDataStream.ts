@@ -11,7 +11,7 @@ import { localDayKey } from '../../strategy/dayKey';
 import { FutQuote, NiftyQuote, OptionQuote, SensexQuote } from '../../model/model';
 import { DataStream } from './DataStream';
 import { getTickStore, fromAntTick } from './TickStore';
-import { RECONNECT_INITIAL_MS, nextReconnectDelayMs, describeConnectError } from './connectRetry';
+import { RECONNECT_INITIAL_MS, nextReconnectDelayMs, describeConnectError, isAuthError } from './connectRetry';
 
 // data process's own tick source. Adapted from src/ant/AntStream.ts: same ANT
 // session/websocket plumbing, but ticks go to stdout (writeTick) instead of
@@ -158,13 +158,15 @@ class AntDataStream implements DataStream {
         Log.log('[AntDataStream] Connected and streaming');
     }
 
-    // Startup entry point (dataProcess): one connect attempt, and if it fails the SAME bounded backoff as a dropped socket takes over
+    // Startup entry point (dataProcess): one connect attempt. A failure for want of a login is only logged - no retry, the login's
+    // 'reconnect' command connects the feed. Any other failure hands over to the SAME bounded backoff as a dropped socket
     // (it used to log "will retry" and never retry: a 500 from createWsSess at start left the feed dead until a manual /ant/connect).
     async connectWithRetry(): Promise<void> {
         try {
             await this.connect();
         } catch (e) {
-            this.onConnectFailed(e);
+            if (isAuthError(e)) Log.log(`[AntDataStream] Connect failed at startup: ${describeConnectError(e)} - not retrying, connects on login`);
+            else this.onConnectFailed(e);
             throw e; // the caller only logs it
         }
     }

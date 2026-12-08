@@ -5,7 +5,7 @@ import type { BreezeExchange } from '../../breeze/BreezeContractMaster';
 import { DataStream } from './DataStream';
 import { isPastMarketClose } from '../../util/marketHours';
 import { getTickStore, fromBreezeTick } from './TickStore';
-import { RECONNECT_INITIAL_MS, nextReconnectDelayMs, describeConnectError } from './connectRetry';
+import { RECONNECT_INITIAL_MS, nextReconnectDelayMs, describeConnectError, isAuthError } from './connectRetry';
 
 // data process's Breeze-native tick source, mirroring AntDataStream.ts's
 // shape. Bypasses breezeconnect's broken structured-params subscribeFeeds
@@ -155,27 +155,34 @@ class BreezeDataStream implements DataStream {
     async reconnect(): Promise<void> {
         this.disconnect();
         this.manualDisconnect = false;
-        await this.connectWithRetry();
+        await this.connectRetrying();
     }
 
-    // Startup connect: a failure (no valid session yet, HTTP error from the session check) is retried with the shared bounded
-    // backoff until connected, a login/manual reconnect arrives, or the market closes. Once the socket exists, socket.io reconnects it.
+    // Startup entry point (dataProcess): a failure for want of a valid session is only logged - no retry, the login's 'reconnect'
+    // command connects the feed. (A session check that fails for any reason reports "session not available", so it counts too.)
+    async connectWithRetry(): Promise<void> {
+        await this.connectRetrying(true);
+    }
+
+    // A failed connect is retried with the shared bounded backoff until connected, a login/manual reconnect arrives, or the market closes. Once the socket exists, socket.io reconnects it.
     private retryTimer: NodeJS.Timeout | null = null;
     private retryDelayMs = RECONNECT_INITIAL_MS;
     private manualDisconnect = false;
-    async connectWithRetry(): Promise<void> {
+    private async connectRetrying(atStartup = false): Promise<void> {
         try {
             await this.connect();
             this.retryDelayMs = RECONNECT_INITIAL_MS;
         } catch (e) {
-            if (!this.manualDisconnect && !isPastMarketClose() && !this.retryTimer) {
+            if (atStartup && isAuthError(e)) {
+                Log.log(`[BreezeDataStream] Connect failed at startup: ${describeConnectError(e)} - not retrying, connects on login`);
+            } else if (!this.manualDisconnect && !isPastMarketClose() && !this.retryTimer) {
                 const delay = this.retryDelayMs;
                 Log.log(`[BreezeDataStream] Connect failed: ${describeConnectError(e)} - retrying in ${Math.round(delay / 1000)}s`);
                 this.retryDelayMs = nextReconnectDelayMs(delay, e);
                 this.retryTimer = setTimeout(() => {
                     this.retryTimer = null;
                     try { Breeze.getInstance().reloadSession(); } catch (_) { /* keep the in-memory session */ }
-                    this.connectWithRetry().catch(() => { /* logged above, next retry already armed */ });
+                    this.connectRetrying().catch(() => { /* logged above, next retry already armed */ });
                 }, delay);
             }
             throw e;
