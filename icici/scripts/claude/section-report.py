@@ -66,3 +66,52 @@ out += ['', '## Caveats', '',
         '', 'Reproduce: see "Backtest harness" in `docs/architecture/Architecture.md`.', '']
 open(os.path.join(repo, 'docs/reports/backtest-by-section.md'), 'w').write('\n'.join(out))
 print('written', len(runs), 'runs')
+
+# The same report as a standalone HTML page (handles only the markdown used above).
+import html, re
+
+def inline(t):
+    t = re.sub(r'`([^`]+)`', r'<code>\1</code>', html.escape(t, quote=False))
+    return re.sub(r'\*\*([^*]+)\*\*', r'<b>\1</b>', t)
+
+def cell(tag, t):
+    cls = 'neg' if re.match(r'-\d', t) else 'pos' if re.match(r'[1-9]', t) and '(' in t else ''
+    return f'<{tag}' + (f' class="{cls}"' if cls else '') + f'>{inline(t)}</{tag}>'
+
+body, lines, i = [], '\n'.join(out).split('\n'), 0
+while i < len(lines):
+    l = lines[i]
+    if l.startswith('```'):
+        j = lines.index('```', i + 1)
+        body.append('<div class="scroll"><pre>' + html.escape('\n'.join(lines[i + 1:j])) + '</pre></div>')
+        i = j
+    elif l.startswith('|'):
+        rows = []
+        while i < len(lines) and lines[i].startswith('|'):
+            rows.append([c.strip() for c in lines[i].strip('|').split('|')])
+            i += 1
+        i -= 1
+        body.append('<div class="scroll"><table><tr>' + ''.join(cell('th', c) for c in rows[0]) + '</tr>'
+                    + ''.join('<tr>' + ''.join(cell('td', c) for c in r) + '</tr>' for r in rows[2:]) + '</table></div>')
+    elif l.startswith('#'):
+        n = len(l) - len(l.lstrip('#'))
+        body.append(f'<h{n}>{inline(l[n:].strip())}</h{n}>')
+    elif l.startswith('- '):
+        items = []
+        while i < len(lines) and lines[i].startswith('- '):
+            items.append(f'<li>{inline(lines[i][2:])}</li>')
+            i += 1
+        i -= 1
+        body.append('<ul>' + ''.join(items) + '</ul>')
+    elif l:
+        body.append(f'<p>{inline(l)}</p>')
+    i += 1
+
+STYLE = '''body{font:14px/1.5 system-ui,sans-serif;margin:16px auto;max-width:1000px;padding:0 12px;color:#1b1f24;background:#fff}
+h1{font-size:22px}h2{font-size:17px;margin-top:28px}.scroll{overflow-x:auto}table{border-collapse:collapse;margin:8px 0}
+th,td{border:1px solid #d0d7de;padding:4px 10px;text-align:left;white-space:nowrap;font-variant-numeric:tabular-nums}th{background:#f6f8fa}
+.pos{color:#1a7f37}.neg{color:#cf222e}
+@media(prefers-color-scheme:dark){body{background:#0d1117;color:#e6edf3}th{background:#161b22}th,td{border-color:#30363d}.pos{color:#3fb950}.neg{color:#f85149}}'''
+page = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+        f'<title>Backtest by market section</title><style>{STYLE}</style></head><body>' + '\n'.join(body) + '</body></html>')
+open(os.path.join(repo, 'docs/reports/backtest-by-section.html'), 'w').write(page)
