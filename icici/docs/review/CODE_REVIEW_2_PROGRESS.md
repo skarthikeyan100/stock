@@ -117,3 +117,8 @@ limits of the coverage are listed in the summary. Uncommitted work looked at: `c
 the range was not reviewed.
 Last reviewed commit: `53e3d8e`. Fixed the same day, in the commit "Fix review findings C6-1, C5-1, C11-2, C8-1, C9-1 / C10-1" (not reviewed yet): C6-1,
 C5-1 (with C5-2), C11-2, C8-1, C9-1 / C10-1. The rest is open.
+
+## Fourth-round review - 2026-12-08
+Report only, range `53e3d8e..0043844` plus the uncommitted work in `icici/` and `whatsapp/` (as of 12:15 IST): 8 important, 1 nit, none fixed.
+Details and coverage limits in `CR4-SUMMARY.md` (committed in `38af51b`). Not separately verified; no tests or tsc run.
+Last reviewed commit: `0043844` - the next review starts there. The uncommitted work reviewed is not in that commit.
