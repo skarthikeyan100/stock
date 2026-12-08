@@ -2,12 +2,13 @@
 // with a mock broker. Buys fill at the last tick, resting sells at their limit, market sells at the last tick; no slippage.
 // No end-of-day close: open legs are marked at the last tick.
 // Run from the repo root after `npx tsc`, without network so live Mongo and brokers are unreachable:
-//   MOCK_BROKER=true unshare -rn node scripts/claude/doubled-day-replay.js <csvDir> [priceDiff slDistance]
+//   MOCK_BROKER=true unshare -rn node scripts/claude/doubled-day-replay.js <csvDir> [priceDiff slDistance [Doubled|Simple|SimpleDoubled]]
+// With a 4th argument every variant runs once with the same caps (maxInvestment 200000, no maxProfit trip). SimpleDoubled is SimpleContinuous with hedge quantity x2, patched in memory only.
 // csvDir holds Quote.csv, OptionQuote.csv (one expiry only) and Pcr.csv; logs and the replay state file are written there.
 const fs = require('fs'), path = require('path');
 const { parse } = require('csv-parse/sync');
 const dist = (m) => require(path.resolve('dist', m));
-const [csv, priceDiff, slDistance] = process.argv.slice(2);
+const [csv, priceDiff, slDistance, variant] = process.argv.slice(2);
 if (!csv || process.env.MOCK_BROKER !== 'true') { console.error('usage: MOCK_BROKER=true node doubled-day-replay.js <csvDir> [priceDiff slDistance]'); process.exit(2); }
 const RealDate = Date;
 let now = 0;
@@ -26,9 +27,19 @@ const t = (ms) => new RealDate(ms).toTimeString().slice(0, 8);
     const lines = [];
     Log.log = (...a) => lines.push(`${t(now)} ${a.map((x) => (x instanceof Error ? x.message : String(x))).join(' ')}`);
     dist('strategy/globalMaxProfitLatch').isGlobalMaxProfitLatched = async () => false;
-    const Strategy = dist('strategy/DoubledSimpleContinuousStrategy').default;
+    const type = !variant || variant === 'Doubled' ? 'DoubledSimpleContinuousStrategy' : 'SimpleContinuousStrategy';
+    let Strategy = dist(`strategy/${type}`).default;
+    if (variant === 'SimpleDoubled') {
+        const Module = require('module'), file = path.resolve('dist/strategy/SimpleContinuousStrategy.js');
+        let hits = 0;
+        const src = fs.readFileSync(file, 'utf8').replace(/qty: leg\.qty, same|contract\.token, leg\.qty,/g, (x) => { hits++; return x.replace('leg.qty', 'leg.qty * 2'); });
+        if (hits !== 3) throw new Error(`expected 3 hedge quantity sites, found ${hits}`);
+        const m = new Module(file); m.filename = file; m.paths = Module._nodeModulePaths(path.dirname(file)); m._compile(src, file);
+        Strategy = m.exports.default;
+    }
     const OrderClient = dist('processes/strategies/OrderClient').default;
-    const instances = config.getInstances().filter((s) => s.type === 'DoubledSimpleContinuousStrategy');
+    let instances = config.getInstances().filter((s) => s.type === type);
+    if (variant) instances = [{ ...instances[0], broker: 'kite', maxInvestment: 200000, maxProfit: 1e9 }];
 
     for (const inst of instances) {
         // broker is cleared so every instance takes the same (default) contract path; its own caps stay.
@@ -56,7 +67,7 @@ const t = (ms) => new RealDate(ms).toTimeString().slice(0, 8);
         s.stateFile = () => stateFile;
         fs.rmSync(stateFile, { force: true });
         lines.length = 0;
-        let i = 0, j = 0, peak = 0, k = 0, worst = { v: 0, at: '-' };
+        let i = 0, j = 0, peak = 0, k = 0, worst = { v: 0, at: '-' }, hit10k = '-';
         const unreal = () => [...mock.openTrades].reduce((a, [tk, e]) => a + (price(tk) - e.entryPrice) * e.quantity, 0);
         const realized = () => mock.closedTrades.reduce((a, c) => a + c.pnl, 0);
         while (i < nifty.length || j < options.length) {
@@ -79,13 +90,14 @@ const t = (ms) => new RealDate(ms).toTimeString().slice(0, 8);
                 peak = Math.max(peak, [...mock.openTrades.values()].reduce((a, e) => a + e.entryPrice * e.quantity, 0));
                 const v = realized() + unreal();
                 if (v < worst.v) worst = { v, at: t(now) };
+                if (v >= 10000 && hit10k === '-') hit10k = t(now);
             }
         }
         console.log(`\n=== ${broker}: maxInvestment ${cfg.maxInvestment} priceDiff ${cfg.priceDiff} slDistance ${cfg.slDistance} ===`);
         mock.closedTrades.forEach((c, n) => console.log(`${String(n + 1).padStart(3)} ${c.tsym.slice(-6)} q=${String(c.quantity).padStart(4)} ${t(c.entryTime)} ${c.entryPrice.toFixed(2).padStart(7)} -> ${t(c.exitTime)} ${c.exitPrice.toFixed(2).padStart(7)} pnl=${Math.round(c.pnl)}`));
         for (const [tk, e] of mock.openTrades) console.log(`OPEN ${e.tsym.slice(-6)} q=${e.quantity} entry=${e.entryPrice.toFixed(2)} last=${price(tk)}`);
-        console.log(`RESULT ${broker} closed=${mock.closedTrades.length} realized=${Math.round(realized())} open=${Math.round(unreal())} net=${Math.round(realized() + unreal())} peakInvested=${Math.round(peak)} worstNet=${Math.round(worst.v)}@${worst.at}`);
-        fs.writeFileSync(path.join(csv, `${broker}.log`), lines.join('\n'));
+        console.log(`RESULT ${broker} closed=${mock.closedTrades.length} realized=${Math.round(realized())} open=${Math.round(unreal())} net=${Math.round(realized() + unreal())} peakInvested=${Math.round(peak)} worstNet=${Math.round(worst.v)}@${worst.at} first10k=${hit10k}`);
+        fs.writeFileSync(path.join(csv, `${variant || broker}.log`), lines.join('\n'));
         fs.rmSync(stateFile, { force: true });
     }
     process.exit(0);
