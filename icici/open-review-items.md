@@ -246,3 +246,27 @@ Tests: only the files for changed code were run (sandbox: `scripts/claude/isolat
 189. [2026-12-07] Fixed (uncommitted; loaded by the 15:36 start, not live-verified): a sell made outside the platform was booked against a platform lot but the platform's resting sell stayed live and filled later (account short). New src/processes/order/restingSellTrim.ts cancels it. Still open: (a) several users on one contract, all covered by resting sells: the foreign sell is not booked, so nothing is cancelled; (b) LimitEntryStrategy ignores a cancelled SELL, so a partial remainder is not re-placed; (c) mongoOpenLotsFlatAtBroker / mongoOpenQuantity use plain FIFO and count the cover buy of a shortFirst round trip stored as Buy/Sell as an open lot.
 190. (2026-12-07) soleSellWhenFlat (foreignSells.ts: book an untimed non-platform sell when the broker is flat and it is the only one) is type-checked only: its test change in foreignSellBookingBrokers.test.ts was not run. Loaded by the 2026-12-07 15:36 start, not live-verified.
 191. SimpleContinuousStrategy: the adverse-move hedge (ltp <= entry - priceDiff) does not check that the leg is still held, and a strategy is not told when the sync books an implied close of its leg. Live 2026-12-07 (Prism NIFTY08DEC26C25750): the strategy kept a closed leg open until a reconcile/restart and could have bought a hedge for it. The ownership cause (a resting sell booked as 'Default' after a restart) is fixed in updateTradeFromPrismMessage/trackOrder; this second layer is not.
+192. 2026-12-08: DoubledSimpleContinuousStrategy now honours settings.entryStartTime (fallback 10:00) for a new root. tsc only; not tested, not committed, takes effect on the next load of the trading process.
+
+193. (2026-12-08, merges 193-195) DoubledSimple hedge price check, step-down + maxHedgeQuantity and reconcile follow-up changes: not tested (src/test/doubledSimpleContinuous.test.ts not run/updated), not reviewed, not committed. Open: queued closed-leg follow-ups are not stepped down (2x own qty); reconcile zeroes soldQty of a partly sold child, so its earlier partial P&L is missing from H after a restart; runHedge keeps an old hedgeSame on an already-waiting closed leg (lines "!leg.hedgeWaiting"); a parent closing last while the process is down leaves no queued follow-up.
+
+## 2026-12-08 Fourth-round code review (53e3d8e..0043844 plus uncommitted work)
+Open, none fixed, not separately verified. Details and suggested fixes: `docs/review/CR4-SUMMARY.md` (finding numbers CR4-1..9).
+
+196. [ ] CR4-1 (important) `src/routes/trading.ts:73`: a session-less loopback POST /order/buy places a real Kite order and is exempt from the CSRF header, so a web page in a browser on this machine can send it.
+197. [ ] CR4-2 (important) `src/processes/order/antExecutor.ts:1132`: an ANT target exit can sell below the target; the replacement exit ignores minSellPrice.
+198. [ ] CR4-3 (important) `src/processes/order/fillNetting.ts:49`: after a restart or sync, the later part of a partly booked buy is lost (untracked, unprotected).
+199. [ ] CR4-4 (important) `src/strategy/ScaledHedgedStrategy.ts:1202`: the same price step can be hedged twice (hedgeSteps not incremented on adoption).
+200. [ ] CR4-5 (important) `src/strategy/SimpleContinuousStrategy.ts:1237`: a second hedge can be bought for one open leg.
+201. [ ] CR4-6 (important) `whatsapp/src/wealthwave.ts:43`: a "breakout confirmation" call is bought before the breakout.
+202. [ ] CR4-7 (important) `whatsapp/src/wealthwave.ts:49`: the call's expiry date is dropped, so the wrong contract can be bought.
+203. [ ] CR4-8 (important) `whatsapp/src/index.ts:67`: a repeated or reposted call places another order.
+204. [ ] CR4-9 (nit) `scripts/login.sh:35`: each successful login starts another data server.
+
+205. ExpiryStrategy / LimitEntry (seen 2026-12-08 while adding entryEndTime, not fixed): (a) a leg persisted as 'placing' (process died mid-placement) is never cancelled by housekeeping (timeout, EOD, entryEndTime) - an order already at the broker stays resting; check by hand. (b) enabled after 15:00 with no cycle today, maybeFirstEntry re-queues the first entry each tick and runPending drops it each tick (log spam).
+206. [open] Same partial-chunk reconcile defect fixed in DoubledSimpleContinuousStrategy (2026-12-08 13:29 false "sold outside the platform") remains in SimpleContinuous, ProposedScaled, ExperimentalScaled, ScaledHedged: their reconcile passes only fully gone legs to bookPlatformSoldLegs (pass `held` and `booked` as DoubledSimple does). Not checked: LimitEntry.
+207. [open] .DoubledSimpleContinuousStrategy.DoubledSimpleContinuousStrategy.json: L15 not booked on 2026-12-08, realizedPnl 13000.00 should be -30030.00 (2080 @27.55, entry 48.2375 = -43030.00). State file not edited.
+
+208. GammaBurstStrategy: added maxProfitableTrades (net profitable - losing trades per broker per day) and allowed a numeric stopLoss on the block (2026-12-08). Not tested, not reviewed.
+
+209. 2026-12-08: strategy 10-lot default refused GammaBurst-NIFTY part 7/7; LimitEntryStrategy types added to CAPITAL_ONLY_EXEMPT_TYPES (uncommitted, no tests run, needs trading-process restart). Open: other non-exempt types (e.g. BulkPcrAutoStartStrategy) still get the default lot limit; markPending counts every pending order as 1 lot whatever its quantity.
