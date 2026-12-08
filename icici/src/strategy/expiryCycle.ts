@@ -12,6 +12,7 @@ export interface ExPending {
     right: Right;
     price?: number;
     strike?: number; // with `price`: the strike the re-buy goes on (the one just sold)
+    needsSignal?: boolean; // bought only while PCR and the order-book surplus both favour `right`
     reason: string;
     at: number; // epoch ms the decision was taken (a decision older than PENDING_MAX_AGE_MS is dropped, never placed late)
 }
@@ -24,6 +25,7 @@ export interface ExBroker {
     cyclePrice?: number;   // limit price of a re-buy cycle (absent for an LTP entry)
     pending?: ExPending;
     decidedKey?: string;   // the cycle key whose end was already decided
+    cycleNeedsSignal?: boolean; // the current cycle's buy was signal-gated (a retry stays gated)
     retries?: number;      // cycles in a row that ended with nothing filled
 }
 
@@ -50,7 +52,7 @@ export function classifyExit(entry: number, exitPrice: number, target: number, s
 export function nextAfterExit(kind: ExitKind, right: Right, strike: number | undefined, entryAvg: number): ExPending | null {
     const at = Date.now();
     if (kind === 'target') return { right, price: entryAvg, strike, reason: 'target hit: buy again at the same price', at };
-    if (kind === 'stop') return { right: opposite(right), reason: 'stop hit: buy the opposite right', at };
+    if (kind === 'stop') return { right: opposite(right), needsSignal: true, reason: 'stop hit: buy the opposite right', at };
     if (kind === 'lock') return { right, reason: 'platform lock closed the leg: buy the same right again', at };
     return null;
 }
@@ -63,4 +65,11 @@ export function drifted(ltp: number, orderPrice: number, driftPoints: number): b
 // ATM strike of the index's spot: NIFTY strikes step 50, SENSEX strikes step 100 (ExpiryStrategy passes the step of its block's index).
 export function atmStrike(underlyingLtp: number, step = 50): number {
     return Math.round(underlyingLtp / step) * step;
+}
+
+// PCR above 1 favours PE, else CE; the order-book side is the larger positive surplus (tbq - tsq). A side only when both agree.
+export function signalSide(pcr: number | null, ceSurplus: number | null, peSurplus: number | null): Right | null {
+    if (pcr === null || !Number.isFinite(pcr) || ceSurplus === null || peSurplus === null) return null;
+    const book: Right | null = ceSurplus > peSurplus && ceSurplus > 0 ? 'CE' : peSurplus > ceSurplus && peSurplus > 0 ? 'PE' : null;
+    return book === (pcr > 1 ? 'PE' : 'CE') ? book : null;
 }

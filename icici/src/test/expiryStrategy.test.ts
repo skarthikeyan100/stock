@@ -19,6 +19,7 @@ function assert(condition: boolean, message: string) {
 
 let calls: { fn: string; args: any[] }[] = [];
 let optionLtp = 100;
+let signal: 'CE' | 'PE' | null = 'PE'; // what PCR and the order book both favour
 const fake: any = new Proxy({}, {
     get: (_t, fn: string) => async (...args: any[]) => {
         calls.push({ fn, args });
@@ -28,6 +29,8 @@ const fake: any = new Proxy({}, {
             case 'getOptionLtp': return optionLtp;
             case 'getOrderPrice': return { price: optionLtp, bid: optionLtp, ask: optionLtp, ltp: optionLtp, spread: 0 };
             case 'attachProtection': return { mode: 'gtt' };
+            case 'getPCR': return signal === 'PE' ? 1.5 : 0.5;
+            case 'restStopSell': return { restingQuantity: 65, placedQuantity: 65 };
             case 'getPendingSells': return []; // no calculated-stop sell resting
             case 'cancelRestingLimitSells': return { cancelFailed: false, filledQty: 0 };
             case 'cancelRestingLimitBuys': return { cancelFailed: false, filledQty: 0 };
@@ -44,7 +47,7 @@ latch.isGlobalMaxProfitLatched = async (_u: string, broker?: string) => !!broker
 
 const count = (fn: string) => calls.filter((c) => c.fn === fn).length;
 const buys = () => calls.filter((c) => c.fn === 'placeLimitBuyBare');
-const resolves = () => calls.filter((c) => c.fn === 'resolveOptionContract').map((c) => c.args[1]);
+const resolves = () => calls.filter((c) => c.fn === 'resolveOptionContract' && c.args[1].broker !== 'ant').map((c) => c.args[1]);
 
 let tickSeq = 0;
 const nifty = (s: any, ltp = 23500) => s.processNiftyQuote({ ltp, ltt: String(1_700_000_000 + (tickSeq++)), prevClose: 23400 });
@@ -58,6 +61,7 @@ function make(userId: string, extra: any = {}): any {
     const cfg: any = { type: 'ExpiryStrategy', userId, right: 'CE', maxInvestment: 6600, target: 10, stopLoss: 10, driftPoints: 10, brokers: ['kite'], index: 'NIFTY', ...extra };
     const s: any = new ExpiryStrategy(userId);
     s.enabled = true;
+    s.momentum.readDepth = async (_s: any, tokens: string[]) => new Map(tokens.map((t) => [t, { tbq: signal && t.startsWith(signal) ? 200 : 50, tsq: 100 }]));
     s.isTimeInRange = () => timeOpen;
     s.cfg = () => cfg;
     s.setting = (key: string) => settingFor(cfg, settings, key);
@@ -106,7 +110,7 @@ function make(userId: string, extra: any = {}): any {
     await nifty(s);
     await trade(s, 'NIFTY23500CE', 'Buy', 100, 'B1');
     const prot = calls.find((c) => c.fn === 'attachProtection');
-    assert(!!prot && prot.args[1].targetPrice === 110 && prot.args[1].stopLossPrice === 90, 'target 110 / stop 90 attached on the fill');
+    assert(!!prot && prot.args[1].targetPrice === 110 && prot.args[1].stopLossPrice === 80, 'target 110 / hard stop 80 attached on the fill');
     await trade(s, 'NIFTY23500CE', 'Sell', 110, 'S1');
     optionLtp = 125;
     await nifty(s, 23620);
@@ -126,11 +130,31 @@ function make(userId: string, extra: any = {}): any {
     assert(buys()[1].args[4] === 70, 'limit at the PE\'s LTP');
     optionLtp = 100;
 
-    console.log('  a stop on the opposite side flips back to CE');
+    console.log('  a stop on the opposite side flips back to CE, only once the signal is CE');
     await trade(s, 'NIFTY23600PE', 'Buy', 70, 'B2');
     await trade(s, 'NIFTY23600PE', 'Sell', 60, 'S2');
     await nifty(s, 23400);
+    assert(buys().length === 2, 'signal still PE: the CE is not bought');
+    signal = 'CE';
+    s.signalAt.clear();
+    await nifty(s, 23400);
     assert(buys().length === 3 && resolves()[2].right === 'CE' && resolves()[2].strike === 23400, 'PE stopped: CE at the fresh ATM 23400');
+
+    console.log('  past the stop: held while the signal is not the opposite right, sold at the stop price when it is');
+    calls = []; signal = 'CE';
+    s = make('EX-hold');
+    await nifty(s);
+    await trade(s, 'NIFTY23500CE', 'Buy', 100, 'B1');
+    assert(calls.find((c) => c.fn === 'attachProtection')!.args[1].stopLossPrice === 80, 'protection at the hard stop 80');
+    const settle = () => new Promise((r) => setTimeout(r, 20));
+    await opt(s, 'CE-T', 89); await settle();
+    assert(count('restStopSell') === 0, 'signal CE (the losing side): held');
+    signal = null; s.signalAt.clear();
+    await opt(s, 'CE-T', 89); await settle();
+    assert(count('restStopSell') === 0, 'no agreed signal: held');
+    signal = 'PE'; s.signalAt.clear();
+    await opt(s, 'CE-T', 89); await settle();
+    assert(calls.find((c) => c.fn === 'restStopSell')?.args[1].price === 89, 'signal PE: sold with a limit at the LTP 89 (below the stop 90)');
 
     console.log('  drift of the FIRST (unfilled) buy -> cancel, buy the opposite');
     calls = [];
@@ -200,6 +224,7 @@ function make(userId: string, extra: any = {}): any {
     await nifty(s);
     await trade(s, 'NIFTY23500CE', 'Buy', 100, 'B1');
     await trade(s, 'NIFTY23500CE', 'Sell', 90, 'S1');
+    signal = 'PE';
     latchedBrokers.add('kite');
     await nifty(s);
     assert(buys().length === 1 && !s.state.ex.brokers.kite.pending, 'latched: the stop flip is dropped');
@@ -230,7 +255,7 @@ function make(userId: string, extra: any = {}): any {
     await trade(s, 'NIFTY23500CE', 'Buy', 100, 'B2', 'ant');
     await trade(s, 'NIFTY23500CE', 'Sell', 90, 'S1', 'kite');
     await nifty(s, 23500);
-    assert(buys().length === 3 && buys()[2].args[6] === 'kite' && resolves()[2].right === 'PE', 'kite stopped: kite alone flips to PE');
+    assert(buys().length === 3 && buys()[2].args[6] === 'kite' && buys()[2].args[1] === 'NIFTY23500PE', 'kite stopped: kite alone flips to PE');
     assert(!s.state.ex.brokers.ant.pending && s.state.legs.ant.soldQty === 0, 'ant is untouched (still holding its CE)');
 
     console.log('  a disabled strategy does nothing');
