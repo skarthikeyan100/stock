@@ -35,7 +35,7 @@
  *     [--spawnQuantityMode <number, e.g. 2>] [--averageQuantityMode same|multiplied]
  *
  * --allDays scans <baseDir>/<day>/csv/Quote.csv + OptionQuote.csv for every
- * subfolder of baseDir (matching this repo's work/data/backups/<Mon-DD>/csv/
+ * subfolder of baseDir (matching this repo's later/data/backups/<Mon-DD>/csv/
  * layout), skipping any day missing either file, and runs a fresh backtest
  * (a brand-new ContinuousStrategy instance and mock broker per day - no
  * state carries over) for each one it finds. Prints a compact one-line

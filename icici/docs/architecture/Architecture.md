@@ -154,3 +154,34 @@ global setting a block can override (`util/expirySkip.ts`); an explicit `expiryO
 - **Alert and sync:** `unresolvedFillsTick` (every 5 min, `guardedInterval`) repeats an ALERT every 15 min per entry older than 15 min and asks for a broker re-read, at most one per broker per 60 s and never concurrent with another sync. That automatic re-read is read-only for fills: it passes `skipImpliedCloses` to `eodRepairBroker` (no flat closes at an implied price) and writes no `eodReconcileRuns` marker. Only the scheduled EOD sync and the user's `POST /sync` may book implied-price closes.
 - **When an entry clears:** only when this process has verifiably booked that Sell into a tracked row (a priced redelivery, the foreign-sell sync or the EOD sync, via `markSellBooked`; `bookedFillIds` is that proof, Sell ids only, not pruned). A Sell that reduced no tracked row clears nothing. A restart restore and the "already stored in Mongo" return never clear an entry. When unsure the entry stays: an extra alert is acceptable, a lost one is not. A redelivery of an already-booked Sell with a bad price is ignored, not parked again.
 - **Known limits:** two unpriced Sells of the same size on one contract with no order id collapse into one entry (nothing on the event tells them apart). The map holds at most 200 entries and logs an ALERT when it evicts the oldest.
+
+## Backtest harness (2026-12-08)
+
+Offline replay of stored ticks. No broker or live process is involved.
+
+**Data:** `~/later/data/backups/<Mon-DD>/csv/{Quote,OptionQuote,Pcr}.csv`. `OptionQuote.csv` carries `tbq`/`tsq` (order-book totals).
+
+**Tools** (`src/tools/`, run from `dist/` with `MOCK_BROKER=true`). Each drives the real strategy class against a mock OrderClient, except RuleBased:
+
+| Tool | Strategy |
+|---|---|
+| `SimpleContinuousBacktest`, `DoubledSimpleContinuousBacktest` | same-named strategies |
+| `ScaledHedgedBacktest`, `ExperimentalScaledBacktest` (and `ProposedScaledBacktest`) | same-named; settings copied from the SimpleContinuous block |
+| `ContinuousStrategyBacktest`, `SupportResistanceStrategyBacktest` | same-named |
+| `HighLowBacktest` | HighLow, one day per run |
+| `RuleBlockBacktest` | the configured RuleBased block (`ruleBacktest/engine.ts` simulation, checked against the real class) |
+| `RuleBasedBacktest` | indicator/exit sweep |
+
+Shared loaders and the mock client: `src/tools/backtestCsvUtils.ts`. Parameter sweeps: `scripts/backtest-sweep/BacktestSweep.js`.
+
+**By market section** (`scripts/claude/`), S1 09:15-11:00, S2 11:00-13:30, S3 13:30-15:30:
+1. `python3 scripts/claude/section-split.py` writes one backup tree per section under `~/.cache/icici-sections/`.
+2. `node scripts/claude/section-backtest.js [results.jsonl] [TOOL,...]` runs every tool per section and day from private copies of `dist/`.
+3. `section-limitentry-backtest.js` (OptimizedTrade, MomentumAtFixedTime) and `section-bulkpcr-backtest.js` (BulkPcrAutoStart + BulkPcr) are the replays for strategies with no tool in `src/tools/`.
+4. `section-market.py` (NIFTY range, volatility, reversals) and `section-report.py` (`docs/reports/backtest-by-section.md`).
+
+Each section run starts flat and cold; positions open at its end are marked at the last price.
+
+**Limits:** no slippage, spread, brokerage, margin or rejections. Contracts are keyed by strike and right, so two expiries of a strike collide. `MOCK_BROKER` skips the live entry-time gates. `ContinuousStrategyBacktest` forces CALL, stubs PCR and uses wall-clock cooldowns. The older mock mode (`docs/guides/RUN_MOCK_MODE.md`) calls a route that no longer exists.
+
+**Editing `src/tools/` restarts live processes:** the orchestrator watches `dist/tools`, so with `tsc -w` running, a save restarts trading and frontend (suppressed during market hours).
