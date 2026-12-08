@@ -9,6 +9,8 @@ from openpyxl.worksheet.views import Selection
 path = sys.argv[1] if len(sys.argv) > 1 else 'docs/strategy-comparison.xlsx'
 wb = load_workbook(path)
 ws = wb['Scenario']
+if ws['G1'].value:
+    sys.exit('Already applied; the sheet has been edited since, so nothing is written.')
 
 HOLD = 'No buy. Hold both legs.'
 NEW_ROOT = 'No re-buy of CE. PCR picks a new root.'
