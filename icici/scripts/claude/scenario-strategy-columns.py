@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Adds the per-strategy columns G-K and movement rows 8-12 (no strategy outcomes) to the Scenario sheet of docs/strategy-comparison.xlsx and formats it.
+"""Adds the per-strategy columns G-K and movement rows 8-12 (no strategy outcomes) to the Scenario sheet of docs/strategy-comparison.xlsx and formats the title row.
 The existing cells of A-F and the Comparison sheet are not written. Needs openpyxl. Run from the repo root."""
 import sys
-from copy import copy
 from openpyxl import load_workbook
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.styles import Font, PatternFill
+from openpyxl.worksheet.views import Selection
 
 path = sys.argv[1] if len(sys.argv) > 1 else 'docs/strategy-comparison.xlsx'
 wb = load_workbook(path)
@@ -58,25 +58,22 @@ for r, values in enumerate(movements, start=9):
         ws.cell(r, c, v)
 LAST = 8 + len(movements)
 
-thin = Side(style='thin', color='A6A6A6')
-border = Border(left=thin, right=thin, top=thin, bottom=thin)
-for r in range(1, LAST + 1):
-    for c in range(1, 12):
-        cell = ws.cell(r, c)
-        font = copy(cell.font)
-        cell.font = Font(name='Arial', size=10, bold=r == 1, italic=font.italic, color='FFFFFF' if r == 1 else '000000')
-        cell.alignment = Alignment(wrap_text=True, vertical='top', horizontal='center' if c == 1 or r == 1 else 'left')
-        cell.border = border
-        if r == 1:
-            cell.fill = PatternFill('solid', fgColor='1F4E78' if c <= 6 else '375623')
+# plain cells: only the title row is formatted; column widths are kept so the text is readable
+for row in ws.iter_rows():
+    for cell in row:
+        cell.style = 'Normal'
+for c in range(1, 12):
+    cell = ws.cell(1, c)
+    cell.font = Font(name='Arial', size=10, bold=True, color='FFFFFF')
+    cell.fill = PatternFill('solid', fgColor='1F4E78')
 
-for letter, width in zip('ABCDEFGHIJK', [7, 24, 30, 30, 18, 28, 24, 24, 28, 28, 28]):
+ws.column_dimensions.clear()
+for letter, width in zip('ABCDEFGHIJK', [7, 34, 60, 60, 36, 66, 55, 55, 70, 80, 70]):
     ws.column_dimensions[letter].width = width
-for r in range(1, LAST + 1):
-    ws.row_dimensions[r].height = None if r > 1 else 20
-    if r > 1:
-        ws.row_dimensions[r].height = 68
-ws.freeze_panes = 'C2'
+ws.row_dimensions.clear()
+ws.freeze_panes = None
+ws.sheet_view.topLeftCell = 'A1'
+ws.sheet_view.selection = [Selection(activeCell='A1', sqref='A1')]
 
 notes = [
     'Strategy columns assume: stop off (slDistance = 1000) for the first four, 10-point target / hedge distance, root quantity 65, maxInvestment not considered.',
@@ -84,10 +81,6 @@ notes = [
     'ScaledHedged and ExperimentalScaled add 5 points of target for each extra 65 held. A cell that says so differs from the 10-point example.',
 ]
 for i, text in enumerate(notes):
-    ws.cell(LAST + 2 + i, 2, text).font = Font(name='Arial', size=9, italic=True)
+    ws.cell(LAST + 2 + i, 2, text)
 
-ws.page_setup.orientation = 'landscape'
-ws.page_setup.fitToWidth = 1
-ws.page_setup.fitToHeight = 0
-ws.sheet_properties.pageSetUpPr.fitToPage = True
 wb.save(path)
