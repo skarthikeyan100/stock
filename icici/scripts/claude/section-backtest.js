@@ -45,6 +45,10 @@ for (const n of ['OptimizedTrade', 'MomentumAtFixedTime']) {
     TOOLS[n] = { script: 'section-limitentry-backtest.js', args: (c) => [n, c.csv], parse: (o) => ({ net: num(/net=(-?[\d.]+)/, o), trades: num(/trades=(\d+)/, o), capital: num(/capital=(\d+)/, o) }) };
 }
 TOOLS.BulkPcrAutoStart = { script: 'section-bulkpcr-backtest.js', args: (c) => [c.csv], parse: TOOLS.OptimizedTrade.parse };
+TOOLS.MomentumAtFixedTimePcr = { script: 'section-limitentry-backtest.js', args: (c) => ['MomentumAtFixedTime', c.csv, '--requirePcr'],
+    parse: (o) => ({ ...TOOLS.MomentumAtFixedTime.parse(o), pcrRefused: num(/pcrRefused=(\d+)/, o) }) };
+TOOLS.HighLowFiltered = { ...TOOLS.HighLow, filter: true,
+    parse: (o, e) => ({ ...TOOLS.HighLow.parse(o), passed: (e.match(/FILTER passed/g) || []).length, refused: (e.match(/FILTER refused/g) || []).length }) };
 module.exports = { TOOLS };
 
 async function main() {
@@ -60,7 +64,7 @@ async function main() {
         // Patched in this private copy only: editing src/tools restarts the live processes.
         const hl = path.join(dir, 'dist/tools/HighLowBacktest.js');
         const src = fs.readFileSync(hl, 'utf8');
-        if (!src.includes("case 'getOrderPrice'")) fs.writeFileSync(hl, src.replace("case 'getOptionLtp':", "case 'getOrderPrice': return { price: lastPrice(a[1].token) };\n                case 'getOptionLtp':"));
+        if (!src.includes("case 'getOrderPrice'")) fs.writeFileSync(hl, (src + `\nif (process.env.HIGHLOW_FILTER_CSV) global.entryFilter = require(${JSON.stringify(path.join(repo, 'scripts/claude/section-highlow-filter.js'))})(process.env.HIGHLOW_FILTER_CSV);\n`).replace("case 'getOptionLtp':", "case 'getOrderPrice': return { price: !global.entryFilter || global.entryFilter(a[1].token.split('_').pop(), Date.now()) ? lastPrice(a[1].token) : NaN };\n                case 'getOptionLtp':"));
         if (!fs.existsSync(path.join(dir, 'node_modules'))) fs.symlinkSync(path.join(repo, 'node_modules'), path.join(dir, 'node_modules'));
         for (let job; (job = jobs.shift());) {
             const t = TOOLS[job.tool], one = path.join(work, 'one', job.section, job.day);
@@ -69,7 +73,7 @@ async function main() {
             const link = path.join(one, job.day);
             if (!fs.existsSync(path.join(link, 'csv'))) fs.symlinkSync(path.join(data, job.section, job.day, 'csv'), path.join(link, 'csv'));
             const c = { one, day: job.day, csv: path.join(link, 'csv'), out: path.join(work, 'out', `${job.tool}-${job.section}-${job.day}`) };
-            const env = { ...process.env, MOCK_BROKER: 'true', CONFIG_PATH: path.join(work, 'config.yml') };
+            const env = { ...process.env, MOCK_BROKER: 'true', CONFIG_PATH: path.join(work, 'config.yml'), ...(t.filter ? { HIGHLOW_FILTER_CSV: c.csv } : {}) };
             const js = t.script ? path.join(repo, 'scripts/claude', t.script) : path.join('dist/tools', `${t.js}.js`);
             const record = await new Promise((resolve) => {
                 // Via files, not pipes: the tools exit right after printing and a pipe can drop the tail.
@@ -85,6 +89,6 @@ async function main() {
             console.log(JSON.stringify(record));
         }
     };
-    await Promise.all([0, 1, 2, 3].map(worker));
+    await Promise.all([...Array(Number(process.env.WORKERS) || 4).keys()].map(worker));
 }
 if (require.main === module) main();

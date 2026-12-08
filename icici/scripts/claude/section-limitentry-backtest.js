@@ -1,6 +1,7 @@
 // Replays one day (or section) through the real OptimizedTradeStrategy or MomentumAtFixedTimeStrategy with a mock broker.
 // Run from a directory holding a copy of dist/ (section-backtest.js does), with MOCK_BROKER=true and CONFIG_PATH set.
-// Usage: node section-limitentry-backtest.js <OptimizedTrade|MomentumAtFixedTime> <csvDir> [--verbose]
+// Usage: node section-limitentry-backtest.js <OptimizedTrade|MomentumAtFixedTime> <csvDir> [--verbose] [--requirePcr]
+// --requirePcr (a what-if, not live behaviour): the order-book side must also match PCR (> 1 = PE, else CE).
 // Fill model: buy limit at the LTP, fills on a later tick at or below it; resting sell fills at its limit; market closes at the
 // LTP; order-book surplus is the contract's latest stored tbq/tsq. Open positions are marked at the last tick. No slippage.
 const fs = require('fs'), path = require('path');
@@ -8,6 +9,7 @@ const { parse } = require('csv-parse/sync');
 const dist = (m) => require(path.resolve('dist', m));
 const [name, csv] = process.argv.slice(2);
 const VERBOSE = process.argv.includes('--verbose');
+const REQUIRE_PCR = process.argv.includes('--requirePcr');
 
 const RealDate = Date;
 let fakeNow = 0;
@@ -52,7 +54,19 @@ async function main() {
     let realized = 0, seq = 0, entries = 0, capital = 0;
     const price = (token) => latest.get(token.slice(4));
     const tokenOf = (tsym) => [...contracts.values()].find((c) => c.tsym === tsym).token;
-    strategy.momentum.readDepth = async (_s, tokens) => (tokens.every((t) => depth.has(t)) ? new Map(tokens.map((t) => [t, depth.get(t)])) : null);
+    let pcrRefused = 0;
+    strategy.momentum.readDepth = async (_s, tokens) => {
+        if (!tokens.every((t) => depth.has(t))) return null;
+        const read = new Map(tokens.map((t) => [t, depth.get(t)]));
+        if (REQUIRE_PCR) {
+            const surplus = (side) => { const d = read.get(tokens.find((t) => t.endsWith(`_${side}`))); return d.tbq - d.tsq; };
+            const bookSide = surplus('CE') > surplus('PE') ? 'CE' : 'PE';
+            const v = await client.getPCR();
+            // Refused slots look like "no depth" to the strategy: no trade, and the slot is used up as in any other skip.
+            if (v === null || bookSide !== (v > 1 ? 'PE' : 'CE')) { pcrRefused++; return null; }
+        }
+        return read;
+    };
     const sell = async (tsym, qty, px) => {
         const h = held.get(tsym);
         if (!h) throw new Error(`nothing held of ${tsym}`);
@@ -127,7 +141,7 @@ async function main() {
     }
     let unrealized = 0;
     for (const h of held.values()) unrealized += (price(h.token) - h.avg) * h.qty;
-    console.log(`RESULT net=${(realized + unrealized).toFixed(2)} trades=${entries} capital=${Math.round(capital)}`);
+    console.log(`RESULT net=${(realized + unrealized).toFixed(2)} trades=${entries} capital=${Math.round(capital)} pcrRefused=${pcrRefused}`);
     process.exit(0);
 }
 main().catch((e) => { console.error(e); process.exit(1); });
