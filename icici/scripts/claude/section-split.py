@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Cuts ~/later/data/backups into one backup tree per market section, so the existing backtest tools run a
 section with --allDays <out>/<S>. Each run starts flat; whatever is open at the section end is marked at the last price.
-Usage: python3 scripts/claude/section-split.py [srcDir] [outDir]"""
+Usage: python3 scripts/claude/section-split.py [srcDir] [outDir] [--hourly]
+--hourly writes only the three 1-hour windows W12 (12-13), W13 (13-14), W14 (14-15) instead of S1/S2/S3/FULL."""
 import csv, os, sys
 
-SRC = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser('~/later/data/backups')
-OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.expanduser('~/.cache/icici-sections')
+ARGS = [a for a in sys.argv[1:] if not a.startswith('--')]
+SRC = ARGS[0] if len(ARGS) > 0 else os.path.expanduser('~/later/data/backups')
+OUT = ARGS[1] if len(ARGS) > 1 else os.path.expanduser('~/.cache/icici-sections')
 SECTIONS = {'S1': ('09:15', '11:00'), 'S2': ('11:00', '13:30'), 'S3': ('13:30', '15:30'), 'FULL': ('09:15', '15:30')}
+if '--hourly' in sys.argv:
+    SECTIONS = {'W12': ('12:00', '13:00'), 'W13': ('13:00', '14:00'), 'W14': ('14:00', '15:00')}
 FILES = {'Quote.csv': 'time', 'OptionQuote.csv': 'time', 'Pcr.csv': 'fetchedAt'}
 
 for day in sorted(os.listdir(SRC)):
