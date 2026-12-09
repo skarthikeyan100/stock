@@ -79,18 +79,6 @@ strategies:
     logEnabled: true
     momentumEnabled: false
     momentumTimeoutMs: 3000
-  - type: RateOfChangeStrategy
-    enabled: false
-    brokers:
-      - prism
-    pointsThreshold: 30
-    accelerationThreshold: 5
-    numberOfDatapointsReceived: 50
-    quantity: 325
-    targetPrice: 2
-    stopLossPrice: 11
-    maxHoldTimeMinutes: 30
-    logEnabled: true
   - type: GapStrategy
     enabled: false
     brokers:

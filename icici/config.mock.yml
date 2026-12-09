@@ -30,16 +30,6 @@ strategies:
     logEnabled: true
     momentumEnabled: false
     momentumTimeoutMs: 3000
-  - type: RateOfChangeStrategy
-    enabled: true
-    pointsThreshold: 5
-    accelerationThreshold: 1
-    numberOfDatapointsReceived: 50
-    quantity: 65
-    targetPrice: 1
-    stopLossPrice: 500
-    maxHoldTimeMinutes: 30
-    logEnabled: true
   - type: GapStrategy
     enabled: false
     pointsThreshold: 20

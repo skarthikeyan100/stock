@@ -15,7 +15,7 @@ nothing until that has succeeded (retried; `strategiesProcess.reconcileReenabled
 
 **Armable today** (a `config.yml` block exists; all `enabled: false` unless the
 operator turns one on): `SentimentStrategy`, `ContinuousStrategy` (three
-instances, one per broker), `RateOfChangeStrategy`, `GapStrategy`,
+instances, one per broker), `GapStrategy`,
 `RuleBasedStrategy`, `GoodMorningStrategy`, `GoodMorningSensexStrategy`,
 `SupportResistanceStrategy`, `HourlyStrategy`, `TargetReachStrategy`,
 `BulkPcrStrategy` (NIFTY and SENSEX), `BulkPcrAutoStartStrategy` (arms
@@ -51,7 +51,7 @@ unset stop is never read as "no stop". Helper: `src/strategy/exitRules.ts`; vali
 Two ways a block fans out over its brokers:
 - `BulkPcr`, `BulkPcrAutoStart`, `Hourly`, `Butterfly`, `TopStock`, `Recommendation`, `NiftyChange`, `MomentumAtFixedTime`, `NextWeek`, `Breakout`, `GammaBurst`, `Expiry` fan out inside one
   instance (`configuredBrokersOf`); the order-side cap is per (user, broker) (`maxInvestmentByBroker`).
-- Every other type (Continuous, SupportResistance, Sentiment, RateOfChange, Gap, RuleBased, GoodMorning*, TargetReach) is
+- Every other type (Continuous, SupportResistance, Sentiment, Gap, RuleBased, GoodMorning*, TargetReach) is
   expanded in memory into ONE INSTANCE PER BROKER (`util/strategyInstances.ts`, `expandBrokerInstances`): kite keeps the
   base `userId`, the others get `<base>-ANT` / `<base>-Breeze` (so existing Mongo state and trade history carry over;
   RuleBased composes: `RuleBased`, `RuleBased-ANT`). Each child gets a derived internal `broker` (never written to
@@ -174,7 +174,7 @@ Multi-timeframe breakout/breakdown off hourly support/resistance, confirmed
 on a 10-minute candle close — built from a shared Gemini conversation
 ("Hourly Nifty Support and Resistance"). Not `LegManager`-based (single
 direction, one shot per breakout, no hedge tree) — closer in shape to
-`RateOfChangeStrategy`, but multi-broker like `BulkPcrStrategy`.
+a single-signal strategy, but multi-broker like `BulkPcrStrategy`.
 **Levels**: resistance = previous clock-hour's high, support = previous
 clock-hour's low, snapshotted at every hour rollover from the hour that just
 finished (`rollHourIfNeeded`). No level exists for the first hour — gated by
@@ -571,26 +571,8 @@ signal.
 is the post-entry exit target), `quantity`, `targetPoints`, `stopLossPoints`,
 `logEnabled`.
 
-### RateOfChangeStrategy (`RateOfChangeStrategy.ts`)
-**Entry**: velocity/acceleration signal over a rolling window of NIFTY quote
-history (`niftyQuoteHistory`, `N = numberOfDatapointsReceived`) —
-`calculatePointsChange`/`calculateAcceleration` (`:215-227`). Direction only
-fires when acceleration *dominates* velocity in magnitude
-(`accDominates`, `:147`): accelerating-up or accelerating-down continues the
-existing move, while velocity-up-but-decelerating (or vice versa) is read as
-a reversal signal in the opposite direction. Also runs the base class's
-`isSentimentAligned` check (a known-dead no-op against ANT ticks, per the
-`ContinuousStrategy` comment — effectively always passes).
-**Sizing**: fixed `quantity` config key, resolved contract via
-`getContractByPriceRange`.
-**Exit**: `getMonitorConfig()` returns `{targetPoints: config.targetPrice,
-stopLossPoints: config.stopLossPrice, ...}` (`:113`) — broker GTT/bracket or
-`exitMonitor.ts` owns target/SL; the strategy itself only handles a
-**timeout** exit (`maxHoldTimeMinutes`, sells via `strategy.sellContract` —
-a plain limit-at-LTP order, not a bracket).
-**Config keys**: `enabled`, `pointsThreshold`, `accelerationThreshold`,
-`numberOfDatapointsReceived`, `quantity`, `targetPrice`, `stopLossPrice`,
-`maxHoldTimeMinutes`, `logEnabled`.
+### RateOfChangeStrategy (removed 2026-12-09)
+Removed in favour of `ExpiryRocStrategy` (blocks `ExpiryRoc-NIFTY` / `ExpiryRoc-SENSEX`, a time-window move trigger on the Expiry cycle engine). The velocity / acceleration entry over `niftyQuoteHistory` is gone with it.
 
 ### GapStrategy (`GapStrategy.ts`)
 **Entry**: single decision per day, only within a 09:10–09:25 window

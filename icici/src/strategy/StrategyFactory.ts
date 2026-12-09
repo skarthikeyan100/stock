@@ -1,7 +1,6 @@
 import Log from '../util/Log';
 import { Strategy } from './strategy';
 import SentimentStrategy from './SentimentStrategy';
-import RateOfChangeStrategy from './RateOfChangeStrategy';
 import GapStrategy from './GapStrategy';
 import RuleBasedStrategy from './RuleBasedStrategy';
 import GoodMorningStrategy from './GoodMorningStrategy';
@@ -33,7 +32,6 @@ import { expandRuleBasedConfig, expandStrategyInstances } from '../util/strategy
 
 const STRATEGY_REGISTRY = new Map<string, new (userId?: string) => Strategy>();
 STRATEGY_REGISTRY.set('SentimentStrategy', SentimentStrategy);
-STRATEGY_REGISTRY.set('RateOfChangeStrategy', RateOfChangeStrategy);
 STRATEGY_REGISTRY.set('GapStrategy', GapStrategy);
 STRATEGY_REGISTRY.set('RuleBasedStrategy', RuleBasedStrategy);
 STRATEGY_REGISTRY.set('GoodMorningStrategy', GoodMorningStrategy);
