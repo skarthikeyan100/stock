@@ -43,16 +43,16 @@ export function round2(n: number): number {
 // result of a CSV is serialized (v8, lossless for numbers and strings) under a key built from the
 // file's resolved path, size and mtime, so a changed CSV gets a new key. Unset = parse every time.
 // Only the loaders below use it; results are identical with or without the cache.
-function tickCacheFile(filePath: string): string | null {
+function tickCacheFile(filePath: string, salt = ''): string | null {
     const dir = process.env.BACKTEST_TICK_CACHE_DIR;
     if (!dir) return null;
     const st = fs.statSync(filePath);
-    const key = crypto.createHash('sha1').update(`${path.resolve(filePath)}|${st.size}|${st.mtimeMs}`).digest('hex');
+    const key = crypto.createHash('sha1').update(`${path.resolve(filePath)}|${st.size}|${st.mtimeMs}${salt}`).digest('hex');
     return path.join(dir, key + '.v8');
 }
 
-function withTickCache<T>(filePath: string, build: () => T): T {
-    const cacheFile = tickCacheFile(filePath);
+function withTickCache<T>(filePath: string, build: () => T, salt = ''): T {
+    const cacheFile = tickCacheFile(filePath, salt);
     if (!cacheFile) return build();
     if (fs.existsSync(cacheFile)) return v8.deserialize(fs.readFileSync(cacheFile));
     const value = build();
@@ -100,6 +100,30 @@ export function loadNiftyOptionTicks(filePath: string): OptionTick[] {
         ticks.sort((a, b) => a.ltt - b.ltt);
         return ticks;
     });
+}
+
+// The same two loaders for any index (SENSEX); the cache key carries the index so it never meets the NIFTY entries of the same file.
+export function loadIndexTicks(filePath: string, index: string): NiftyTick[] {
+    if (index === 'NIFTY') return loadNiftyTicks(filePath);
+    return withTickCache(filePath, () => {
+        const records: any[] = parse(fs.readFileSync(filePath, 'utf-8'), { columns: true, skip_empty_lines: true, trim: true });
+        const ticks = records.filter((r) => r.index === index).map((r) => ({ ltp: Number(r.ltp), ltt: Number(r.ltt) * 1000 }));
+        ticks.sort((a, b) => a.ltt - b.ltt);
+        return ticks;
+    }, `|${index}|index`);
+}
+
+export function loadIndexOptionTicks(filePath: string, index: string): OptionTick[] {
+    if (index === 'NIFTY') return loadNiftyOptionTicks(filePath);
+    return withTickCache(filePath, () => {
+        const lines = fs.readFileSync(filePath, 'utf-8').split('\n');
+        const keep = [lines[0]];
+        for (let i = 1; i < lines.length; i++) if (lines[i].includes(`,"${index}",`)) keep.push(lines[i]);
+        const records: any[] = parse(keep.join('\n'), { columns: true, skip_empty_lines: true, trim: true });
+        const ticks = records.map((r) => ({ strike: Number(r.strike), optionType: r.optionType as 'CE' | 'PE', tsym: r.tsym as string, ltp: Number(r.ltp), ltt: Number(r.ltt) * 1000 }));
+        ticks.sort((a, b) => a.ltt - b.ltt);
+        return ticks;
+    }, `|${index}|option`);
 }
 
 // --- Synthetic contract directory (no live broker involved) ---
