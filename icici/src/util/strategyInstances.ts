@@ -10,7 +10,7 @@ import { investmentForBroker } from '../prism/configVocabulary';
 export const MULTI_BROKER_TYPES: readonly string[] = [
     'BulkPcrStrategy', 'BulkPcrAutoStartStrategy', 'HourlyStrategy', 'ButterflyStrategy',
     'TopStockOptionsOpeningGapStrategy', 'RecommendationStrategy', 'NiftyChangeStrategy', 'MomentumAtFixedTimeStrategy', 'OptimizedTradeStrategy',
-    'NextWeekStrategy', 'BreakoutStrategy', 'GammaBurstStrategy', 'ExpiryStrategy', 'HighLowStrategy',
+    'NextWeekStrategy', 'BreakoutStrategy', 'GammaBurstStrategy', 'ExpiryStrategy', 'ExpiryRocStrategy', 'HighLowStrategy',
     'FrontendStrategy', // no brokers at all: never expanded
 ];
 

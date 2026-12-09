@@ -367,7 +367,7 @@ export function validateConfigFile(parsed: any): string[] {
         const requiredByType: Record<string, string[]> = { HourlyStrategy: ['quantity'], ButterflyStrategy: ['quantity', 'targetPoints', 'stopLossPoints'], SimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'priceDiff'], DoubledSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'priceDiff'], ScaledHedgedStrategy: ['initialQuantity', 'maxInvestment', 'priceDiff'] };
         // Strategies that take their target and stop from the global exits: each must be set in the block or in settings (a value or 'none').
         // An absent key is refused rather than read as "no stop" (strategies/exitRules.ts).
-        if (s.type === 'RuleBasedStrategy' || s.type === 'MomentumAtFixedTimeStrategy' || s.type === 'OptimizedTradeStrategy' || s.type === 'NextWeekStrategy' || s.type === 'BreakoutStrategy' || s.type === 'HighLowStrategy' || s.type === 'ExpiryStrategy') {
+        if (s.type === 'RuleBasedStrategy' || s.type === 'MomentumAtFixedTimeStrategy' || s.type === 'OptimizedTradeStrategy' || s.type === 'NextWeekStrategy' || s.type === 'BreakoutStrategy' || s.type === 'HighLowStrategy' || (s.type === 'ExpiryStrategy' || s.type === 'ExpiryRocStrategy')) {
             for (const key of ['target', 'stopLoss', ...(s.type === 'RuleBasedStrategy' ? ['maxHoldTimeMinutes'] : [])]) {
                 const set = (o: any) => o?.[key] !== undefined && o?.[key] !== null;
                 if (!set(s) && !set(parsed.settings)) errors.push(`${s.type}.${key} is not set in the block or in settings (give a value, or 'none')`);
@@ -422,7 +422,7 @@ export function validateConfigFile(parsed: any): string[] {
                 if (typeof v === 'string' && v.trim().toLowerCase() === 'none') errors.push(`${s.type}.${key} must not be 'none' (the strategy needs both a target and a stop)`);
             }
         }
-        if (s.type === 'ExpiryStrategy') {
+        if ((s.type === 'ExpiryStrategy' || s.type === 'ExpiryRocStrategy')) {
             if (s.entryEndTime !== undefined && (typeof s.entryEndTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(s.entryEndTime))) errors.push(`${s.type}.entryEndTime must be HH:mm (got ${JSON.stringify(s.entryEndTime)})`);
             // Sized from the rupee budget per broker, never a fixed quantity. It re-enters on every target / stop / drift, so it needs a real target AND stop.
             if (s.quantity !== undefined) errors.push(`${s.type}.quantity is not used - size with maxInvestment (per broker)`);
@@ -430,12 +430,15 @@ export function validateConfigFile(parsed: any): string[] {
             if (s.right !== 'CE' && s.right !== 'PE') errors.push(`${s.type}.right must be CE or PE (got ${JSON.stringify(s.right)})`);
             if (!isNum(s.driftPoints) || !(s.driftPoints > 0)) errors.push(`${s.type}.driftPoints must be a positive number of option points (got ${JSON.stringify(s.driftPoints)})`);
             if (s.index !== undefined && s.index !== 'NIFTY' && s.index !== 'SENSEX') errors.push(`${s.type}.index must be NIFTY or SENSEX (got ${JSON.stringify(s.index)})`);
+            if (s.type === 'ExpiryRocStrategy') {
+                for (const key of ['rocSeconds', 'rocThreshold']) if (!isNum(s[key]) || !(s[key] > 0)) errors.push(`${s.type}.${key} must be a positive number (got ${JSON.stringify(s[key])})`);
+            }
             for (const key of ['target', 'stopLoss']) {
                 const v = s[key] !== undefined && s[key] !== null ? s[key] : parsed.settings?.[key];
                 if (typeof v === 'string' && v.trim().toLowerCase() === 'none') errors.push(`${s.type}.${key} must not be 'none' (the strategy needs both a target and a stop)`);
             }
         }
-        if (s.type === 'ExpiryStrategy' && s.maxProfitableTrades !== undefined && s.maxProfitableTrades !== null && !(isNum(s.maxProfitableTrades) && Number.isInteger(s.maxProfitableTrades) && s.maxProfitableTrades >= -1)) {
+        if ((s.type === 'ExpiryStrategy' || s.type === 'ExpiryRocStrategy') && s.maxProfitableTrades !== undefined && s.maxProfitableTrades !== null && !(isNum(s.maxProfitableTrades) && Number.isInteger(s.maxProfitableTrades) && s.maxProfitableTrades >= -1)) {
             errors.push(`${s.type}.maxProfitableTrades must be a positive whole number, or -1 / 0 for no limit (got ${JSON.stringify(s.maxProfitableTrades)})`);
         }
         if (s.type === 'GammaBurstStrategy') {
@@ -458,7 +461,7 @@ export function validateConfigFile(parsed: any): string[] {
         }
         // maxProfit is an AMOUNT in rupees for SimpleContinuous (the other strategies' maxProfit is a percent of maxInvestment): a '%' string
         // or a non-positive number is rejected, and the key is required (no default in code).
-        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy' || s.type === 'ExpiryStrategy') && s.maxProfit !== undefined && !(typeof s.maxProfit === 'number' && Number.isFinite(s.maxProfit) && s.maxProfit > 0)) {
+        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy' || (s.type === 'ExpiryStrategy' || s.type === 'ExpiryRocStrategy')) && s.maxProfit !== undefined && !(typeof s.maxProfit === 'number' && Number.isFinite(s.maxProfit) && s.maxProfit > 0)) {
             errors.push(`${s.type}.maxProfit must be a positive number of rupees, not a percent (got ${JSON.stringify(s.maxProfit)})`);
         }
         // (ExpiryStrategy: the block's maxProfit is the rupee cap the global monitor uses instead of settings.maxProfit; optional there.)

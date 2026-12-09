@@ -14,11 +14,11 @@ import { MOCK_BROKER } from '../constants';
 import { exitDistance, exitRulesFrom, ExitRules } from './exitRules';
 import { ExBroker, ExState, MAX_ENTRY_RETRIES, PENDING_MAX_AGE_MS, Right, atmStrike, drifted } from './expiryCycle';
 
-// BACKTEST CLONE of ExpiryStrategy (not registered in StrategyFactory / config validation; ExpiryStrategy is untouched). Entry is a rate-of-change
-// trigger instead of PCR + order-book surplus: when the block's index (SENSEX) moves by more than `rocThreshold` index points over the last
+// Rate-of-change variant of ExpiryStrategy (same cycle engine, ExpiryStrategy itself is untouched). Entry is a rate-of-change
+// trigger instead of PCR + order-book surplus: when the block's index (NIFTY or SENSEX) moves by more than `rocThreshold` index points over the last
 // `rocSeconds` seconds, buy the ATM option of the move's direction (up CE, down PE) at the best bid. After any exit (target, stop, lock) the next
 // entry needs a fresh trigger measured only on ticks after that exit. The stop is a plain stop (no signal gate). Config: rocSeconds, rocThreshold,
-// maxInvestment, target, stopLoss, driftPoints, index (SENSEX), brokers.
+// maxInvestment, target, stopLoss, driftPoints, index (NIFTY | SENSEX), brokers. The tick history is in memory: after a restart a trigger needs rocSeconds of fresh ticks.
 const SIGNAL_CHECK_MS = 0; // the rate-of-change signal is cheap: read on every tick
 const HARD_STOP_MULTIPLE = 2;
 const ADOPT_CHECK_MS = 60_000; // how often an unknown-outcome entry is looked for at the broker

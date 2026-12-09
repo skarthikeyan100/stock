@@ -30,7 +30,7 @@ const OWN_MAX_PROFIT = new Set([
 ]);
 // Strategy types whose block `maxProfit` is an AMOUNT IN RUPEES (per broker, same unit as the global cap): it replaces settings.maxProfit for that
 // block. For every other type a numeric block maxProfit is a percent of maxInvestment (configValidation), never read here as rupees.
-const RUPEE_BLOCK_MAX_PROFIT = new Set(['ExpiryStrategy']);
+const RUPEE_BLOCK_MAX_PROFIT = new Set(['ExpiryStrategy', 'ExpiryRocStrategy']);
 // Cap of one instance in rupees: the block's own positive number when the type takes a rupee block value, else settings.maxProfit (through
 // effectiveMaxProfit). A '%' string, 0, a negative or a non-number block value is not a rupee cap: the global value applies, as before.
 export function capForBlock(cfg: { type?: string; maxProfit?: unknown } | undefined | null): number {

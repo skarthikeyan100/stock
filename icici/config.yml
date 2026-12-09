@@ -501,6 +501,32 @@ strategies:
     index: SENSEX
     brokers:
       - paper
+  - type: ExpiryRocStrategy
+    enabled: false
+    userId: ExpiryRoc-NIFTY
+    right: CE
+    rocSeconds: 60
+    rocThreshold: 12
+    maxInvestment: 200000
+    target: 5
+    stopLoss: 10
+    driftPoints: 10
+    index: NIFTY
+    brokers:
+      - paper
+  - type: ExpiryRocStrategy
+    enabled: false
+    userId: ExpiryRoc-SENSEX
+    right: CE
+    rocSeconds: 60
+    rocThreshold: 20
+    maxInvestment: 200000
+    target: 25
+    stopLoss: 50
+    driftPoints: 10
+    index: SENSEX
+    brokers:
+      - paper
   - type: SimpleContinuousStrategy
     enabled: false
     brokers:
