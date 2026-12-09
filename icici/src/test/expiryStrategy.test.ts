@@ -57,13 +57,16 @@ const trade = (s: any, tsym: string, action: 'Buy' | 'Sell', price: number, brok
 
 const files: string[] = [];
 let timeOpen = true; // stands in for the TimeWindow (Strategy.isTimeInRange, 10:00-15:00)
-function make(userId: string, extra: any = {}): any {
+// Unless `realFirst`, the signals favour cfg.right for the FIRST entry only, so a case starts on a known side.
+function make(userId: string, extra: any = {}, realFirst = false): any {
     const cfg: any = { type: 'ExpiryStrategy', userId, right: 'CE', maxInvestment: 6600, target: 10, stopLoss: 10, driftPoints: 10, brokers: ['kite'], index: 'NIFTY', ...extra };
     const s: any = new ExpiryStrategy(userId);
     s.enabled = true;
     s.momentum.readDepth = async (_s: any, tokens: string[]) => new Map(tokens.map((t) => [t, { tbq: signal && t.startsWith(signal) ? 200 : 50, tsq: 100 }]));
     s.isTimeInRange = () => timeOpen;
     s.cfg = () => cfg;
+    const real = s.readSignal.bind(s);
+    s.readSignal = async () => (!realFirst && Object.values<any>(s.state.ex?.brokers ?? {}).some((b) => b.pending?.reason === 'first entry') ? (s.signalAt.clear(), { side: cfg.right, text: 'test' }) : real());
     s.setting = (key: string) => settingFor(cfg, settings, key);
     const file = `/tmp/expiry-test-${userId}-${process.pid}.json`;
     files.push(file);
@@ -232,6 +235,7 @@ function make(userId: string, extra: any = {}): any {
 
     console.log('  unfilled entry is retried (twice), then given up');
     calls = [];
+    signal = 'CE'; // the retries pick the side again
     s = make('EX-retry');
     await nifty(s);
     const cancelled = (id: string) => s.onOrderCancelled({ action: 'Buy', tradingSymbol: 'NIFTY23500CE', broker: 'kite', orderId: id, reason: 'cancelled' });
@@ -239,12 +243,14 @@ function make(userId: string, extra: any = {}): any {
     await nifty(s);
     assert(buys().length === 2, 'cancelled with nothing filled: the same buy is tried again (1/2)');
     await cancelled('B2');
+    s.signalAt.clear();
     await nifty(s);
     assert(buys().length === 3, 'again (2/2)');
     await cancelled('B3');
     await nifty(s);
     await nifty(s);
     assert(buys().length === 3, 'then no further entry');
+    signal = 'PE';
 
     console.log('  brokers act independently (kite and ant)');
     calls = [];
@@ -258,6 +264,31 @@ function make(userId: string, extra: any = {}): any {
     assert(buys().length === 3 && buys()[2].args[6] === 'kite' && buys()[2].args[1] === 'NIFTY23500PE', 'kite stopped: kite alone flips to PE');
     assert(!s.state.ex.brokers.ant.pending && s.state.legs.ant.soldQty === 0, 'ant is untouched (still holding its CE)');
 
+    console.log('  first entry: the side comes from PCR and the order-book surplus, not from `right`');
+    calls = []; signal = null;
+    s = make('EX-pick', {}, true);
+    await nifty(s);
+    assert(buys().length === 0, 'no agreed signal: nothing bought');
+    signal = 'PE'; s.signalAt.clear();
+    await nifty(s);
+    assert(buys().length === 1 && resolves()[0].right === 'PE', `right CE but the signals say PE: PE bought (got ${JSON.stringify(resolves())})`);
+    await s.cancelEntry(s.state.legs.kite, 'test');
+    signal = 'CE'; s.signalAt.clear();
+    await nifty(s);
+    await nifty(s);
+    assert(buys().length === 2 && resolves()[1].right === 'CE', `an unfilled first entry is retried on the side the signals favour then (got ${JSON.stringify(resolves()[1])})`);
+
+    console.log('  maxProfitableTrades: no new buy once net profitable trades reach it; -1 = no limit');
+    for (const [limit, expected] of [[1, 1], [-1, 2]]) {
+        calls = []; signal = 'PE';
+        s = make(`EX-max${limit}`, { maxProfitableTrades: limit });
+        await nifty(s);
+        await trade(s, 'NIFTY23500CE', 'Buy', 100, 'B1');
+        await trade(s, 'NIFTY23500CE', 'Sell', 110, 'S1');
+        await nifty(s);
+        assert(buys().length === expected, `maxProfitableTrades ${limit}: ${expected} buy(s) after one winning trade (got ${buys().length})`);
+    }
+
     console.log('  a disabled strategy does nothing');
     calls = [];
     s = make('EX-off');
@@ -267,9 +298,6 @@ function make(userId: string, extra: any = {}): any {
 
     console.log('  bad config');
     calls = [];
-    s = make('EX-badright', { right: 'XX' });
-    await nifty(s);
-    assert(buys().length === 0, 'right XX: nothing bought');
     s = make('EX-notarget', { target: 'none' });
     await nifty(s);
     assert(buys().length === 0, "target 'none': nothing bought");

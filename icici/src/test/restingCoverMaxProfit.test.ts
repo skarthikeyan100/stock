@@ -2,7 +2,7 @@
  * Max-profit totals value quantity covered by a resting limit sell at no more than that price (live 2026-11-26 10:00:31, SimpleContinuous kite: 455 @194.95
  * resting at 204.95 was valued at LTP 206.45, tripped on 5233 and booked only 4550 of a 5000 cap):
  *   - restingCover helpers (excess, shortfall, partial fills, state files without the record, reconcile with / without a stored price)
- *   - SimpleContinuous, ScaledHedged, ExperimentalScaled: no false trip; uncovered quantity still counts at the LTP; CE and PE; several legs;
+ *   - SimpleContinuous, ScaledHedged: no false trip; uncovered quantity still counts at the LTP; CE and PE; several legs;
  *     placement in flight; clamped placement; restart / adopted legs; an already-tripped latch stays
  *   - the global and combined monitors: pending sells and a Kite GTT target cap the total; no price = LTP; a fill between the reads is not counted twice
  * Run: npx tsc, then: node ./dist/test/restingCoverMaxProfit.test.js
@@ -10,7 +10,6 @@
 import OrderClient from '../processes/strategies/OrderClient';
 import SimpleContinuousStrategy from '../strategy/SimpleContinuousStrategy';
 import ScaledHedgedStrategy from '../strategy/ScaledHedgedStrategy';
-import ExperimentalScaledStrategy from '../strategy/ExperimentalScaledStrategy';
 import { restingExcess, legRestingSells, noteRestingPlaced, noteRestingFilled, restingFromPending } from '../strategy/restingCover';
 import { checkOne } from '../processes/strategies/globalMaxProfit';
 import { combinedPnl } from '../processes/strategies/combinedMaxProfit';
@@ -99,7 +98,7 @@ const near = (a: number, b: number) => Math.abs(a - b) < 0.01;
         assert(restingFromPending({ qty: 100, soldQty: 0, sellQty: 0, sellPrice: 0 }, [{ quantity: 100 }]).length === 0, 'reconcile: adopted leg with an unpriced order stays uncovered');
     }
 
-    for (const Cls of [SimpleContinuousStrategy, ScaledHedgedStrategy, ExperimentalScaledStrategy] as any[]) {
+    for (const Cls of [SimpleContinuousStrategy, ScaledHedgedStrategy] as any[]) {
         console.log(`\n=== ${Cls.name} ===`);
         calls = []; pendingSells = {}; sellGate = null; placedQuantity = undefined; openTrades = [];
 

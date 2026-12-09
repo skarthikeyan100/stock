@@ -1,6 +1,6 @@
 /**
  * A root buy whose outcome is unknown keeps its persisted record, so a restart or reset cannot buy a second root: the record is settled against
- * the broker later. SimpleContinuous, ScaledHedged and ExperimentalScaled, against a stubbed OrderClient (no broker).
+ * the broker later. SimpleContinuous, ScaledHedged, against a stubbed OrderClient (no broker).
  * Run: npx tsc, then: node ./dist/test/pendingRootKept.test.js
  */
 import fs from 'fs';
@@ -8,7 +8,6 @@ import OrderClient from '../processes/strategies/OrderClient';
 import AntContractMaster from '../ant/AntContractMaster';
 import SimpleContinuousStrategy from '../strategy/SimpleContinuousStrategy';
 import ScaledHedgedStrategy from '../strategy/ScaledHedgedStrategy';
-import ExperimentalScaledStrategy from '../strategy/ExperimentalScaledStrategy';
 import configService from '../prism/ConfigService';
 import { settingFor } from '../prism/configVocabulary';
 (configService.getConfig().settings as any).eodCloseTime = '23:59';
@@ -46,7 +45,7 @@ function make(Strategy: any) {
     s.watch = () => {}; s.unwatch = () => {}; s.isEod = () => false; s.ensureLoaded = () => {};
     s.setPair = function (pair: any) { this.state.pair = pair; };
     s.placeSell = async () => {};
-    s.isTimeInRange = () => true; s.direction = async () => 'CE';
+    s.isTimeInRange = () => true; s.selection.getCachedDirectionByPcr = async () => 'CE';
     s.state = { day: 'x', legs: {}, seq: 0, pnlStarted: true, realizedPnl: 0, profitTripped: false };
     s.lastNiftyLtp = 23900;
     return s;
@@ -54,7 +53,7 @@ function make(Strategy: any) {
 const stored = (s: any) => JSON.parse(fs.readFileSync(s.stateFile(), 'utf8'));
 
 (async () => {
-    for (const Strategy of [SimpleContinuousStrategy, ScaledHedgedStrategy, ExperimentalScaledStrategy]) {
+    for (const Strategy of [SimpleContinuousStrategy, ScaledHedgedStrategy]) {
         console.log(Strategy.name);
         buys = 0;
         buyError = 'order IPC request timed out';

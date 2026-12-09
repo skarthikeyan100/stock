@@ -17,7 +17,7 @@ NEW_ROOT = 'No re-buy of CE. PCR picks a new root.'
 SKIP = 'Not reached: CE was sold at the 2× hard stop (scenario 3).'
 WAIT = 'No buy: PE is already open. The next-step hedge waits until PE closes.'
 
-headers = ['DoubledSimple', 'SimpleContinuous', 'ScaledHedged', 'ExperimentalScaled', 'Expiry-NIFTY']
+headers = ['DoubledSimple', 'SimpleContinuous', 'ScaledHedged', 'Expiry-NIFTY']
 # one row per scenario 1-7 (sheet rows 2-8)
 rows = [
     [NEW_ROOT, NEW_ROOT, NEW_ROOT, NEW_ROOT,

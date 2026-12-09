@@ -4,13 +4,14 @@ import OrderClient from '../processes/strategies/OrderClient';
 import { roundToTick } from '../util/tick';
 import { localDayKey } from './dayKey';
 import { CandleEntryStrategy } from './CandleEntryStrategy';
-import { createStatsBuilder } from '../processes/strategies/niftyStatsBuilder';
+import { Candle, sessionOpenOf } from './Candles';
+import ContractSelection, { DEFAULT_BODY_DOMINANCE, DEFAULT_CLOSE_LOCATION, MIN_BREAKOUT_POINTS, HighLowSide } from './ContractSelection';
 import { isPastTime } from '../util/marketHours';
 import { entryStartTime, isBeforeEntryStart } from '../util/entryStart';
 import { investmentForBroker } from '../prism/configVocabulary';
 import { INDEX_LOT_SIZE } from '../constants';
 
-// HighLow: two consecutive NIFTY candles of `candleMinutes` (default 10; c1 then c2, 09:15 grid: 09:15-09:25, 09:25-09:35, ... for 10; built from the index ticks).
+// HighLow: two consecutive NIFTY candles of `candleMinutes` (default 10; c1 then c2, 09:15 grid: 09:15-09:25, 09:25-09:35, ... for 10; read from the candle service, Candles.ts).
 //   c2.close >= c1.high + 10  -> buy CE (c2 closes outside c1's range, above its high, by at least 10 index points)
 //   c2.close <= c1.low - 10   -> buy PE (c2 closes outside c1's range, below its low, by at least 10 index points)
 //   anything else (c2 closes inside c1's range, or outside it by less than 10 points) -> no trade.
@@ -19,9 +20,8 @@ import { INDEX_LOT_SIZE } from '../constants';
 // Exit (checkpointTrail.ts; needs 2+ whole lots): stopLoss on ticks for the whole leg. `target` is the CHECKPOINT: when a 5-minute candle of the option
 //   closes at or above buy + target, half the lots sell at market and the stop of the rest moves to that close - 2; the rest exits at buy + 1.5 x target
 //   (second target) or at the new stop. Below 2 lots: a plain target + stop.
-// A changed `candleMinutes` (config hot-reload) restarts the candle building at once: the first candle after it never pairs with an older one,
-//   so candles of different lengths are never compared.
-// Candles are kept in memory only (nothing in Mongo), so a restart starts the pairing again: the first candle after it never pairs with an older one.
+// Candles come only from the data service (no fallback): a candle with a missing minute, or a service that cannot be read, means no trade. A
+//   changed `candleMinutes` applies from the next candle close; after a restart the service still has the day's earlier candles.
 //
 // Config (config.yml):
 //   quantity: 130            - units per broker (whole lots)   -- exactly ONE of quantity / maxInvestment
@@ -34,76 +34,24 @@ import { INDEX_LOT_SIZE } from '../constants';
 //                              PE c2.high < c1.high and c2.low < c1.low and c2.close < c1.close. bodyDominance / closeLocation still apply (absent = false; not a boolean = ALERT + false)
 //   confirmCandle: false     - true = false-breakout check: a signal on c2 is held and the NEXT candle c3 must still close beyond c1's extreme
 //                              (CE c3.close > c1.high, PE c3.close < c1.low); then the entry goes out at c3's close. A c3 that closes back inside
-//                              c1's range cancels the signal. Held in memory only (a restart / candleMinutes change / new day drops it).
+//                              c1's range cancels the signal. Held in memory only (a restart / new day drops it).
 //   lastEntryTime: '15:00'   - no entry at or after this time
 //   index: NIFTY, brokers: [paper]
 const DEFAULT_CANDLE_MINUTES = 10;
-export const DEFAULT_BODY_DOMINANCE = 60;
-export const DEFAULT_CLOSE_LOCATION = 70;
 const MAX_CANDLE_MINUTES = 375; // the whole 09:15-15:30 session
 const SESSION_OPEN_SECONDS = 9 * 3600 + 15 * 60;
 const SESSION_CLOSE_SECONDS = 15 * 3600 + 30 * 60;
 const LATE_CANDLE_SECONDS = 30;
-const PARTIAL_CANDLE_SECONDS = 30;
-
-export interface Ohlc { open: number; high: number; low: number; close: number }
-export type HighLowSide = 'CE' | 'PE';
-
-export const MIN_BREAKOUT_POINTS = 10; // c2's close must be outside c1's range by at least this many index points
-
-// The whole signal: c2's close at least MIN_BREAKOUT_POINTS above c1's high = CE; at least that far below c1's low = PE.
-export function highLowSignal(c1: Pick<Ohlc, 'high' | 'low'>, c2: Pick<Ohlc, 'close'>): HighLowSide | undefined {
-    const vals = [c1.high, c1.low, c2.close];
-    if (!vals.every((v) => Number.isFinite(v))) return undefined;
-    const eps = 1e-9; // float noise on prices like 25360.85 + 10
-    if (c2.close - c1.high >= MIN_BREAKOUT_POINTS - eps) return 'CE';
-    if (c1.low - c2.close >= MIN_BREAKOUT_POINTS - eps) return 'PE';
-    return undefined;
-}
-
-// c2 quality filters on top of the signal. R2 = H2 - L2 (R2 <= 0 or a non-numeric candle: not ok). Returns a reason when c2 fails, else undefined.
-export function c2QualityFailure(c2: Ohlc, side: HighLowSide, bodyDominance: number, closeLocation: number): string | undefined {
-    const vals = [c2.open, c2.high, c2.low, c2.close];
-    if (!vals.every((v) => Number.isFinite(v))) return 'c2 has no complete open/high/low/close';
-    const r2 = c2.high - c2.low;
-    if (!(r2 > 0)) return 'c2 has no range (H2 = L2)';
-    const eps = 1e-9;
-    const body = (side === 'CE' ? c2.close - c2.open : c2.open - c2.close) / r2 * 100;
-    if (!(body > bodyDominance + eps)) return `c2 body dominance ${body.toFixed(1)}% is not above ${bodyDominance}%`;
-    const clv = (c2.close - c2.low) / r2 * 100;
-    if (side === 'CE' && clv < closeLocation - eps) return `c2 close location ${clv.toFixed(1)}% is below ${closeLocation}% (CE)`;
-    if (side === 'PE' && clv > 100 - closeLocation + eps) return `c2 close location ${clv.toFixed(1)}% is above ${100 - closeLocation}% (PE)`;
-    return undefined;
-}
-
-// Candle-structure signal: CE = higher high, higher low and higher close than c1; PE = lower high, lower low and lower close.
-export function higherHighLowSignal(c1: Pick<Ohlc, 'high' | 'low' | 'close'>, c2: Pick<Ohlc, 'high' | 'low' | 'close'>): HighLowSide | undefined {
-    if (![c1.high, c1.low, c1.close, c2.high, c2.low, c2.close].every((v) => Number.isFinite(v))) return undefined;
-    if (c2.high > c1.high && c2.low > c1.low && c2.close > c1.close) return 'CE';
-    if (c2.high < c1.high && c2.low < c1.low && c2.close < c1.close) return 'PE';
-    return undefined;
-}
-
-// The confirmation candle c3 still closes beyond c1's extreme (it did not fall back inside c1's range).
-export function breakoutConfirmed(c1: Pick<Ohlc, 'high' | 'low'>, c3: Pick<Ohlc, 'close'>, side: HighLowSide): boolean {
-    if (![c1.high, c1.low, c3.close].every((v) => Number.isFinite(v))) return false;
-    return side === 'CE' ? c3.close > c1.high : c3.close < c1.low;
-}
+const CANDLE_WAIT_MS = 8000; // how long a just-closed candle is waited for from the candle service
 
 export default class HighLowStrategy extends CandleEntryStrategy {
     protected readonly logTag = `HighLow:${this.userId}`;
     protected readonly strategyType = 'HighLowStrategy';
-    private builder: ReturnType<typeof createStatsBuilder> | null = null;
-    private bucketSeconds = DEFAULT_CANDLE_MINUTES * 60;
-    private originSeconds = 0;
-    private candleMinutes = 0;
     private invalidMinutesAlerted: string | null = null;
     private invalidPctAlerted: string | null = null;
     private tradingDay: string | null = null;
-    private firstTickChecked = false;
-    private firstCandlePartial = false;
-    private firstCandleSeen = false;
-    private incompleteCandles = new Set<number>();
+    private handledCandle: string | null = null; // `<minutes>:<start>` of the last closed candle taken up
+    private selection = new ContractSelection(this);
     private invalidBoolAlerted: string | null = null;
     // confirmCandle: the signal held until the next candle closes (start = c2's start epoch seconds; c1 range is c1's at the time of the signal)
     private pendingConfirm: { side: HighLowSide; start: number; c1High: number; c1Low: number } | null = null;
@@ -157,24 +105,13 @@ export default class HighLowStrategy extends CandleEntryStrategy {
         return false;
     }
 
-    // (Re)builds the candle builder for `minutes` on today's 09:15 grid (origin = today's 09:15 epoch modulo the bucket, so any length stays on the grid).
-    private newBuilder(minutes: number, ltt: number, sod: number): void {
-        this.candleMinutes = minutes;
-        this.bucketSeconds = minutes * 60;
-        this.originSeconds = (ltt - sod + SESSION_OPEN_SECONDS) % this.bucketSeconds;
-        this.builder = createStatsBuilder(this.bucketSeconds, { aligned: true, originSeconds: this.originSeconds });
-    }
-
     private newDay(today: string): void {
         this.tradingDay = today;
-        this.builder = null;
-        this.firstTickChecked = false;
-        this.firstCandlePartial = false;
-        this.firstCandleSeen = false;
-        this.incompleteCandles.clear();
+        this.handledCandle = null;
         this.pendingConfirm = null;
     }
 
+    // The first tick of a new candle takes up the one that just closed; it and the one before it come from the candle service.
     protected async onNiftyTick(quote: NiftyQuote): Promise<void> {
         const today = localDayKey();
         if (this.tradingDay !== today) this.newDay(today);
@@ -184,42 +121,39 @@ export default class HighLowStrategy extends CandleEntryStrategy {
         const sod = this.secondsOfDay(ltt);
         if (sod < SESSION_OPEN_SECONDS || sod >= SESSION_CLOSE_SECONDS) return;
         const minutes = this.configuredCandleMinutes();
-        if (!this.builder || minutes !== this.candleMinutes) {
-            if (this.builder) Log.log(`[${this.logTag}] candleMinutes ${this.candleMinutes} -> ${minutes}: candles restart, the first new candle will not trade`);
-            this.newBuilder(minutes, ltt, sod);
-            this.firstTickChecked = false;
-            this.firstCandlePartial = false;
-            this.firstCandleSeen = false;
-            this.incompleteCandles.clear();
+        const length = minutes * 60;
+        const open = sessionOpenOf(ltt);
+        const forming = ltt - (ltt - open) % length;
+        const start = forming - length;
+        const id = `${minutes}:${start}`;
+        if (start < open || this.handledCandle === id) return;
+        this.handledCandle = id; // synchronous: later ticks must not take the same candle up again
+        const late = ltt - forming;
+        const label = `${new Date(start * 1000).toTimeString().slice(0, 5)}-${new Date(forming * 1000).toTimeString().slice(0, 5)}`;
+        if (late > LATE_CANDLE_SECONDS) {
             this.pendingConfirm = null;
+            Log.log(`[${this.logTag}] candle ${label} -> no trade: closed ${late}s ago (more than ${LATE_CANDLE_SECONDS}s) - not traded late`);
+            return;
         }
-        if (!this.firstTickChecked) {
-            this.firstTickChecked = true;
-            const intoCandle = (ltt - this.originSeconds) % this.bucketSeconds;
-            this.firstCandlePartial = intoCandle > PARTIAL_CANDLE_SECONDS;
-            if (this.firstCandlePartial) Log.log(`[${this.logTag}] first tick ${intoCandle}s into its candle - that candle is incomplete and will not trade`);
+        let candles: Candle[];
+        try {
+            candles = await this.selection.candles.getClosedCandles('NIFTY', minutes, start, CANDLE_WAIT_MS);
+        } catch (e: any) {
+            this.pendingConfirm = null;
+            Log.log(`[${this.logTag}] ALERT: candle ${label} -> no trade: the candle service could not be read (${e?.message ?? e})`);
+            return;
         }
-        const update = this.builder!.record(ltp, ltt);
-        if (!update) return;
-        await this.onCandleClosed(update.oldStats, update.newStats, ltt, ltp);
+        if (!this.enabled || this.handledCandle !== id) return; // disabled or a newer candle while waiting
+        await this.onCandleClosed(candles.find((c) => c.start === start - length), candles.find((c) => c.start === start), start, length, label, ltp);
     }
 
-    private async onCandleClosed(c1: any, c2: any, tickLtt: number, niftyLtp: number): Promise<void> {
+    private async onCandleClosed(c1: Candle | undefined, c2: Candle | undefined, start: number, length: number, label: string, niftyLtp: number): Promise<void> {
         const today = localDayKey();
-        const partial = this.firstCandlePartial && !this.firstCandleSeen;
-        this.firstCandleSeen = true;
-        const start = Number(c2.candleTime);
-        if (partial) this.incompleteCandles.add(start);
-        const label = `${new Date(start * 1000).toTimeString().slice(0, 5)}-${new Date((start + this.bucketSeconds) * 1000).toTimeString().slice(0, 5)}`;
-        const c1text = c1 ? `c1 H ${c1.high} L ${c1.low}` : 'c1 none';
-        const head = `candle ${label} closed: C ${c2.close} | ${c1text}`;
+        const head = `candle ${label} closed: C ${c2?.close ?? 'n/a'} | ${c1 ? `c1 H ${c1.high} L ${c1.low}` : 'c1 none'}`;
         const skip = (why: string) => Log.log(`[${this.logTag}] ${head} -> no trade: ${why}`);
 
-        if (partial) return skip('incomplete candle (started mid-candle after a restart)');
-        if (!c1 || Number(c1.candleTime) + this.bucketSeconds !== start) return skip('c1 is not the immediately preceding candle of the same day');
-        if (this.incompleteCandles.has(Number(c1.candleTime))) return skip('c1 is an incomplete candle (started mid-candle after a restart)');
-        const late = tickLtt - (start + this.bucketSeconds);
-        if (late > LATE_CANDLE_SECONDS) return skip(`candle closed ${late}s ago (more than ${LATE_CANDLE_SECONDS}s) - not traded late`);
+        if (!c2 || !c2.complete) { this.pendingConfirm = null; return skip('the candle service has no complete candle for it'); }
+        if (!c1 || !c1.complete) { this.pendingConfirm = null; return skip('c1 (the immediately preceding candle of the same day) is missing or incomplete'); }
         if (isBeforeEntryStart()) return skip(`before settings.entryStartTime ${entryStartTime()} - no signal is taken or held`);
         // A held signal (confirmCandle): this candle is c3. It confirms when it follows the signal candle at once and still closes beyond c1's extreme.
         const pending = this.pendingConfirm;
@@ -227,21 +161,21 @@ export default class HighLowStrategy extends CandleEntryStrategy {
         let right: HighLowSide | undefined;
         let confirmed = false;
         if (pending && this.boolKey('confirmCandle')) {
-            if (pending.start + this.bucketSeconds !== start) return skip(`${pending.side} signal was held but this candle does not follow the signal candle`);
-            if (!breakoutConfirmed({ high: pending.c1High, low: pending.c1Low }, c2, pending.side)) {
+            if (pending.start + length !== start) return skip(`${pending.side} signal was held but this candle does not follow the signal candle`);
+            if (!ContractSelection.isBreakoutConfirmed({ high: pending.c1High, low: pending.c1Low }, c2, pending.side)) {
                 return skip(`${pending.side} signal NOT confirmed: C ${c2.close} closed back inside c1's range (c1 H ${pending.c1High} L ${pending.c1Low}) - false breakout`);
             }
             right = pending.side;
             confirmed = true;
         } else {
             if (this.boolKey('higherHighLow')) {
-                right = higherHighLowSignal(c1, c2);
+                right = ContractSelection.getDirectionByHigherHighLow(c1, c2);
                 if (!right) return skip(`c2 is not a higher-high/higher-low/higher-close (CE) or lower-high/lower-low/lower-close (PE) candle vs c1`);
             } else {
-                right = highLowSignal(c1, c2);
+                right = ContractSelection.getDirectionByBreakout(c1, c2);
                 if (!right) return skip(`c2 did not close outside c1's range by ${MIN_BREAKOUT_POINTS}+ points (above c1 high or below c1 low)`);
             }
-            const bad = c2QualityFailure(c2, right, this.pctKey('bodyDominance', DEFAULT_BODY_DOMINANCE), this.pctKey('closeLocation', DEFAULT_CLOSE_LOCATION));
+            const bad = ContractSelection.c2QualityFailure(c2, right, this.pctKey('bodyDominance', DEFAULT_BODY_DOMINANCE), this.pctKey('closeLocation', DEFAULT_CLOSE_LOCATION));
             if (bad) return skip(`${right} signal but ${bad}`);
         }
         const lastEntry = String((this.cfg() as any).lastEntryTime ?? '15:00');

@@ -29,7 +29,6 @@ const TOOLS = {
     SimpleContinuous: { js: 'SimpleContinuousBacktest', args: (c) => ['--allDays', c.one], parse: simple },
     DoubledSimpleContinuous: { js: 'DoubledSimpleContinuousBacktest', args: (c) => ['--allDays', c.one], parse: simple },
     ScaledHedged: { js: 'ScaledHedgedBacktest', args: (c) => ['--allDays', c.one, '--out', `${c.out}.html`], parse: scaled },
-    ExperimentalScaled: { js: 'ExperimentalScaledBacktest', args: (c) => ['--allDays', c.one, '--out', `${c.out}.html`], parse: scaled },
     Continuous: { js: 'ContinuousStrategyBacktest', args: files, parse: ledger },
     SupportResistance: { js: 'SupportResistanceStrategyBacktest', args: files, parse: ledger },
     HighLow: { js: 'HighLowBacktest', args: (c) => ['--allDays', c.one, '--day', c.day, '--out', `${c.out}.html`],

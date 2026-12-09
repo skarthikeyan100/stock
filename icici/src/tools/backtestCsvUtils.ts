@@ -228,7 +228,7 @@ export class BacktestOrderClient {
 
     // Market square-off through the chunked order path (LegBrokerOps.chunkedLegSell). Fills at the last
     // known tick, like sellContractBare. Without it ContinuousStrategy's exits throw "chunkedSquareOff is
-    // not a function" in replay and no leg ever closes. SimpleContinuous/ScaledHedged/ExperimentalScaled
+    // not a function" in replay and no leg ever closes. SimpleContinuous/ScaledHedged
     // backtests override it with the same behaviour.
     async chunkedSquareOff(_userId: string, p: { tradingSymbol: string; quantity: number }): Promise<{ quantity: number }> {
         let token: string | undefined;

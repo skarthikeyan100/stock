@@ -8,6 +8,7 @@ import { localDayKey } from './dayKey';
 import { investmentForBroker, resolveMaxInvestment } from '../prism/configVocabulary';
 import { LimitEntryStrategy, Leg } from './LimitEntryStrategy';
 import MomentumSignal from './MomentumSignal';
+import ContractSelection from './ContractSelection';
 import { minMovePoints } from './entryStop';
 import { exitDistance, exitRulesFrom, legacyExitKeysIn, ExitRules } from './exitRules';
 
@@ -46,7 +47,6 @@ import { exitDistance, exitRulesFrom, legacyExitKeysIn, ExitRules } from './exit
 //   brokers: [kite]
 const LATE_WINDOW_MINUTES = 5;
 const STRIKE_STEP = 50;
-const DEPTH_TIMEOUT_MS = 3000;
 
 export default class MomentumAtFixedTimeStrategy extends LimitEntryStrategy {
     // When this process came up (a static so a test can move it): slots before it are never fired.
@@ -56,6 +56,7 @@ export default class MomentumAtFixedTimeStrategy extends LimitEntryStrategy {
     private tradingDay: string | null = null;
     private seenToday = new Set<string>();
     private momentum = new MomentumSignal();
+    private selection = new ContractSelection(this, this.momentum);
     private lastLtp: number | null = null;
     private ups = 0;
     private downs = 0;
@@ -229,26 +230,19 @@ export default class MomentumAtFixedTimeStrategy extends LimitEntryStrategy {
         }
 
         // 1. Order-book surplus on the two candidate contracts (ANT tokens, depth feed).
-        const ceStrike = Math.ceil(ltp / STRIKE_STEP) * STRIKE_STEP;
-        const peStrike = Math.floor(ltp / STRIKE_STEP) * STRIKE_STEP;
-        const lookup = (strike: number, right: 'CE' | 'PE') => OrderClient.getInstance().resolveOptionContract(this.userId, { broker: 'ant', index: 'NIFTY', strike, right, skipNearestExpiryDay: expiryDayOverrideOf(this.cfg()) });
-        const [ce, pe] = await Promise.all([lookup(ceStrike, 'CE'), lookup(peStrike, 'PE')]).catch((e: any) => {
+        const book = await this.selection.getDirectionBySurplus('NIFTY', ltp, STRIKE_STEP, expiryDayOverrideOf(this.cfg())).catch((e: any) => {
             Log.log(`[${this.logTag}] ${timeStr}: contract lookup failed (${e?.message ?? e}) - not trading`);
             return null;
-        }) ?? [];
-        if (!ce || !pe) return;
-        const depth = await this.momentum.readDepth(this, [ce.token, pe.token], 'NFO', DEPTH_TIMEOUT_MS);
-        if (!depth) { Log.log(`[${this.logTag}] ${timeStr}: no order-book depth for CE ${ceStrike} / PE ${peStrike} - not trading`); return; }
-        const ceD = depth.get(ce.token)!;
-        const peD = depth.get(pe.token)!;
-        const ceSurplus = ceD.tbq - ceD.tsq;
-        const peSurplus = peD.tbq - peD.tsq;
-        const chosen = ceSurplus === peSurplus ? null : ceSurplus > peSurplus ? { right: 'CE' as const, strike: ceStrike, surplus: ceSurplus } : { right: 'PE' as const, strike: peStrike, surplus: peSurplus };
+        });
+        if (!book) return;
+        const { ceStrike, peStrike, ce: ceSurplus, pe: peSurplus } = book;
+        if (ceSurplus === null || peSurplus === null) { Log.log(`[${this.logTag}] ${timeStr}: no order-book depth for CE ${ceStrike} / PE ${peStrike} - not trading`); return; }
         const surplusText = `CE ${ceStrike} surplus ${ceSurplus} | PE ${peStrike} surplus ${peSurplus}`;
-        if (!chosen || !(chosen.surplus > 0)) {
+        if (!book.side) {
             Log.log(`[${this.logTag}] ${timeStr}: no positive surplus winner (${surplusText}) - not trading`);
             return;
         }
+        const chosen = { right: book.side, strike: book.side === 'CE' ? ceStrike : peStrike };
         const direction = chosen.right === 'CE' ? 'up' : 'down';
 
         // 2. The price move since the previous slot must match the direction.

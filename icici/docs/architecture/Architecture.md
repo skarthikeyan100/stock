@@ -166,7 +166,7 @@ Offline replay of stored ticks. No broker or live process is involved.
 | Tool | Strategy |
 |---|---|
 | `SimpleContinuousBacktest`, `DoubledSimpleContinuousBacktest` | same-named strategies |
-| `ScaledHedgedBacktest`, `ExperimentalScaledBacktest` (and `ProposedScaledBacktest`) | same-named; settings copied from the SimpleContinuous block |
+| `ScaledHedgedBacktest` (and `ProposedScaledBacktest`) | same-named; settings copied from the SimpleContinuous block |
 | `ContinuousStrategyBacktest`, `SupportResistanceStrategyBacktest` | same-named |
 | `HighLowBacktest` | HighLow, one day per run |
 | `RuleBlockBacktest` | the configured RuleBased block (`ruleBacktest/engine.ts` simulation, checked against the real class) |

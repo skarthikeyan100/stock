@@ -116,6 +116,8 @@ export interface State {
     endedSig?: string;
     // GammaBurstStrategy only: epoch ms when its last trade closed (the 1-minute wait before the next entry; durable across a restart).
     cycleEndedAt?: number;
+    // GammaBurst and Expiry (maxProfitableTrades): today's closed trades, `<broker>|<leg placedAt>` -> realized P&L. Outlives the leg, which the next cycle replaces.
+    tradePnl?: Record<string, number>;
 }
 
 export interface ResolvedEntry {
@@ -258,6 +260,9 @@ export abstract class LimitEntryStrategy extends Strategy {
     // True = a triggered stop is a limit sell at the stop price that rests until filled (restStop), not a market-priced close.
     protected stopRestsAtPrice(): boolean { return false; }
 
+    // True once the subclass's own last-entry time has passed: no further buy order is sent and a resting entry is cancelled. Exits are not affected.
+    protected entryWindowEnded(): boolean { return false; }
+
     // ---- helpers for subclasses ----
 
     protected legs(): Leg[] {
@@ -341,6 +346,26 @@ export abstract class LimitEntryStrategy extends Strategy {
         this.ensureLoaded();
         this.state.cycleEndedAt = at;
         this.save();
+    }
+
+    // Records the P&L of every fully sold leg. Keyed by the leg, so partial sells, a late fill that reopens it, or a repeat call stay one trade.
+    protected recordClosedTrades(): void {
+        this.ensureLoaded();
+        let changed = false;
+        for (const leg of this.legs()) {
+            if (!(leg.filledQty > 0) || leg.soldQty < leg.filledQty) continue;
+            const key = `${leg.broker}|${leg.placedAt}`;
+            const pnl = Math.round((leg.soldValue - leg.boughtValue) * 100) / 100;
+            const all = this.state.tradePnl ?? (this.state.tradePnl = {});
+            if (all[key] !== pnl) { all[key] = pnl; changed = true; }
+        }
+        if (changed) this.save();
+    }
+
+    // Today's profitable trades minus losing trades on one broker (a breakeven trade counts as neither).
+    protected netProfitableTrades(broker: string): number {
+        this.ensureLoaded();
+        return Object.entries(this.state.tradePnl ?? {}).filter(([k]) => k.startsWith(`${broker}|`)).reduce((sum, [, pnl]) => sum + Math.sign(pnl), 0);
     }
 
     // Records a cycle key as used without placing anything (a skipped or refused slot), so a restart cannot revive it.
@@ -682,6 +707,12 @@ export abstract class LimitEntryStrategy extends Strategy {
                     try {
                         for (let i = 0; i < sizes.length; i++) {
                             const chunkQty = sizes[i];
+                            // Checked at the last moment: resolving, pricing or an earlier part can run past the entry end.
+                            if (this.entryWindowEnded()) {
+                                Log.log(`[${this.logTag}] ${key} ${broker} ${contract.tsym}: the entry end time has passed - ${i === 0 ? 'no buy placed' : `parts ${i + 1}-${sizes.length} not placed`}`);
+                                if (i === 0) delete this.state.legs[broker];
+                                break;
+                            }
                             if (i > 0) { leg.qty += chunkQty; this.save(); } // counted before the order goes out: a fill can land before the call returns
                             try {
                                 const { orderId } = await OrderClient.getInstance().placeLimitBuyBare(this.userId, contract.tsym, contract.token, chunkQty, price, contract.exchange, broker as any);
@@ -1268,6 +1299,7 @@ export abstract class LimitEntryStrategy extends Strategy {
     private async housekeeping(): Promise<void> {
         const cfg = this.cfg() as any;
         const eod = isPastEodClose();
+        const ended = this.entryWindowEnded();
         const timeoutMinutes = this.entryTimeoutMinutes();
         const timeoutMs = timeoutMinutes > 0 ? timeoutMinutes * 60_000 : 0;
         const now = Date.now();
@@ -1289,8 +1321,8 @@ export abstract class LimitEntryStrategy extends Strategy {
                 await this.cancelEntry(leg, 'global max profit hit');
                 continue;
             }
-            if (entryOpen && (eod || (timeoutMs > 0 && now - leg.placedAt >= timeoutMs))) {
-                await this.cancelEntry(leg, eod ? 'end of day' : `unfilled after ${timeoutMinutes} min`);
+            if (entryOpen && (eod || ended || (timeoutMs > 0 && now - leg.placedAt >= timeoutMs))) {
+                await this.cancelEntry(leg, eod ? 'end of day' : ended ? 'entry end time' : `unfilled after ${timeoutMinutes} min`);
             }
             // Only once every share of the entry has arrived is the leg's size final: exit placement and the EOD close use it.
             // Exit placement and its top-up need only SOME fill (every filled share is protected as it arrives); the EOD close waits for the

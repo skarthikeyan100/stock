@@ -1131,7 +1131,10 @@ class OrderBookkeeping {
     // already guard against for their OWN config reads; this is the same
     // mistake, just inside the shared risk gate instead of a strategy's own
     // config lookup.
-    private static readonly CAPITAL_ONLY_EXEMPT_TYPES = ['ContinuousStrategy', 'SimpleContinuousStrategy', 'DoubledSimpleContinuousStrategy', 'ScaledHedgedStrategy', 'ExperimentalScaledStrategy', 'BulkPcrStrategy', 'HourlyStrategy', 'ExpiryStrategy'];
+    private static readonly CAPITAL_ONLY_EXEMPT_TYPES = ['ContinuousStrategy', 'SimpleContinuousStrategy', 'DoubledSimpleContinuousStrategy', 'ScaledHedgedStrategy', 'BulkPcrStrategy', 'HourlyStrategy', 'ExpiryStrategy',
+        // The other LimitEntryStrategy types: sized by their own maxInvestment / quantity and freeze-split like ExpiryStrategy, so the default
+        // 10-lot limit refused later parts (live 2026-12-08, GammaBurst-NIFTY part 7/7 at 136/10 lots).
+        'GammaBurstStrategy', 'HighLowStrategy', 'BreakoutStrategy', 'NextWeekStrategy', 'MomentumAtFixedTimeStrategy', 'NiftyChangeStrategy', 'OptimizedTradeStrategy', 'RecommendationStrategy'];
 
     private isCapitalOnlyExemptUser(user: string): boolean {
         const cfg = configService.getInstances().find((s) => (s.userId || s.type) === user);

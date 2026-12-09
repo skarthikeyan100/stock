@@ -1,5 +1,5 @@
 /**
- * Chain strategies (SimpleContinuous, ScaledHedged, ExperimentalScaled): a buy refused for INSUFFICIENT FUNDS / MARGIN is reported once and never
+ * Chain strategies (SimpleContinuous, ScaledHedged): a buy refused for INSUFFICIENT FUNDS / MARGIN is reported once and never
  * retried (user's decision 2026-11-26). Before: an open adverse leg called hedge() again on every option tick. Any other refusal is still retried.
  * Run: npx tsc, then: node ./dist/test/insufficientFundsNoRetry.test.js
  */
@@ -7,7 +7,6 @@ import fs from 'fs';
 import OrderClient from '../processes/strategies/OrderClient';
 import SimpleContinuousStrategy from '../strategy/SimpleContinuousStrategy';
 import ScaledHedgedStrategy from '../strategy/ScaledHedgedStrategy';
-import ExperimentalScaledStrategy from '../strategy/ExperimentalScaledStrategy';
 import { localDayKey } from '../strategy/dayKey';
 import { Trade, OptionQuote, NiftyQuote } from '../model/model';
 import { NOT_PLACED_TAG } from '../ipc/orderProtocol';
@@ -115,7 +114,7 @@ async function drive(s: any) {
     for (const m of FUNDS) assert(isInsufficientFunds(new Error(m)), `funds: ${m.slice(0, 70)}`);
     for (const m of NOT_FUNDS) assert(!isInsufficientFunds(new Error(m)), `not funds: ${m.slice(0, 70)}`);
 
-    for (const Cls of [SimpleContinuousStrategy, ScaledHedgedStrategy, ExperimentalScaledStrategy] as any[]) {
+    for (const Cls of [SimpleContinuousStrategy, ScaledHedgedStrategy] as any[]) {
         console.log(`\n== ${Cls.name}`);
 
         console.log('hedge refused (not placed) for funds: one attempt, reported, never retried');
@@ -188,7 +187,8 @@ async function drive(s: any) {
         console.log('root buy refused for funds: not retried; reset() re-arms');
         reset(`${NOT_PLACED_TAG} ${FUNDS[0]}`);
         s = make(Cls);
-        s.direction = async () => 'CE';
+        s.selection.getCachedDirectionByPcr = async () => 'CE';
+        s.selection.getDirectionBySurplus = async () => { s.selection.entrySignalAt = 0; return { side: 'CE', ce: 10, pe: 0 }; }; // the order book agrees with PCR; the 5 s repeat guard does not apply here
         const nifty = () => Object.assign(new NiftyQuote(), { ltp: 25000 });
         for (let i = 0; i < 3; i++) await s.processNiftyQuote(nifty());
         assert(buys === 1 && alerts() === 1, `one root buy (${buys}), one ALERT`);
@@ -201,14 +201,16 @@ async function drive(s: any) {
         console.log('control: a root refused for another reason is tried again');
         reset(`${NOT_PLACED_TAG} Too many requests`);
         s = make(Cls);
-        s.direction = async () => 'CE';
+        s.selection.getCachedDirectionByPcr = async () => 'CE';
+        s.selection.getDirectionBySurplus = async () => { s.selection.entrySignalAt = 0; return { side: 'CE', ce: 10, pe: 0 }; }; // the order book agrees with PCR; the 5 s repeat guard does not apply here
         for (let i = 0; i < 3; i++) { expireBackoff(s); await s.processNiftyQuote(nifty()); }
         assert(buys === 3, `retried (${buys})`);
 
         console.log('unconfirmed root funds rejection, nothing bought: not retried');
         reset(FUNDS[1]);
         s = make(Cls);
-        s.direction = async () => 'CE';
+        s.selection.getCachedDirectionByPcr = async () => 'CE';
+        s.selection.getDirectionBySurplus = async () => { s.selection.entrySignalAt = 0; return { side: 'CE', ce: 10, pe: 0 }; }; // the order book agrees with PCR; the 5 s repeat guard does not apply here
         for (let i = 0; i < 3; i++) await s.processNiftyQuote(nifty());
         assert(buys === 1 && alerts() === 1, `one root buy (${buys})`);
     }

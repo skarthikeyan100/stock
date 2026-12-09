@@ -21,6 +21,7 @@ import configService from '../prism/ConfigService';
 import { settingFor } from '../prism/configVocabulary';
 import Log from '../util/Log';
 import HighLowStrategy from '../strategy/HighLowStrategy';
+import ReplayCandles from './ReplayCandles';
 import { getArg, getFlag, loadNiftyTicks, loadNiftyOptionTicks, buildContractDirectory, contractKey, fmtTime, round2, discoverDayFolders } from './backtestCsvUtils';
 const tokenRouter = require('../processes/strategies/tokenRouter');
 const latch = require('../strategy/globalMaxProfitLatch');
@@ -67,6 +68,7 @@ async function main() {
     for (const k of ['higherHighLow', 'confirmCandle']) { if (getFlag(k)) cfg[k] = true; if (getArg(k, '') === 'false') cfg[k] = false; }
     const brokerName = String((cfg.brokers && cfg.brokers[0]) || 'paper');
     const strategy: any = new HighLowStrategy(cfg.userId);
+    new ReplayCandles().attach(strategy);
     strategy.enabled = true;
     strategy.stateLoaded = true;
     strategy.cfg = () => cfg;

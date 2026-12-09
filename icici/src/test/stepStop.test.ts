@@ -1,5 +1,5 @@
 /**
- * Step-based stop distance (legExit.ts stepStopDistance) used by ScaledHedgedStrategy and ExperimentalScaledStrategy.
+ * Step-based stop distance (legExit.ts stepStopDistance) used by ScaledHedgedStrategy.
  * slDistance 50, initialQuantity 130, step (priceDiff) 10: 130 -> 50, 260 -> 40, 390 -> 30, 520 -> 20, 650 -> 10, never below the step.
  * Run: npx tsc, then: node ./dist/test/stepStop.test.js
  */

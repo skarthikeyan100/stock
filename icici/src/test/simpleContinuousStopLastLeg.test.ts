@@ -55,10 +55,10 @@ const sell = (token: string, price: number) => Object.assign(new Trade(), { acti
     await s.updateTrade(sell('3', 235));
     assert(s.hedgeCalls.length === 0, 'restarted root: no hedge');
 
-    console.log('a profit close of the stale last leg buys the same right');
+    console.log('a profit close of the stale last leg with nothing else live restarts the cycle (no same-side re-buy)');
     s = make('E', [leg('L3', 'PE', '3')]);
     await s.updateTrade(sell('3', 235));
-    assert(s.hedgeCalls.length === 1 && s.hedgeCalls[0].same === true, 'same right on a profit');
+    assert(s.hedgeCalls.length === 0 && s.state.legs.L3.restarted === true, 'no re-buy, restarted');
 
     console.log('a hedge buy in flight: nothing extra');
     s = make('F', [leg('L3', 'PE', '3')]);

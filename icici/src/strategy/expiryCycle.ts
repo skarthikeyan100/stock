@@ -9,10 +9,10 @@ export function opposite(r: Right): Right {
 // What one broker is to buy next. `price` set = a limit at exactly that price on the SAME strike (the re-buy at the bought price after a target);
 // absent = the ATM strike of the NIFTY level at that moment, limit at the central order price (best bid).
 export interface ExPending {
-    right: Right;
+    right?: Right; // absent (with needsSignal): whichever side PCR and the order-book surplus both favour
     price?: number;
     strike?: number; // with `price`: the strike the re-buy goes on (the one just sold)
-    needsSignal?: boolean; // bought only while PCR and the order-book surplus both favour `right`
+    needsSignal?: boolean; // bought only while PCR and the order-book surplus both favour one side (`right` when set)
     reason: string;
     at: number; // epoch ms the decision was taken (a decision older than PENDING_MAX_AGE_MS is dropped, never placed late)
 }
@@ -26,6 +26,7 @@ export interface ExBroker {
     pending?: ExPending;
     decidedKey?: string;   // the cycle key whose end was already decided
     cycleNeedsSignal?: boolean; // the current cycle's buy was signal-gated (a retry stays gated)
+    cycleBySignal?: boolean; // the current cycle's side was picked by the signals (a retry picks again)
     retries?: number;      // cycles in a row that ended with nothing filled
 }
 
@@ -65,11 +66,4 @@ export function drifted(ltp: number, orderPrice: number, driftPoints: number): b
 // ATM strike of the index's spot: NIFTY strikes step 50, SENSEX strikes step 100 (ExpiryStrategy passes the step of its block's index).
 export function atmStrike(underlyingLtp: number, step = 50): number {
     return Math.round(underlyingLtp / step) * step;
-}
-
-// PCR above 1 favours PE, else CE; the order-book side is the larger positive surplus (tbq - tsq). A side only when both agree.
-export function signalSide(pcr: number | null, ceSurplus: number | null, peSurplus: number | null): Right | null {
-    if (pcr === null || !Number.isFinite(pcr) || ceSurplus === null || peSurplus === null) return null;
-    const book: Right | null = ceSurplus > peSurplus && ceSurplus > 0 ? 'CE' : peSurplus > ceSurplus && peSurplus > 0 ? 'PE' : null;
-    return book === (pcr > 1 ? 'PE' : 'CE') ? book : null;
 }

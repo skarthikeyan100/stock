@@ -5,6 +5,7 @@ This file is a snapshot of pending/in-progress work, kept current by hand (there
 
 ## Open decisions / unfinished work
 
+- **First live check of service candles (2026-12-08).** HighLow and OptimizedTrade read candles only from the data service (`later/data`, port 4000), which must be running; not live-verified. Compare a few candles in the HighLow log with the chart, and see that a just-closed candle arrives within the 8 s wait.
 - **No ANT bracket on manual buys (2026-11-27, item 184 in `open-review-items.md`; the server half loaded at the 2026-12-01 22:34 start):** the platform watches target / stop itself; no stop rests at AliceBlue. Not live-verified.
 - **Trading page: one card after Buy, editable target / stop (2026-11-27, item 183 in `open-review-items.md`; the page is deployed, the server half loaded at the 2026-12-01 22:34 start):** not seen in a browser, not live-verified. First-live check: one card after a buy; Edit a stop, confirm it (and a Kite GTT) changes.
 - **Broker tags and order error text on the trading page name a broker to admins only (2026-11-27, deployed):** not seen in a browser.
@@ -95,7 +96,6 @@ This file is a snapshot of pending/in-progress work, kept current by hand (there
 - Recommendation: no 5-minute entry cancel, still-pending ALERT instead
 - False max-profit trip above a resting sell; status script resting-sell column
 - Unconfirmed ANT / Prism entry buy stays on the pending poller; two stale suite failures fixed
-- ExperimentalScaled Rule 1 formula
 - ANT flat account EC920 + day-rollover alerts
 - Option tick history `tickHistory`
 - Lost follow-up of a closed chain leg + sync-booked resting sell not delivered

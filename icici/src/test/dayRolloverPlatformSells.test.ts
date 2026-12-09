@@ -10,7 +10,6 @@ import OrderClient from '../processes/strategies/OrderClient';
 import bookkeeping from '../processes/order/bookkeeping';
 import SimpleContinuousStrategy from '../strategy/SimpleContinuousStrategy';
 import ScaledHedgedStrategy from '../strategy/ScaledHedgedStrategy';
-import ExperimentalScaledStrategy from '../strategy/ExperimentalScaledStrategy';
 import ExpiryStrategy from '../strategy/ExpiryStrategy';
 import { carryOver, reportCarried, CarriedInput } from '../strategy/dayRollover';
 import { Trade } from '../model/model';
@@ -74,7 +73,7 @@ function make(Cls: any, id: string, legs: any[], extra: any = {}, broker = 'kite
 const load = async (s: any) => { s.ensureLoaded(); await s.rolloverCheck; };
 
 (async () => {
-    for (const [name, Cls] of [['SimpleContinuousStrategy', SimpleContinuousStrategy], ['ScaledHedgedStrategy', ScaledHedgedStrategy], ['ExperimentalScaledStrategy', ExperimentalScaledStrategy]] as [string, any][]) {
+    for (const [name, Cls] of [['SimpleContinuousStrategy', SimpleContinuousStrategy], ['ScaledHedgedStrategy', ScaledHedgedStrategy]] as [string, any][]) {
         out(`${name}: both sides closed by the platform's lock sells while disabled`);
         reset();
         sells = { 'kite|CE1': [sell('K1', 390, 244)], 'kite|PE1': [sell('K2', 390, 224.3)] };

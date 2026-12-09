@@ -1,5 +1,5 @@
 // The market exit of ONE open leg by a price rule, shared by SimpleContinuousStrategy (slDistance, sellDrift), ScaledHedgedStrategy and
-// ExperimentalScaledStrategy (sellDrift): cancel the leg's resting sell(s), then sell what is left through the platform's central square-off (its own
+// ScaledHedgedStrategy (sellDrift): cancel the leg's resting sell(s), then sell what is left through the platform's central square-off (its own
 // LTP-intent pricing). The leg stays open until the sell's fill event closes it, and the strategy's normal follow-up runs from there. One instance per
 // strategy; both rules come through here, so a leg never has two exits out at once.
 import { BrokerRetry } from '../util/brokerRetry';
@@ -37,7 +37,7 @@ export function pointsRule(v: unknown): number {
     return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-// Step-based stop (ScaledHedgedStrategy, ExperimentalScaledStrategy; 2026-12-02): the stop distance is `slDistance` for a leg holding one
+// Step-based stop (ScaledHedgedStrategy; 2026-12-02): the stop distance is `slDistance` for a leg holding one
 // `base` (initialQuantity) and falls by `step` (priceDiff) for each further full `base` the leg holds, never below `step`.
 // base 130, slDistance 50, step 10: 130 -> 50, 260 -> 40, 390 -> 30, 520 -> 20, 650 -> 10 (and 10 from there on).
 export function stepStopDistance(qty: number, base: number, slDistance: number, step: number): number {

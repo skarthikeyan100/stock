@@ -264,7 +264,7 @@ Open, none fixed, not separately verified. Details and suggested fixes: `docs/re
 204. [ ] CR4-9 (nit) `scripts/login.sh:35`: each successful login starts another data server.
 
 205. ExpiryStrategy / LimitEntry (seen 2026-12-08 while adding entryEndTime, not fixed): (a) a leg persisted as 'placing' (process died mid-placement) is never cancelled by housekeeping (timeout, EOD, entryEndTime) - an order already at the broker stays resting; check by hand. (b) enabled after 15:00 with no cycle today, maybeFirstEntry re-queues the first entry each tick and runPending drops it each tick (log spam).
-206. [open] Same partial-chunk reconcile defect fixed in DoubledSimpleContinuousStrategy (2026-12-08 13:29 false "sold outside the platform") remains in SimpleContinuous, ProposedScaled, ExperimentalScaled, ScaledHedged: their reconcile passes only fully gone legs to bookPlatformSoldLegs (pass `held` and `booked` as DoubledSimple does). Not checked: LimitEntry.
+206. [open] Same partial-chunk reconcile defect fixed in DoubledSimpleContinuousStrategy (2026-12-08 13:29 false "sold outside the platform") remains in SimpleContinuous, ProposedScaled, ScaledHedged: their reconcile passes only fully gone legs to bookPlatformSoldLegs (pass `held` and `booked` as DoubledSimple does). Not checked: LimitEntry.
 207. [open] .DoubledSimpleContinuousStrategy.DoubledSimpleContinuousStrategy.json: L15 not booked on 2026-12-08, realizedPnl 13000.00 should be -30030.00 (2080 @27.55, entry 48.2375 = -43030.00). State file not edited.
 
 208. GammaBurstStrategy: added maxProfitableTrades (net profitable - losing trades per broker per day) and allowed a numeric stopLoss on the block (2026-12-08). Not tested, not reviewed.

@@ -6,7 +6,7 @@
 
 export interface RestingSell { qty: number; price: number }
 
-// The leg fields read here (the SimpleLeg of SimpleContinuous / ScaledHedged / ExperimentalScaled).
+// The leg fields read here (the SimpleLeg of SimpleContinuous / DoubledSimple / ScaledHedged).
 export interface RestingLeg {
     qty: number;
     soldQty: number;

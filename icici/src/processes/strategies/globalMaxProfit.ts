@@ -26,7 +26,7 @@ import type { Strategy } from '../../strategy/strategy';
 // The latch is never released automatically: it holds until the strategy is reset on demand. After that reset the next trip is measured from
 // the day P&L at the reset (`baseline`).
 const OWN_MAX_PROFIT = new Set([
-    'ContinuousStrategy', 'SupportResistanceStrategy', 'BulkPcrStrategy', 'BulkPcrAutoStartStrategy', 'SimpleContinuousStrategy', 'DoubledSimpleContinuousStrategy', 'ScaledHedgedStrategy', 'ExperimentalScaledStrategy',
+    'ContinuousStrategy', 'SupportResistanceStrategy', 'BulkPcrStrategy', 'BulkPcrAutoStartStrategy', 'SimpleContinuousStrategy', 'DoubledSimpleContinuousStrategy', 'ScaledHedgedStrategy',
 ]);
 // Strategy types whose block `maxProfit` is an AMOUNT IN RUPEES (per broker, same unit as the global cap): it replaces settings.maxProfit for that
 // block. For every other type a numeric block maxProfit is a percent of maxInvestment (configValidation), never read here as rupees.

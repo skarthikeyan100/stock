@@ -8,7 +8,8 @@ import { Strategy } from './strategy';
 import { NiftyQuote, OptionQuote, Trade } from '../model/model';
 import OrderClient from '../processes/strategies/OrderClient';
 import AntContractMaster from '../ant/AntContractMaster';
-import { brokerLegOps, chunkedLegSell } from './LegBrokerOps';
+import { brokerLegOps, chunkedLegSell, LegContract } from './LegBrokerOps';
+import ContractSelection, { PCR_RECHECK_MS } from './ContractSelection';
 import { isUnconfirmedBuyError } from './LegManager';
 import { resolveUnconfirmedBuy as resolveUnconfirmedBuyShared, UnconfirmedBuyResolution, holdTickBriefly, buyStillWaiting, cancelBuysInFlight } from './unconfirmedBuy';
 import { bookPlatformSoldLegs } from './platformSells';
@@ -29,7 +30,7 @@ import { isPastEodClose } from '../util/eodClose';
 import { entryStartTime, isBeforeEntryStart } from '../util/entryStart';
 import { BrokerName, normalizeBrokerName } from '../util/brokerName';
 import { NOT_PLACED_TAG, OrderCancelledNotification } from '../ipc/orderProtocol';
-import { MOCK_BROKER, PCR_WINDOW_POINTS, INDEX_LOT_SIZE, NIFTY_FREEZE_QUANTITY } from '../constants';
+import { MOCK_BROKER, INDEX_LOT_SIZE, NIFTY_FREEZE_QUANTITY } from '../constants';
 
 // ProposedScaledStrategy: derived from SimpleContinuousStrategy (a separate class, SimpleContinuousStrategy is unchanged apart from rule E). Differences:
 //   A. The root buys `initialQuantity` (e.g. 65), never the whole maxInvestment (onePositionPerSide no longer sizes the root).
@@ -91,7 +92,6 @@ import { MOCK_BROKER, PCR_WINDOW_POINTS, INDEX_LOT_SIZE, NIFTY_FREEZE_QUANTITY }
 // NOTE (2026-11-26): a buy refused for INSUFFICIENT FUNDS / MARGIN (insufficientFunds.ts) is reported with one ALERT and never retried: a hedge leaves its leg
 // marked `noFunds`, a root sets `rootNoFunds` (no root for the rest of the day; reset() re-arms). Every other refusal is retried as before.
 
-const PCR_RECHECK_MS = 5 * 60 * 1000;
 const ROOT_MIN_PREMIUM = 100; // ContinuousStrategy's default; there is deliberately no config key for it
 const SELL_RETRY_MS = 10_000;
 const DOUBLE_RETRY_MS = 30_000;
@@ -169,7 +169,7 @@ export default class ProposedScaledStrategy extends Strategy {
     private lastNiftyLtp = 0;
     private capHeld = new Set<string>(); // legs whose hedge is waiting for maxInvestment room (no log spam on each retry)
     private pairPx = new Map<string, number>(); // latest tick price of each contract of the pair (open or not), for the maxInvestment check
-    private lastPcr: { value: number; at: number } | null = null;
+    private selection = new ContractSelection(this);
     private entering = false;
     private manualReview = false; // an unconfirmed buy may be live: no new buys until a human looks and reset() clears it
     private blocked = false;      // reconcile could not read the open trades: no new entries
@@ -563,26 +563,6 @@ export default class ProposedScaledStrategy extends Strategy {
 
     // ---- entry ----
 
-    private pcrRetryAt = 0;
-
-    private async direction(quote: NiftyQuote): Promise<Right | null> {
-        const now = this.toMillis(quote.ltt) ?? Date.now();
-        if (!this.lastPcr || now - this.lastPcr.at >= PCR_RECHECK_MS) {
-            if (now < this.pcrRetryAt) return null; // a failed fetch is retried at most every 30 s, not on every tick (two REST calls each)
-            try {
-                const value = await OrderClient.getInstance().getPCR(this.userId, 'NIFTY', quote.ltp, PCR_WINDOW_POINTS);
-                if (value == null || !Number.isFinite(value)) { this.pcrRetryAt = now + 30_000; return null; } // a NaN PCR must not silently pick CE
-                this.lastPcr = { value, at: now };
-            } catch (e) {
-                this.pcrRetryAt = now + 30_000;
-                Log.log(`${this.tag} PCR check failed, blocking entry (fail-closed):`, e);
-                this.lastPcr = null;
-                return null;
-            }
-        }
-        return this.lastPcr.value > 1 ? 'PE' : 'CE';
-    }
-
     async processNiftyQuote(quote: NiftyQuote): Promise<void> {
         this.ensureLoaded();
         this.lastNiftyLtp = quote.ltp;
@@ -620,9 +600,11 @@ export default class ProposedScaledStrategy extends Strategy {
 
     private async enterRoot(quote: NiftyQuote, qty: number, maxInvestment: number): Promise<void> {
         try {
-            const right = await this.direction(quote);
-            if (right == null) return;
-            await this.openRoot(right, quote.ltp, qty, maxInvestment);
+            if (!this.brokerRetry.due('root')) return; // a refused root buy waits out its back-off or its broker's pause
+            const ops = brokerLegOps(() => this.cfg()?.broker);
+            const picked = await this.selection.getContractByPcr(quote.ltp, this.toMillis(quote.ltt) ?? Date.now(), this.tag, ops, ROOT_MIN_PREMIUM, expiryDayOverrideOf(this.cfg()));
+            if (!picked) return;
+            await this.openRoot(picked.right, quote.ltp, qty, maxInvestment, picked.contract);
         } catch (e) {
             Log.log(`${this.tag} root entry failed:`, e);
         } finally {
@@ -654,10 +636,11 @@ export default class ProposedScaledStrategy extends Strategy {
         return this.openLegs().filter((l) => l.right === right && l.strike > 0).map((l) => l.strike);
     }
 
-    private async openRoot(right: Right, ltp: number, qty: number, maxInvestment: number): Promise<void> {
-        if (!this.brokerRetry.due('root')) return; // a refused root buy waits out its back-off or its broker's pause
+    private async openRoot(right: Right, ltp: number, qty: number, maxInvestment: number, picked?: LegContract): Promise<void> {
+        // due() claims the pause probe, so it is asked once per attempt: enterRoot asked already when it passes `picked`.
+        if (!picked && !this.brokerRetry.due('root')) return;
         const ops = brokerLegOps(() => this.cfg()?.broker);
-        const contract = await ops.pickContract(this.userId, ltp, right, ROOT_MIN_PREMIUM, [], expiryDayOverrideOf(this.cfg()));
+        const contract = picked ?? await ops.pickContract(this.userId, ltp, right, ROOT_MIN_PREMIUM, [], expiryDayOverrideOf(this.cfg()));
         // Scaled (A): the root is initialQuantity, whatever onePositionPerSide says. Whole lots, never above one exchange order.
         const lot = INDEX_LOT_SIZE.NIFTY;
         qty = Math.min(Math.floor(qty / lot) * lot, Math.floor(NIFTY_FREEZE_QUANTITY / lot) * lot);

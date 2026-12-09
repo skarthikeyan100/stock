@@ -89,10 +89,10 @@ function make(id: string, maxInvestment: number, extra: any = {}, others: any[] 
     await retry(s);
     assert(buys.join() === '130', `closed leg with nothing open: bought 130 (got ${buys})`);
 
-    console.log('hedge leg closed at target with nothing else open: same right, doubled');
+    console.log('hedge leg closed at target with nothing else open: no same-side re-buy, the cycle restarts');
     s = make('D', 100_000, closedAt(120, { role: 'hedge' }));
     await s.afterLegClosed(s.state.legs.L1);
-    assert(buys.join() === '130' && s.state.legs.L2?.right === 'CE', `130 CE (got ${buys} ${s.state.legs.L2?.right})`);
+    assert(buys.length === 0 && s.state.legs.L1.restarted === true && !s.state.legs.L2, `nothing bought, restarted (got ${buys})`);
 
     console.log('leg closed at a loss: opposite right, doubled');
     s = make('E', 100_000, closedAt(80));

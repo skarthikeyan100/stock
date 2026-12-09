@@ -91,13 +91,17 @@ export interface ReconcileLeg { id: string; tsym: string; qty: number; soldQty: 
  * platform's own sells, and books what they cover through `book` (the strategy's own realized-P&L / leg-closing code, no order, no follow-up action).
  * A leg left with quantity after this (not covered, or covered in part) is the caller's to close neutral with the ALERT as before - only a genuinely
  * outside close alerts. `legs` = every leg of the state (used for the legacy seen-quantity); `gone` = the open legs that are not held.
+ * With `held`, `gone` may also name a PARTLY held leg (one chunk of a multi-order sell filled, the rest still resting; live 2026-12-08 13:29): only
+ * what it no longer holds is attributed. Such a leg must be the only one given for its contract.
  */
 export async function bookPlatformSoldLegs(ctx: {
     tag: string; userId: string; broker: string;
     legs: ReconcileLeg[]; gone: ReconcileLeg[];
     seenIds: Set<string> | null;                      // null = legacy state (see SeenSells)
     partQty?: Record<string, number>;                 // see SeenSells.partQty
-    markSeen: (orderIds: string[]) => void;
+    held?: (leg: ReconcileLeg) => number;             // quantity the order side still holds of a gone leg (absent = none)
+    // `booked` = per order, the quantity accounted for so far: recorded as partQty, a later fill under the same order id still counts
+    markSeen: (orderIds: string[], booked: Record<string, number>) => void;
     book: (leg: any, qty: number, price: number) => void;
 }): Promise<void> {
     const byTsym = new Map<string, ReconcileLeg[]>();
@@ -107,7 +111,8 @@ export async function bookPlatformSoldLegs(ctx: {
         const sells = await readPlatformSells(ctx.userId, ctx.broker, tsym);
         if (!sells || sells.length === 0) continue;
         const legacyQty = ctx.legs.filter((l) => l.tsym === tsym).reduce((s, l) => s + (l.status === 'closed' ? l.qty : l.soldQty), 0);
-        const alloc = allocatePlatformSells(sells, { ids: ctx.seenIds, legacyQty, partQty: ctx.partQty }, group.map((l) => ({ id: l.id, remaining: remaining(l) })));
+        const missing = (l: ReconcileLeg) => remaining(l) - Math.max(0, ctx.held?.(l) ?? 0);
+        const alloc = allocatePlatformSells(sells, { ids: ctx.seenIds, legacyQty, partQty: ctx.partQty }, group.map((l) => ({ id: l.id, remaining: missing(l) })));
         if (!alloc) {
             Log.log(`[${ctx.tag}] reconcile: ${tsym}: the platform's own sells (${sells.map((s) => `${s.quantity}@${s.price.toFixed(2)}`).join(', ')}) do not cover the leg(s) unambiguously (already seen, several legs, or not enough lots) - handled as a close outside the platform`);
             continue;
@@ -116,9 +121,10 @@ export async function bookPlatformSoldLegs(ctx: {
             const q = alloc.perLeg.get(l.id);
             if (!q) continue;
             const before = remaining(l);
+            const unexplained = missing(l) - q;
             ctx.book(l, q, alloc.price);
-            Log.log(`[${ctx.tag}] reconcile: ${tsym} ${q} of ${before} lots were sold by the platform's own order(s) ${alloc.orderIds.join(', ')} @ ${alloc.price.toFixed(2)} (the strategy was disabled and was not told) - booked as a normal close${q < before ? `; ${before - q} lots have no platform sell behind them` : ''}`);
+            Log.log(`[${ctx.tag}] reconcile: ${tsym} ${q} of ${before} lots were sold by the platform's own order(s) ${alloc.orderIds.join(', ')} @ ${alloc.price.toFixed(2)} (the strategy was disabled and was not told) - booked as a normal close${unexplained > 0 ? `; ${unexplained} lots have no platform sell behind them` : ''}`);
         }
-        ctx.markSeen(alloc.orderIds);
+        ctx.markSeen(alloc.orderIds, Object.fromEntries(sells.filter((s) => alloc.orderIds.includes(s.orderId)).map((s) => [s.orderId, s.quantity])));
     }
 }

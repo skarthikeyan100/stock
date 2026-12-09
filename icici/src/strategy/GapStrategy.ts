@@ -3,7 +3,8 @@ import { NiftyQuote, OptionQuote, Trade } from "../model/model";
 import { Strategy } from "./strategy";
 import { localDayKey } from './dayKey';
 import OrderClient from '../processes/strategies/OrderClient';
-import { CALL, PUT, PCR_WINDOW_POINTS } from '../constants';
+import ContractSelection from './ContractSelection';
+import { CALL, PUT } from '../constants';
 import configService from '../prism/ConfigService';
 import moment from 'moment';
 
@@ -93,6 +94,7 @@ class GapContract {
 }
 
 export default class GapStrategy extends Strategy {
+    private selection = new ContractSelection(this);
     private contract: GapContract | null = null;
     // Public so GapContract reads this instance's own config block (not the first block of the type).
     getConfig() { return this.instanceConfig(); }
@@ -208,8 +210,9 @@ export default class GapStrategy extends Strategy {
     // the trade) rather than defaulting to "aligned".
     private async isPcrAligned(quote: NiftyQuote, direction: string): Promise<boolean> {
         try {
-            const pcr = await OrderClient.getInstance().getPCR(this.userId, 'NIFTY', quote.ltp, PCR_WINDOW_POINTS);
-            const pcrFavors = pcr > 1 ? PUT : CALL;
+            const { pcr, side } = await this.selection.getDirectionByPcr('NIFTY', quote.ltp);
+            if (pcr === null || side === null) { Log.log(`[Gap] PCR unavailable (${pcr}), blocking (fail-closed)`); return false; }
+            const pcrFavors = side === 'PE' ? PUT : CALL;
             const aligned = pcrFavors === direction;
             Log.log(`[Gap] PCR=${pcr.toFixed(3)} favors ${pcrFavors}, gap signal ${direction} -> ${aligned ? 'ALIGNED' : 'NOT aligned'}`);
             return aligned;

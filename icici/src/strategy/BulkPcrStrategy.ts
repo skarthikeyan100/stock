@@ -12,6 +12,7 @@ import Mongo from '../tools/mongo';
 import { Strategy } from './strategy';
 import { roundToTick } from '../util/tick';
 import MomentumSignal from './MomentumSignal';
+import ContractSelection from './ContractSelection';
 import { isPastMarketClose, isWithinTradingWindow } from '../util/marketHours';
 import { isPastEodClose } from '../util/eodClose';
 import { watchTokenOnSource, unwatchTokenOnSource } from '../processes/strategies/tokenRouter';
@@ -331,6 +332,7 @@ export default class BulkPcrStrategy extends Strategy {
     // Keyed by slotKey: a non-pair broker's name, or <broker>_call / <broker>_put for a pair broker.
     private positions = new Map<string, BrokerPosition>();
     private momentum = new MomentumSignal();
+    private selection = new ContractSelection(this, this.momentum);
     private gateLog = new GateLogger('[BulkPcrStrategy] gate:');
     private lastEntryAttemptTime = 0;
     // Most recent NIFTY tick seen by processNiftyQuote. enterOnBroker's one-shot retry reads
@@ -922,11 +924,13 @@ export default class BulkPcrStrategy extends Strategy {
     private async resolveEntryRight(quote: NiftyQuote, configuredRight?: string): Promise<string | null> {
         if (configuredRight && configuredRight !== 'none') return configuredRight; // explicit direction - skip PCR entirely
         try {
-            const pcr = await OrderClient.getInstance().getPCR(this.userId, this.index(), quote.ltp, this.index() === 'SENSEX' ? PCR_WINDOW_POINTS * 3 : PCR_WINDOW_POINTS);
-            const pcrFavors = pcr > 1 ? PUT : CALL;
+            const { pcr, side } = await this.selection.getDirectionByPcr(this.index(), quote.ltp, this.index() === 'SENSEX' ? PCR_WINDOW_POINTS * 3 : PCR_WINDOW_POINTS);
+            if (pcr === null || side === null) { Log.log(`[BulkPcrStrategy] PCR unavailable (${pcr}), blocking entry (fail-closed)`); return null; }
+            const pcrFavors = side === 'PE' ? PUT : CALL;
             Log.log(`[BulkPcrStrategy] PCR=${pcr.toFixed(3)} -> resolved direction ${pcrFavors}`);
 
-            const momentumFavors = await this.momentum.getDirection(this, quote.ltp, BulkPcrStrategy.MOMENTUM_TIMEOUT_MS, this.index());
+            const momentumSide = await this.selection.getDirectionByMomentum(quote.ltp, BulkPcrStrategy.MOMENTUM_TIMEOUT_MS, this.index());
+            const momentumFavors = momentumSide === null ? null : momentumSide === 'PE' ? PUT : CALL;
             if (momentumFavors != null && momentumFavors !== pcrFavors) {
                 Log.log(`[BulkPcrStrategy] Momentum (${momentumFavors}) disagrees with PCR (${pcrFavors}) - blocking entry this window`);
                 return null;

@@ -9,7 +9,7 @@ Pending work lives in `../ToDo.md` (kept at the repo root because `CLAUDE.md` an
 
 ## guides/
 - `strategies.md` - every strategy and its config keys
-- `trader.md` - pointer to the trader agent at `.claude/agents/trader.md` (pre-market, monitoring, end-of-day steps)
+- `trader.md` - pointer to the trader agent at `.claude/agents/trader.md` (monitoring and fixing); pre-market and after-close are the `pre-market` and `after-close` skills
 - `learnings.md` - mistakes and lessons
 - `onboarding-user.md` - open items for user onboarding
 - `RuleBasedStrategy.md` - rule-based strategy and its backtests
@@ -29,7 +29,7 @@ Pending work lives in `../ToDo.md` (kept at the repo root because `CLAUDE.md` an
 - `Business-Agreement-v1.1-amendment-text.md` - source text of the v1.1 agreements
 
 ## reports/
-- `eod-YYYY-MM-DD.md` end-of-day reports (written by the trader role), `backtest-simple-continuous-stop.md`
+- `eod-YYYY-MM-DD.md` end-of-day reports (written by the trader role), `backtest-simple-continuous-stop.md`, `backtest-by-section.md` (strategies by time of day)
 
 ## review/ (not reorganised yet: a review is in progress)
 - `docs/review/`, `../REVIEW_FINDINGS.md`, `../REVIEW_FINDINGS-2.md`, `../open-review-items.md`, `../REFACTOR_PLAN.md`, `superpowers/` (plans and specs)

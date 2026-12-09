@@ -85,6 +85,7 @@ const tick = (l: any, ltp: number) => Object.assign(new OptionQuote(), { token: 
             const parent = leg('L1', `PARENT${parentRight}`, parentRight);
             const hedge = leg('L2', `HEDGE${hr}`, hr, { role: 'hedge', parentId: 'L1', hedged: false });
             const s = make(mode, [parent, hedge]);
+            s.ticks.set(parent, { ltp: 100, at: Date.now() }); // the parent is at its hedge level: the price condition holds, so its protection is bought now
             await s.updateTrade(fill(hedge.tsym, hedge.token, 65, 160));
             const tag = `${JSON.stringify(mode)} ${parentRight} parent`;
             assert(hedge.status === 'closed' && parent.status === 'open', `${tag}: hedge closed, parent still open`);
@@ -92,6 +93,19 @@ const tick = (l: any, ltp: number) => Object.assign(new OptionQuote(), { token: 
             assert(count('cancelRestingLimitSells') === 0 && parent.sellQty === 65 && parent.sellPrice === 160, `${tag}: parent's resting sell untouched`);
             assert(count('buyContractBare') === 1, `${tag}: the hedge chain continues (hedge's own follow-up buy: ${count('buyContractBare')})`);
         }
+    }
+
+    console.log('a hedge profit sell while the parent is NOT at its hedge level: nothing is bought until a tick of the parent is');
+    {
+        calls = [];
+        const parent = leg('L1', 'PARENTCE', 'CE');
+        const hedge = leg('L2', 'HEDGEPE', 'PE', { role: 'hedge', parentId: 'L1', hedged: false });
+        const s = make({}, [parent, hedge]);
+        s.ticks.set(parent, { ltp: 149, at: Date.now() });
+        await s.updateTrade(fill(hedge.tsym, hedge.token, 65, 160));
+        assert(hedge.status === 'closed' && count('buyContractBare') === 0, 'parent only 1 down: nothing bought at the close');
+        await s.processOptionQuote(tick(parent, 100));
+        assert(count('buyContractBare') === 1, `the parent's tick at its hedge level buys the protection (buys ${count('buyContractBare')})`);
     }
 
     console.log('partial fill of a hedge sell buys nothing, the closing fill buys no parent');

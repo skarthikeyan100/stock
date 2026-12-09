@@ -309,7 +309,7 @@ function make<T>(Cls: new (id: string) => T, cfg: any): any {
         await x.s.updateTrade(fill('N23900CE', 'Sell', 65, sellPx));
         return String(last('buyContractBare')?.args[1] ?? '');
     };
-    assert((await closeAt(undefined, 'hedge', 190)).endsWith('CE'), 'default: a hedge leg sold at a profit is followed by the SAME right (CE)');
+    assert((await closeAt(undefined, 'hedge', 190)) === '', 'a hedge leg sold at a profit with nothing else live is NOT followed by the same right: the cycle restarts');
     assert((await closeAt(undefined, 'root', 190)) === '', 'the FIRST order (root) sold at a profit does NOT buy the same direction again');
     {
         calls = [];
@@ -323,7 +323,7 @@ function make<T>(Cls: new (id: string) => T, cfg: any): any {
         const l2 = addLeg(y.s, 'N23900CE', 'CE', 23900, 180, { hedged: true });
         l2.sellQty = 65;
         await y.s.updateTrade(fill('N23900CE', 'Sell', 65, 190));
-        assert(l2.restarted !== true, 'a root that already had its hedge bought is not a never-hedged first order');
+        assert(l2.restarted === true && count('buyContractBare') === 0, 'a hedged root sold at a profit with nothing else live restarts too: no same-side re-buy');
         const z = newSc('SCF-first-loss');
         const l3 = addLeg(z.s, 'N23900CE', 'CE', 23900, 180);
         l3.sellQty = 65;

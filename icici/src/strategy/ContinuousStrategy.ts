@@ -2,13 +2,14 @@ import { isPastEodClose } from '../util/eodClose';
 import GateLogger from '../util/GateLogger';
 import moment from 'moment';
 import Log from '../util/Log';
-import { CALL, PUT, MOCK_BROKER, PCR_WINDOW_POINTS } from '../constants';
+import { CALL, PUT, MOCK_BROKER } from '../constants';
 import { NiftyQuote, OptionQuote, Trade } from '../model/model';
 import OrderClient from '../processes/strategies/OrderClient';
 import { Strategy } from './strategy';
 import { LegManager, LegManagerConfig, isUnconfirmedBuyError } from './LegManager';
 import { brokerLegOps } from './LegBrokerOps';
 import MomentumSignal from './MomentumSignal';
+import ContractSelection from './ContractSelection';
 import { fetchOpenTradesWithRetry } from './openTrades';
 
 // PCR (Put/Call OI ratio) re-check cadence and near-the-money window for T1's
@@ -47,6 +48,7 @@ export default class ContinuousStrategy extends Strategy {
     private legManager: LegManager;
     legTokenFeed = 'ant' as const; // LegManager legs carry ANT tokens on every broker (see Strategy.legTokenFeed)
     private momentum = new MomentumSignal();
+    private selection = new ContractSelection(this, this.momentum);
     private lastNiftyLtp = 0;
     private gateLog = new GateLogger('[ContinuousStrategy] T1 gate:', GATE_LOG_THROTTLE_MS);
     private lastPcrCheckTime = 0;
@@ -184,7 +186,7 @@ export default class ContinuousStrategy extends Strategy {
     // of 5 minutes, silently blocking every T1 attempt after the first
     // successful PCR check each day. Fixed via the shared toMillis() helper
     // on Strategy (see its own comment for the full seconds-vs-ms rationale).
-    private async fetchPcrIfDue(quote: NiftyQuote): Promise<number | null> {
+    private async fetchPcrIfDue(quote: NiftyQuote): Promise<{ pcr: number; side: 'CE' | 'PE' } | null> {
         const now = this.toMillis(quote.ltt) ?? Date.now();
         if (now - this.lastPcrCheckTime < PCR_RECHECK_MS) {
             this.logGateOnce('pcr check throttled - waiting for next 5-min window');
@@ -192,7 +194,8 @@ export default class ContinuousStrategy extends Strategy {
         }
         this.lastPcrCheckTime = now;
         try {
-            return await OrderClient.getInstance().getPCR(this.userId, 'NIFTY', quote.ltp, PCR_WINDOW_POINTS);
+            const { pcr, side } = await this.selection.getDirectionByPcr('NIFTY', quote.ltp);
+            return pcr === null || side === null ? null : { pcr, side };
         } catch (e) {
             Log.log('[ContinuousStrategy] PCR check failed, blocking T1 (fail-closed):', e);
             return null;
@@ -214,13 +217,15 @@ export default class ContinuousStrategy extends Strategy {
     // with each other) never blocks by itself - only an active disagreement
     // with PCR does.
     private async resolveEntryRight(quote: NiftyQuote, configuredRight?: string): Promise<string | null> {
-        const pcr = await this.fetchPcrIfDue(quote);
-        if (pcr == null) return null;
-        const pcrFavors = pcr > 1 ? PUT : CALL;
+        const read = await this.fetchPcrIfDue(quote);
+        if (read == null) return null;
+        const pcr = read.pcr;
+        const pcrFavors = read.side === 'PE' ? PUT : CALL;
 
         const cfg = this.cfg();
         if (cfg.momentumEnabled) {
-            const momentumFavors = await this.momentum.getDirection(this, quote.ltp, cfg.momentumTimeoutMs ?? 3000);
+            const momentumSide = await this.selection.getDirectionByMomentum(quote.ltp, cfg.momentumTimeoutMs ?? 3000);
+            const momentumFavors = momentumSide === null ? null : momentumSide === 'PE' ? PUT : CALL;
             if (momentumFavors != null && momentumFavors !== pcrFavors) {
                 Log.log(`[ContinuousStrategy] Momentum (${momentumFavors}) disagrees with PCR (${pcrFavors}) - blocking T1 entry this window`);
                 return null;

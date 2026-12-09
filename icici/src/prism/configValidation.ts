@@ -22,7 +22,7 @@ const NON_NEGATIVE_FIELDS: string[] = [
     'targetPoints', 'stopLossPoints', 'targetPrice', 'stopLossPrice', 'target', 'stopLoss',
     'minPrice', 'maxPrice', 'targetPriceDiff', 'stopLossPriceDiff', 'trailingDistance',
     'cooldownSeconds', 'lossCooldownSeconds', 'profitCooldownSeconds',
-    'slDistance', 'priceDiff', 'hedgeTargetStep', 'hedgeTrailDistance', 'hedgeTargetFraction', 'postAverageTargetDistance', 'minPremium', 'refillCancelDistance',
+    'slDistance', 'priceDiff', 'hedgeTargetStep', 'hedgeReduceMinSurplus', 'hedgeReduceSurplusRatio', 'maxHedgeQuantity', 'hedgeTrailDistance', 'hedgeTargetFraction', 'postAverageTargetDistance', 'minPremium', 'refillCancelDistance',
     'pointsThreshold', 'accelerationThreshold', 'numberOfDatapointsReceived',
     'maxHoldTimeMinutes', 'gapReversalThreshold',
     'averageThreshold', 'threshold', 'loopCount', 'activateIntermittentCount',
@@ -264,7 +264,7 @@ export function validateNumericRanges(label: string, obj: Record<string, any>): 
         }
     }
 
-    // entryStartTime: global only ('HH:mm', 24-hour): earliest new entry for ScaledHedgedStrategy, ExperimentalScaledStrategy and HighLowStrategy.
+    // entryStartTime: global only ('HH:mm', 24-hour): earliest new entry for ScaledHedgedStrategy, DoubledSimpleContinuousStrategy (new root) and HighLowStrategy.
     if (obj.entryStartTime != null) {
         if (label !== 'settings') {
             errors.push(`${label}.entryStartTime is a global setting - move it to settings.entryStartTime`);
@@ -364,7 +364,7 @@ export function validateConfigFile(parsed: any): string[] {
         }
         // Same reasoning for the other strategies that size a live order from their own config: a missing quantity used to fall back to a
         // hidden 65 (a NIFTY lot) - wrong for a SENSEX Butterfly (lot 20) and for any size the operator never chose.
-        const requiredByType: Record<string, string[]> = { HourlyStrategy: ['quantity'], ButterflyStrategy: ['quantity', 'targetPoints', 'stopLossPoints'], SimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'priceDiff'], DoubledSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'priceDiff'], ScaledHedgedStrategy: ['initialQuantity', 'maxInvestment', 'priceDiff'], ExperimentalScaledStrategy: ['initialQuantity', 'maxInvestment', 'priceDiff'] };
+        const requiredByType: Record<string, string[]> = { HourlyStrategy: ['quantity'], ButterflyStrategy: ['quantity', 'targetPoints', 'stopLossPoints'], SimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'priceDiff'], DoubledSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'priceDiff'], ScaledHedgedStrategy: ['initialQuantity', 'maxInvestment', 'priceDiff'] };
         // Strategies that take their target and stop from the global exits: each must be set in the block or in settings (a value or 'none').
         // An absent key is refused rather than read as "no stop" (strategies/exitRules.ts).
         if (s.type === 'RuleBasedStrategy' || s.type === 'MomentumAtFixedTimeStrategy' || s.type === 'OptimizedTradeStrategy' || s.type === 'NextWeekStrategy' || s.type === 'BreakoutStrategy' || s.type === 'HighLowStrategy' || s.type === 'ExpiryStrategy') {
@@ -423,6 +423,7 @@ export function validateConfigFile(parsed: any): string[] {
             }
         }
         if (s.type === 'ExpiryStrategy') {
+            if (s.entryEndTime !== undefined && (typeof s.entryEndTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(s.entryEndTime))) errors.push(`${s.type}.entryEndTime must be HH:mm (got ${JSON.stringify(s.entryEndTime)})`);
             // Sized from the rupee budget per broker, never a fixed quantity. It re-enters on every target / stop / drift, so it needs a real target AND stop.
             if (s.quantity !== undefined) errors.push(`${s.type}.quantity is not used - size with maxInvestment (per broker)`);
             if (!isNum(s.maxInvestment) || !(s.maxInvestment > 0)) errors.push(`${s.type}.maxInvestment is required for an enabled strategy (the rupee budget per broker, e.g. 100000)`);
@@ -434,35 +435,48 @@ export function validateConfigFile(parsed: any): string[] {
                 if (typeof v === 'string' && v.trim().toLowerCase() === 'none') errors.push(`${s.type}.${key} must not be 'none' (the strategy needs both a target and a stop)`);
             }
         }
+        if (s.type === 'ExpiryStrategy' && s.maxProfitableTrades !== undefined && s.maxProfitableTrades !== null && !(isNum(s.maxProfitableTrades) && Number.isInteger(s.maxProfitableTrades) && s.maxProfitableTrades >= -1)) {
+            errors.push(`${s.type}.maxProfitableTrades must be a positive whole number, or -1 / 0 for no limit (got ${JSON.stringify(s.maxProfitableTrades)})`);
+        }
         if (s.type === 'GammaBurstStrategy') {
             // Sized from the rupee budget per broker (maxInvestment / maxInvestmentByBroker), never a fixed quantity.
             if (s.quantity !== undefined) errors.push(`${s.type}.quantity is not used - size with maxInvestment (per broker)`);
             if (!isNum(s.maxInvestment) || !(s.maxInvestment > 0)) errors.push(`${s.type}.maxInvestment is required for an enabled strategy (the rupee budget per broker, e.g. 100000)`);
-            // Trades the expiry it is given (this week) on its own expiry day only: the index is fixed, and a stop is not used.
+            // Trades the expiry it is given (this week) on its own expiry day only: the index is fixed.
             if (s.index !== undefined && s.index !== 'NIFTY') errors.push(`${s.type}.index must be NIFTY (got ${JSON.stringify(s.index)})`);
             if (s.lastEntryTime !== undefined && (typeof s.lastEntryTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(s.lastEntryTime))) errors.push(`${s.type}.lastEntryTime must be HH:mm (got ${JSON.stringify(s.lastEntryTime)})`);
             if (s.candleMinutes !== undefined && !(isNum(s.candleMinutes) && Number.isInteger(s.candleMinutes) && s.candleMinutes >= 1 && s.candleMinutes <= 375)) errors.push(`${s.type}.candleMinutes must be a whole number of minutes from 1 to 375 (got ${JSON.stringify(s.candleMinutes)})`);
-            // The target comes from the block or settings (a points value); the stop must be written 'none' ON THE BLOCK, because a
-            // global settings.stopLoss would otherwise be inherited silently.
+            // The target comes from the block or settings (a points value); the stop (a value or 'none') must be written ON THE BLOCK,
+            // because a global settings.stopLoss would otherwise be inherited silently.
             const targetRaw = s.target !== undefined && s.target !== null ? s.target : parsed.settings?.target;
             if (targetRaw === undefined || targetRaw === null) errors.push(`${s.type}.target is not set in the block or in settings (give points, e.g. 2)`);
             else if (exitValueError(`${s.type}`, 'target', targetRaw)) errors.push(exitValueError(`${s.type}`, 'target', targetRaw) as string);
             else if (typeof targetRaw === 'string' && targetRaw.trim().toLowerCase() === 'none') errors.push(`${s.type}.target must be a value: this strategy takes its profit at the target (got 'none')`);
-            if (typeof s.stopLoss !== 'string' || s.stopLoss.trim().toLowerCase() !== 'none') errors.push(`${s.type}.stopLoss must be set to 'none' on this block - the strategy has no stop loss (got ${JSON.stringify(s.stopLoss)})`);
+            if (s.stopLoss === undefined || s.stopLoss === null) errors.push(`${s.type}.stopLoss must be set on this block (points, "N%" or 'none')`);
+            else if (exitValueError(`${s.type}`, 'stopLoss', s.stopLoss)) errors.push(exitValueError(`${s.type}`, 'stopLoss', s.stopLoss) as string);
+            if (s.maxProfitableTrades !== undefined && s.maxProfitableTrades !== null && !(isNum(s.maxProfitableTrades) && Number.isInteger(s.maxProfitableTrades) && s.maxProfitableTrades >= 0)) errors.push(`${s.type}.maxProfitableTrades must be a positive whole number, or 0 for no limit (got ${JSON.stringify(s.maxProfitableTrades)})`);
         }
         // maxProfit is an AMOUNT in rupees for SimpleContinuous (the other strategies' maxProfit is a percent of maxInvestment): a '%' string
         // or a non-positive number is rejected, and the key is required (no default in code).
-        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy' || s.type === 'ExperimentalScaledStrategy' || s.type === 'ExpiryStrategy') && s.maxProfit !== undefined && !(typeof s.maxProfit === 'number' && Number.isFinite(s.maxProfit) && s.maxProfit > 0)) {
+        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy' || s.type === 'ExpiryStrategy') && s.maxProfit !== undefined && !(typeof s.maxProfit === 'number' && Number.isFinite(s.maxProfit) && s.maxProfit > 0)) {
             errors.push(`${s.type}.maxProfit must be a positive number of rupees, not a percent (got ${JSON.stringify(s.maxProfit)})`);
         }
         // (ExpiryStrategy: the block's maxProfit is the rupee cap the global monitor uses instead of settings.maxProfit; optional there.)
         // Their maxProfit is the block's own value, or else settings.maxProfit (one number of rupees) must be set: one error per block.
-        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy' || s.type === 'ExperimentalScaledStrategy') && s.maxProfit === undefined) {
+        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy') && s.maxProfit === undefined) {
             const g = parsed.settings?.maxProfit;
             if (!(typeof g === 'number' && Number.isFinite(g) && g > 0)) errors.push(`${s.type}.maxProfit is not set in the block and settings.maxProfit is not a positive number of rupees`);
         }
+        // maxHedgeQuantity: 0 / absent = no limit. Anything else below one lot would be ignored at runtime, so it is refused.
+        if (s.type === 'DoubledSimpleContinuousStrategy' && s.maxHedgeQuantity !== undefined && s.maxHedgeQuantity !== null && s.maxHedgeQuantity !== 0 && !(isNum(s.maxHedgeQuantity) && s.maxHedgeQuantity >= INDEX_LOT_SIZE.NIFTY)) {
+            errors.push(`${s.type}.maxHedgeQuantity must be 0 or a quantity of at least one lot (${INDEX_LOT_SIZE.NIFTY}) (got ${JSON.stringify(s.maxHedgeQuantity)})`);
+        }
+        // hedgeStepPoints (points): what each hedge level above 1 takes off the target and adds to the stop. Absent = no stepping.
+        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy') && s.hedgeStepPoints !== undefined && s.hedgeStepPoints !== null && !(isNum(s.hedgeStepPoints) && s.hedgeStepPoints >= 0)) {
+            errors.push(`${s.type}.hedgeStepPoints must be a number of option points, 0 or more (got ${JSON.stringify(s.hedgeStepPoints)})`);
+        }
         // sellDrift (points): a leg is sold at market once its resting sell is that far above its price. Absent = off; a typo must not silently disable it.
-        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy' || s.type === 'ExperimentalScaledStrategy') && s.sellDrift !== undefined && s.sellDrift !== null && !(isNum(s.sellDrift) && s.sellDrift > 0)) {
+        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy') && s.sellDrift !== undefined && s.sellDrift !== null && !(isNum(s.sellDrift) && s.sellDrift > 0)) {
             errors.push(`${s.type}.sellDrift must be a positive number of option points (got ${JSON.stringify(s.sellDrift)})`);
         }
         for (const field of requiredByType[s.type] ?? []) {

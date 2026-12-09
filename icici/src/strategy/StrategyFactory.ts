@@ -12,7 +12,6 @@ import ContinuousStrategy from './ContinuousStrategy';
 import SimpleContinuousStrategy from './SimpleContinuousStrategy';
 import DoubledSimpleContinuousStrategy from './DoubledSimpleContinuousStrategy';
 import ScaledHedgedStrategy from './ScaledHedgedStrategy';
-import ExperimentalScaledStrategy from './ExperimentalScaledStrategy';
 import BulkPcrStrategy from './BulkPcrStrategy';
 import BulkPcrAutoStartStrategy from './BulkPcrAutoStartStrategy';
 import TopStockOptionsOpeningGapStrategy from './TopStockOptionsOpeningGapStrategy';
@@ -58,7 +57,6 @@ STRATEGY_REGISTRY.set('HighLowStrategy', HighLowStrategy);
 STRATEGY_REGISTRY.set('SimpleContinuousStrategy', SimpleContinuousStrategy);
 STRATEGY_REGISTRY.set('DoubledSimpleContinuousStrategy', DoubledSimpleContinuousStrategy);
 STRATEGY_REGISTRY.set('ScaledHedgedStrategy', ScaledHedgedStrategy);
-STRATEGY_REGISTRY.set('ExperimentalScaledStrategy', ExperimentalScaledStrategy);
 STRATEGY_REGISTRY.set('FrontendStrategy', FrontendStrategy);
 
 export function createStrategy(config: StrategyInstanceConfig): Strategy | null {

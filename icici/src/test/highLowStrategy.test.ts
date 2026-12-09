@@ -4,7 +4,9 @@
  */
 import '../util/tz';
 import OrderClient from '../processes/strategies/OrderClient';
-import HighLowStrategy, { c2QualityFailure, higherHighLowSignal, breakoutConfirmed } from '../strategy/HighLowStrategy';
+import HighLowStrategy from '../strategy/HighLowStrategy';
+import ContractSelection from '../strategy/ContractSelection';
+import ReplayCandles from '../tools/ReplayCandles';
 import configService from '../prism/ConfigService';
 import { settingFor } from '../prism/configVocabulary';
 const tokenRouter = require('../processes/strategies/tokenRouter');
@@ -46,6 +48,7 @@ function make(userId: string, extra: any = {}): any {
     s.cfg = () => cfg;
     s.setting = (key: string) => settingFor(cfg, configService.getConfig().settings as any, key);
     s.stateFile = () => `/tmp/highlow-test-${userId}-${process.pid}.json`;
+    new ReplayCandles().attach(s);
     return s;
 }
 
@@ -91,14 +94,14 @@ async function twoCandles(s: any, c2: { high: number; low: number; close: number
 
     console.log('  c2 quality filters: body dominance and close location');
     const ok = { open: 100, high: 110, low: 100, close: 108 };
-    assert(c2QualityFailure(ok, 'CE', 60, 70) === undefined, 'CE body 80%, CLV 80% passes');
-    assert(c2QualityFailure({ ...ok, close: 106 }, 'CE', 60, 70) !== undefined, 'CE body 60% is not above 60');
-    assert(c2QualityFailure({ open: 100, high: 110, low: 94, close: 108 }, 'CE', 60, 70) !== undefined, 'CE CLV 87.5% ok but body 50% fails');
-    assert(c2QualityFailure({ open: 95, high: 110, low: 90, close: 108 }, 'CE', 60, 70) === undefined, 'CE body 65%, CLV 90% passes');
-    assert(c2QualityFailure({ open: 100, high: 120, low: 99, close: 112 }, 'CE', 50, 70) !== undefined, 'CE CLV 61.9% below 70 fails');
-    assert(c2QualityFailure({ open: 110, high: 110, low: 100, close: 102 }, 'PE', 60, 70) === undefined, 'PE body 80%, CLV 20% passes');
-    assert(c2QualityFailure({ open: 110, high: 110, low: 100, close: 104 }, 'PE', 50, 70) !== undefined, 'PE CLV 40% above 30 fails');
-    assert(c2QualityFailure({ open: 100, high: 100, low: 100, close: 100 }, 'CE', 60, 70) !== undefined, 'R2 = 0: no trade');
+    assert(ContractSelection.c2QualityFailure(ok, 'CE', 60, 70) === undefined, 'CE body 80%, CLV 80% passes');
+    assert(ContractSelection.c2QualityFailure({ ...ok, close: 106 }, 'CE', 60, 70) !== undefined, 'CE body 60% is not above 60');
+    assert(ContractSelection.c2QualityFailure({ open: 100, high: 110, low: 94, close: 108 }, 'CE', 60, 70) !== undefined, 'CE CLV 87.5% ok but body 50% fails');
+    assert(ContractSelection.c2QualityFailure({ open: 95, high: 110, low: 90, close: 108 }, 'CE', 60, 70) === undefined, 'CE body 65%, CLV 90% passes');
+    assert(ContractSelection.c2QualityFailure({ open: 100, high: 120, low: 99, close: 112 }, 'CE', 50, 70) !== undefined, 'CE CLV 61.9% below 70 fails');
+    assert(ContractSelection.c2QualityFailure({ open: 110, high: 110, low: 100, close: 102 }, 'PE', 60, 70) === undefined, 'PE body 80%, CLV 20% passes');
+    assert(ContractSelection.c2QualityFailure({ open: 110, high: 110, low: 100, close: 104 }, 'PE', 50, 70) !== undefined, 'PE CLV 40% above 30 fails');
+    assert(ContractSelection.c2QualityFailure({ open: 100, high: 100, low: 100, close: 100 }, 'CE', 60, 70) !== undefined, 'R2 = 0: no trade');
     console.log('  c2 filters in the strategy: weak body blocks the buy');
     calls = [];
     s = make('HL-body');
@@ -115,16 +118,16 @@ async function twoCandles(s: any, c2: { high: number; low: number; close: number
 
     console.log('  opensOutside / breakoutConfirmed helpers');
     const k1 = { high: 110, low: 90, close: 100 };
-    assert(higherHighLowSignal(k1, { high: 115, low: 95, close: 112 }) === 'CE', 'CE: higher high, low and close');
-    assert(higherHighLowSignal(k1, { high: 115, low: 90, close: 112 }) === undefined, 'CE needs a strictly higher low');
-    assert(higherHighLowSignal(k1, { high: 110, low: 95, close: 112 }) === undefined, 'CE needs a strictly higher high');
-    assert(higherHighLowSignal(k1, { high: 115, low: 95, close: 100 }) === undefined, 'CE needs a strictly higher close');
-    assert(higherHighLowSignal(k1, { high: 105, low: 85, close: 88 }) === 'PE', 'PE: lower high, low and close');
-    assert(higherHighLowSignal(k1, { high: 105, low: 85, close: 100 }) === undefined, 'PE needs a strictly lower close');
-    assert(higherHighLowSignal(k1, { high: 115, low: 85, close: 100 }) === undefined, 'outside bar both ways: none');
-    assert(higherHighLowSignal(k1, { high: NaN, low: 95, close: 112 }) === undefined, 'non-numeric: none');
-    assert(breakoutConfirmed({ high: 110, low: 90 }, { close: 111 }, 'CE') === true && breakoutConfirmed({ high: 110, low: 90 }, { close: 110 }, 'CE') === false, 'CE: c3 close must be above c1 high');
-    assert(breakoutConfirmed({ high: 110, low: 90 }, { close: 89 }, 'PE') === true && breakoutConfirmed({ high: 110, low: 90 }, { close: 90 }, 'PE') === false, 'PE: c3 close must be below c1 low');
+    assert(ContractSelection.getDirectionByHigherHighLow(k1, { high: 115, low: 95, close: 112 }) === 'CE', 'CE: higher high, low and close');
+    assert(ContractSelection.getDirectionByHigherHighLow(k1, { high: 115, low: 90, close: 112 }) === undefined, 'CE needs a strictly higher low');
+    assert(ContractSelection.getDirectionByHigherHighLow(k1, { high: 110, low: 95, close: 112 }) === undefined, 'CE needs a strictly higher high');
+    assert(ContractSelection.getDirectionByHigherHighLow(k1, { high: 115, low: 95, close: 100 }) === undefined, 'CE needs a strictly higher close');
+    assert(ContractSelection.getDirectionByHigherHighLow(k1, { high: 105, low: 85, close: 88 }) === 'PE', 'PE: lower high, low and close');
+    assert(ContractSelection.getDirectionByHigherHighLow(k1, { high: 105, low: 85, close: 100 }) === undefined, 'PE needs a strictly lower close');
+    assert(ContractSelection.getDirectionByHigherHighLow(k1, { high: 115, low: 85, close: 100 }) === undefined, 'outside bar both ways: none');
+    assert(ContractSelection.getDirectionByHigherHighLow(k1, { high: NaN, low: 95, close: 112 }) === undefined, 'non-numeric: none');
+    assert(ContractSelection.isBreakoutConfirmed({ high: 110, low: 90 }, { close: 111 }, 'CE') === true && ContractSelection.isBreakoutConfirmed({ high: 110, low: 90 }, { close: 110 }, 'CE') === false, 'CE: c3 close must be above c1 high');
+    assert(ContractSelection.isBreakoutConfirmed({ high: 110, low: 90 }, { close: 89 }, 'PE') === true && ContractSelection.isBreakoutConfirmed({ high: 110, low: 90 }, { close: 90 }, 'PE') === false, 'PE: c3 close must be below c1 low');
 
     console.log('  higherHighLow: candle structure replaces the 10-point close rule');
     // c1 = 10:05-10:15 (H 23510 L 23490 C 23490 via twoCandles ticks... close = last tick 23490); c2 high 23520 low 23495 close 23518 (< c1 high + 10)

@@ -20,7 +20,8 @@ import { INDEX_LOT_SIZE } from '../constants';
 //   Entry:    when a candle closes and BOTH agree, the candle closed at or after 14:00 (the first candle that can trade is 13:59-14:01,
 //             closing at 14:01), and it is an expiry day: one limit buy per broker of the ATM option (call = CE, put = PE) at the option's
 //             best bid (central order price), sized from the broker's investment (maxInvestment / maxInvestmentByBroker): whole lots that fit the budget at that price.
-//   Exit:     target only (2 points on the option by config), no stop: a resting target sell, otherwise the EOD close.
+//   Exit:     target (2 points on the option by config) and the block's stopLoss ('none' = no stop: a resting target sell, otherwise the EOD close).
+//   Limit:    maxProfitableTrades (optional): per broker per day, no new entry once profitable minus losing closed trades reaches it.
 //   One trade at a time. After a trade closes, no new entry for COOLDOWN_MS; the next candle that agrees after that is taken.
 //   Entries are evaluated on candle closes only, so the wait matters when a trade closes less than a minute before a candle closes.
 //
@@ -33,7 +34,9 @@ import { INDEX_LOT_SIZE } from '../constants';
 //
 // Config (config.yml):
 //   maxInvestment: 100000   - per broker (the 1 lakh budget); maxInvestmentByBroker overrides one broker
-//   target: 2 / stopLoss: 'none' - exit rules (block or settings); the stop must be 'none' for this strategy to trade
+//   target: 2               - exit rule (block or settings)
+//   stopLoss: 'none'        - or points / "N%"; must be written on the block (a settings stop is never inherited)
+//   maxProfitableTrades: 3  - optional positive integer; absent or 0 = no limit
 //   lastEntryTime: '15:00'  - no entry at or after this time (default 15:00)
 //   index: NIFTY, brokers: [kite]
 const BUCKET_SECONDS = 120;
@@ -166,19 +169,29 @@ export default class GammaBurstStrategy extends CandleEntryStrategy {
         const key = `${today} ${start}`;
         if (this.cycleStarted(key)) return skip(`${verdict} - this candle was already handled (restart)`);
         try {
-            // Target only: a stop (block or inherited from settings) or a missing target means this strategy must not trade.
+            // A missing target, or a stop not written on the block (it would be inherited from settings), means this strategy must not trade.
             const rules = this.exitRules();
-            if (rules.stop !== null) throw new Error(`stopLoss must be 'none' on this block (GammaBurst has no stop; got a stop)`);
+            const blockStop = (this.cfg() as any).stopLoss;
+            if (blockStop === undefined || blockStop === null) throw new Error(`stopLoss is not set on this block (give points, "N%" or 'none')`);
             if (rules.target === null) throw new Error(`target must be a value (GammaBurst exits at the target)`);
         } catch (e: any) {
             Log.log(`[${this.logTag}] ALERT: ${head} -> ${verdict} but ${e?.message ?? e} - not trading`);
             return;
         }
 
+        // maxProfitableTrades: judged per broker; a broker at the limit is left out, the others still enter.
+        const limit = Number((this.cfg() as any).maxProfitableTrades) || 0;
+        let brokers = this.brokers();
+        if (limit > 0) {
+            this.recordClosedTrades();
+            brokers = brokers.filter((b) => this.netProfitableTrades(b) < limit);
+            if (brokers.length === 0) return skip(`${verdict} - maxProfitableTrades ${limit} reached (${this.brokers().map((b) => `${b} net ${this.netProfitableTrades(b)}`).join(', ')})`);
+        }
+
         const right = trend === 'call' ? 'CE' : 'PE';
         const strike = this.atmStrike(niftyLtp);
-        Log.log(`[${this.logTag}] ${head} -> ${verdict} -> BUY ${right} ${strike} on this week's expiry, investment ${this.brokers().map((b) => `${b} ${investmentForBroker(this.cfg() as any, b)}`).join(', ')}`);
-        await this.startCycle(key, { index: 'NIFTY', strike, right, expiryOffset: 0 }, (b) => investmentForBroker(this.cfg() as any, b), undefined);
+        Log.log(`[${this.logTag}] ${head} -> ${verdict} -> BUY ${right} ${strike} on this week's expiry, investment ${brokers.map((b) => `${b} ${investmentForBroker(this.cfg() as any, b)}`).join(', ')}`);
+        await this.startCycle(key, { index: 'NIFTY', strike, right, expiryOffset: 0 }, (b) => investmentForBroker(this.cfg() as any, b), undefined, brokers.length < this.brokers().length ? brokers : undefined);
     }
 
     // Budget-sized, not a fixed quantity: whole lots of NIFTY that fit the rupee budget at the option's price (LimitEntryStrategy's rule).
@@ -196,6 +209,7 @@ export default class GammaBurstStrategy extends CandleEntryStrategy {
     // A trade that filled and has now fully closed starts the 1-minute wait. A cycle that never filled (refused / cancelled) does not.
     protected async onCycleEnded(): Promise<void> {
         if (!this.legs().some((l) => l.filledQty > 0)) return;
+        this.recordClosedTrades();
         this.markCycleEndedAt(Date.now());
         Log.log(`[${this.logTag}] trade closed - no new entry for ${COOLDOWN_MS / 1000}s`);
     }

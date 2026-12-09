@@ -419,7 +419,7 @@ strategies:
     firstSlot: '09:30'
     lastSlot: '15:10'
     slotMinutes: 1
-    maxInvestment: 50000
+    maxInvestment: 100000
     momentumThreshold: 5
     candleDuration: 10
     bodyDominance: 60
@@ -429,7 +429,7 @@ strategies:
     entryTimeoutMinutes: 5
     index: NIFTY
     brokers:
-      - paper
+      - breeze
   - type: NextWeekStrategy
     enabled: false
     userId: NextWeek-NIFTY
@@ -447,13 +447,14 @@ strategies:
   - type: GammaBurstStrategy
     enabled: false
     userId: GammaBurst-NIFTY
-    maxInvestment: 100000
+    maxInvestment: 200000
     target: 2
     stopLoss: none
+    maxProfitableTrades: 3
     lastEntryTime: '15:00'
     index: NIFTY
     brokers:
-      - paper
+      - kite
   - type: HighLowStrategy
     enabled: false
     userId: HighLow-NIFTY
@@ -472,20 +473,21 @@ strategies:
   - type: ExpiryStrategy
     enabled: false
     userId: Expiry-NIFTY
+    maxProfitableTrades: -1
     right: PE
-    maxInvestment: 50000
+    maxInvestment: 10000
     maxProfit: 20000
-    target: 10
+    target: 5
     stopLoss: 10
     driftPoints: 10
+    entryEndTime: '15:00'
     index: NIFTY
     brokers:
       - breeze
-      - kite
     maxInvestmentByBroker:
-      kite: 100000
+      kite: 50000
       ant: 50000
-      breeze: 50000
+      breeze: 10000
       prism: 50000
   - type: ExpiryStrategy
     enabled: false
@@ -514,6 +516,7 @@ strategies:
       prism: 50000
     maxProfit: 10000
     priceDiff: 20
+    hedgeStepPoints: 2
     maxLegsPerSide: 5
     stackRecoveryPoints: 20
     slDistance: 20
@@ -527,13 +530,17 @@ strategies:
     onePositionPerSide: true
     maxInvestment: 100000
     maxInvestmentByBroker:
-      kite: 200000
-      breeze: 100000
+      kite: 300000
+      breeze: 200000
     maxProfit: 1000000
-    priceDiff: 20
+    priceDiff: 15
+    hedgeStepPoints: 2
     maxLegsPerSide: 5
     stackRecoveryPoints: 20
-    slDistance: 20
+    slDistance: 15
+    hedgeReduceMinSurplus: 2000
+    hedgeReduceSurplusRatio: 0.25
+    maxHedgeQuantity: 7020
   - type: ScaledHedgedStrategy
     enabled: false
     brokers:
@@ -546,22 +553,7 @@ strategies:
       breeze: 100000
     maxProfit: 5000
     priceDiff: 15
-    slDistance: 50
-  - type: ExperimentalScaledStrategy
-    userId: Experimental-Scaled-1
-    enabled: false
-    brokers:
-      - kite
-      - ant
-    initialQuantity: 65
-    skipNearestExpiryOnExpiryDay: false
-    onePositionPerSide: true
-    maxInvestment: 50000
-    maxInvestmentByBroker:
-      kite: 100000
-      ant: 50000
-    maxProfit: 5000
-    priceDiff: 10
+    hedgeStepPoints: 2
     slDistance: 50
   - type: FrontendStrategy
     users:
