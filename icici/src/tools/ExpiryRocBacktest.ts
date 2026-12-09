@@ -9,7 +9,7 @@
  *
  * Simulated broker: a limit buy fills at its limit on the first later tick at or below it; a resting sell fills at its limit on the first later
  * tick at or above it; positions open at the last tick are marked there. No slippage, spread, brokerage or broker-side protection.
- * Only strikes present in the stored OptionQuote data can be bought. The window is the Strategy time window (10:00-15:00): the replay starts
+ * Only strikes present in the stored OptionQuote data can be bought; when the wanted at-the-money strike has no price yet the nearest priced strike of the same right is bought instead. The window is the Strategy time window (10:00-15:00): the replay starts
  * buying one minute after the first tick (option prices must exist first).
  *
  * Output: one `[<day>] realized=.. unrealized=.. trades=..` line on stderr (the BacktestSweep 'ER' parser reads it) and the trade list on stdout.
@@ -103,8 +103,17 @@ async function main() {
     const client: any = {
         getPCR: async () => null,
         resolveOptionContract: async (_u: string, p: any) => {
-            const c = contracts.get(contractKey(p.strike, p.right));
-            if (!c) throw new Error(`no ticks for ${p.strike}${p.right}`);
+            // The stored data holds a few strikes and not every one has ticked yet: when the wanted strike has no price, the nearest strike of the same right that has one is used.
+            let best: string | undefined;
+            for (const [k, c] of contracts) {
+                if (!k.endsWith(`_${p.right}`) || !latest.has(k)) continue;
+                const dist = Math.abs(Number(k.split('_')[0]) - p.strike);
+                if (best === undefined || dist < Math.abs(Number(best.split('_')[0]) - p.strike)) best = k;
+            }
+            const want = contractKey(p.strike, p.right);
+            const key = latest.has(want) ? want : best;
+            const c = key ? contracts.get(key) : undefined;
+            if (!c) throw new Error(`no priced contract for ${p.strike}${p.right}`);
             return c;
         },
         getOrderPrice: async (_u: string, p: any) => ({ price: priceOf(p.token) }),
