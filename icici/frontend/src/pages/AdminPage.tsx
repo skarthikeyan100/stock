@@ -31,7 +31,6 @@ interface UserRow extends AuthUser {
 const STRATEGY_PNL_USER: Record<string, string> = {
   continuousStrategy: 'ContinuousStrategy',
   sentimentStrategy: 'SentimentStrategy',
-  rateOfChangeStrategy: 'RateOfChangeStrategy',
   gapStrategy: 'GapStrategy',
   goodMorningStrategy: 'GoodMorningStrategy',
   goodMorningSensexStrategy: 'GoodMorningSensexStrategy',
@@ -609,15 +608,6 @@ export default function AdminPage() {
     'intermittentStrategy.threshold': { description: 'Adverse points moved (below last price) that triggers the next buy.', values: 'Integer points.' },
     'intermittentStrategy.logEnabled': { description: "Write this strategy's own decision/trade log lines.", values: 'On/Off.' },
 
-    'rateOfChangeStrategy.enabled': { description: 'Turn this strategy on/off.', values: 'On/Off.' },
-    'rateOfChangeStrategy.pointsThreshold': { description: "NIFTY's velocity (points moved over the datapoint window) must reach this magnitude to trigger an entry.", values: 'Integer points, checked as ±value.' },
-    'rateOfChangeStrategy.accelerationThreshold': { description: "NIFTY's acceleration (change in velocity) must reach this magnitude to trigger/confirm an entry.", values: 'Integer points, checked as ±value.' },
-    'rateOfChangeStrategy.quantity': { description: 'Lot size used for the entry.', values: 'Integer, must match the instrument lot size.' },
-    'rateOfChangeStrategy.numberOfDatapointsReceived': { description: 'Number of recent NIFTY ticks used to compute velocity/acceleration.', values: 'Integer count of datapoints, e.g. 50.' },
-    'rateOfChangeStrategy.targetPrice': { description: 'Profit target, in points above entry, that closes the position.', values: 'Integer points.' },
-    'rateOfChangeStrategy.stopLossPrice': { description: 'Loss, in points below entry, that force-closes the position.', values: 'Integer points.' },
-    'rateOfChangeStrategy.maxHoldTimeMinutes': { description: 'Force-close the position after this much time in the trade regardless of price.', values: 'Integer minutes.' },
-    'rateOfChangeStrategy.logEnabled': { description: "Write this strategy's own decision/trade log lines.", values: 'On/Off.' },
 
     'gapStrategy.enabled': { description: 'Turn this strategy on/off.', values: 'On/Off.' },
     'gapStrategy.pointsThreshold': { description: "Today's opening gap from previous close must reach this magnitude to trigger an entry.", values: 'Integer points, checked as ±value.' },
@@ -1250,24 +1240,6 @@ export default function AdminPage() {
                             <Col md={6}>{renderConfigField('Threshold', ['intermittentStrategy', 'threshold'], config.intermittentStrategy?.threshold)}</Col>
                           </Row>
                           {renderConfigField('Log Enabled', ['intermittentStrategy', 'logEnabled'], config.intermittentStrategy?.logEnabled, 'boolean')}
-                        </>
-                      ),
-                    },
-                    {
-                      configKey: 'rateOfChangeStrategy',
-                      title: 'Rate of Change Strategy',
-                      renderFields: () => (
-                        <>
-                          <Row>
-                            <Col md={6}>{renderConfigField('Points Threshold', ['rateOfChangeStrategy', 'pointsThreshold'], config.rateOfChangeStrategy?.pointsThreshold)}</Col>
-                            <Col md={6}>{renderConfigField('Acceleration Threshold', ['rateOfChangeStrategy', 'accelerationThreshold'], config.rateOfChangeStrategy?.accelerationThreshold)}</Col>
-                            <Col md={6}>{renderConfigField('Quantity', ['rateOfChangeStrategy', 'quantity'], config.rateOfChangeStrategy?.quantity)}</Col>
-                            <Col md={6}>{renderConfigField('Data Points Window', ['rateOfChangeStrategy', 'numberOfDatapointsReceived'], config.rateOfChangeStrategy?.numberOfDatapointsReceived)}</Col>
-                            <Col md={6}>{renderConfigField('Target Price', ['rateOfChangeStrategy', 'targetPrice'], config.rateOfChangeStrategy?.targetPrice)}</Col>
-                            <Col md={6}>{renderConfigField('Stop Loss Price', ['rateOfChangeStrategy', 'stopLossPrice'], config.rateOfChangeStrategy?.stopLossPrice)}</Col>
-                            <Col md={6}>{renderConfigField('Max Hold Time (min)', ['rateOfChangeStrategy', 'maxHoldTimeMinutes'], config.rateOfChangeStrategy?.maxHoldTimeMinutes)}</Col>
-                          </Row>
-                          {renderConfigField('Log Enabled', ['rateOfChangeStrategy', 'logEnabled'], config.rateOfChangeStrategy?.logEnabled, 'boolean')}
                         </>
                       ),
                     },

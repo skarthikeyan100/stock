@@ -19,7 +19,7 @@ settings:
   hotRestartDuringMarketHours: false
   eodReconcileTime: '15:45'
   entryTimeoutMinutes: 5
-  eodCloseTime: '15:30'
+  eodCloseTime: '16:00'
   entryStartTime: '10:00'
   maxProfit: 5000
   combinedMaxProfit: 100000
@@ -462,7 +462,7 @@ strategies:
     enabled: false
     userId: Expiry-NIFTY
     maxProfitableTrades: -1
-    right: PE
+    right: CE
     maxInvestment: 10000
     maxProfit: 20000
     target: 5
@@ -535,7 +535,7 @@ strategies:
     stackRecoveryPoints: 20
     slDistance: 20
   - type: DoubledSimpleContinuousStrategy
-    enabled: true
+    enabled: false
     brokers:
       - kite
       - breeze
@@ -551,7 +551,7 @@ strategies:
     hedgeStepPoints: 2
     maxLegsPerSide: 5
     stackRecoveryPoints: 20
-    slDistance: 15
+    slDistance: 100
     hedgeReduceMinSurplus: 2000
     hedgeReduceSurplusRatio: 0.25
     maxHedgeQuantity: 7020
