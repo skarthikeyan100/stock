@@ -7,6 +7,7 @@
 // STRATEGY=Doubled|Simple|ScaledHedged (no 4th argument) replays that type's own config.yml instances. The root entry's order-book surplus is
 // read from the tbq/tsq columns of the stored option ticks (a strike that was not stored gives no entry).
 // INVEST=<rupees> runs one kite instance only (the type's first block, its own maxProfit) with that maxInvestment.
+// HEDGE_STEP=<points> overrides hedgeStepPoints (0 = every hedge level keeps the same target and stop).
 // csvDir holds Quote.csv, OptionQuote.csv (one expiry only) and Pcr.csv; logs and the replay state file are written there.
 const fs = require('fs'), path = require('path');
 const { parse } = require('csv-parse/sync');
@@ -63,7 +64,7 @@ const t = (ms) => new RealDate(ms).toTimeString().slice(0, 8);
 
     for (const inst of instances) {
         // broker is cleared so every instance takes the same (default) contract path; its own caps stay.
-        const cfg = { ...inst, enabled: true, broker: undefined, ...(priceDiff ? { priceDiff: Number(priceDiff), slDistance: Number(slDistance) } : {}) };
+        const cfg = { ...inst, enabled: true, broker: undefined, ...(priceDiff ? { priceDiff: Number(priceDiff), slDistance: Number(slDistance) } : {}), ...(process.env.HEDGE_STEP ? { hedgeStepPoints: Number(process.env.HEDGE_STEP) } : {}) };
         const broker = inst.broker || 'kite';
         const mock = new utils.BacktestOrderClient(dir, 'call');
         const sells = new Map(), fills = [];
