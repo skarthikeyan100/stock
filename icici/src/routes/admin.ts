@@ -1,11 +1,15 @@
 import Log from '../util/Log';
+import fs from 'fs';
+import path from 'path';
 import express from 'express';
 import configService from '../prism/ConfigService';
 import { validateFlatConfig, validateConfigFile } from '../prism/configValidation';
 import OrderClient from '../processes/strategies/OrderClient';
 import StrategiesClient from '../ipc/StrategiesClient';
 import { asyncRouter } from './asyncRouter';
-import { requireAdmin } from './session';
+import { requireAdmin, requireCsrfHeader } from './session';
+import { parseRecommendation, recommendationKey, tradeInProgress } from '../strategy/recommendationBlock';
+import { localDayKey } from '../strategy/dayKey';
 import { levelRules } from '../levelRules';
 import { toPercentNumber } from '../prism/percentConfig';
 const strategiesClient = StrategiesClient.getInstance();
@@ -39,6 +43,55 @@ router.post('/strategies/:type/reset', requireAdmin, async function (req: expres
         Log.log(e);
         res.sendStatus(500);
     }
+});
+
+// ============================== Recommendation block ==============================
+// The HTTP form of the /recommend skill: sets the RecommendationStrategy block Recommendation-1 in config.yml to the given trade and enables it.
+// The strategy places the order. Parameters are the ones POST /order/buy takes. Only that block is changed.
+const REC_USER = 'Recommendation-1';
+
+router.post('/strategies/recommendation', requireAdmin, requireCsrfHeader, async function (req: express.Request, res) {
+    const findBlock = (): any => (configService.getConfig().strategies || []).find((s: any) => s.type === 'RecommendationStrategy' && s.userId === REC_USER);
+    try {
+        // Read first: from here to the write nothing yields, so two requests cannot interleave.
+        const held = ((await orderClient.stats(REC_USER)).trades as any[]).find((t) => t.user === REC_USER && Number(t.quantity) > 0);
+        const block = findBlock();
+        if (!block) { res.status(404).json({ error: `config.yml has no RecommendationStrategy block ${REC_USER}` }); return; }
+        const parsed = parseRecommendation(req.query as Record<string, unknown>, block.entryOffset == null ? 5 : Number(block.entryOffset));
+        if ('error' in parsed) { res.status(400).json({ error: parsed.error }); return; }
+
+        let state: any = null;
+        try {
+            state = JSON.parse(fs.readFileSync(path.join(__dirname, `../../.RecommendationStrategy.${REC_USER}.json`), 'utf8'));
+        } catch (e: any) {
+            if (e?.code !== 'ENOENT') throw new Error(`the state file of ${REC_USER} could not be read, nothing changed: ${e?.message ?? e}`);
+        }
+        const today = localDayKey();
+        const busy = held ? `open position ${held.broker ?? ''} ${held.tsym}` : tradeInProgress(state, today);
+        if (busy) { res.status(409).json({ error: `A trade is still in progress: ${busy}` }); return; }
+        const next = { ...block, ...parsed.values };
+        if (state?.day === today && state.keys?.includes(recommendationKey(next))) { res.status(409).json({ error: 'This recommendation was already placed today' }); return; }
+
+        Object.assign(block, parsed.values, { enabled: true });
+        configService.writeConfig(configService.getConfig());
+        configService.reloadNow();
+        Log.log(`[recommendation] ${REC_USER} set and enabled: ${next.index} ${next.contract} entry ${next.entryPrice} target ${next.targetPrice} stop ${next.stopLoss}`);
+    } catch (e: any) {
+        Log.log('[frontend] /strategies/recommendation failed:', e);
+        res.status(500).json({ error: e?.message ?? String(e) });
+        return;
+    }
+    // The block is saved: a failed live sync is not an error (every process also hot-reads config.yml).
+    try { await strategiesClient.syncFromConfig(); } catch (e) { Log.log('[recommendation] Failed to live-sync strategies process:', e); }
+    try { await orderClient.reloadUserLimits(); } catch (e) { Log.log('[recommendation] Failed to live-sync order-process user limits:', e); }
+
+    const block = findBlock();
+    const offset = block.entryOffset == null ? 5 : Number(block.entryOffset);
+    res.json({
+        userId: REC_USER, enabled: block.enabled, index: block.index, contract: block.contract,
+        entryPrice: block.entryPrice, targetPrice: block.targetPrice, stopLoss: block.stopLoss,
+        orderPrice: Math.round((block.entryPrice - offset) * 100) / 100, brokers: block.brokers, maxInvestment: block.maxInvestment, startTime: block.startTime,
+    });
 });
 
 // ============================== Market Data / Quotes ==============================

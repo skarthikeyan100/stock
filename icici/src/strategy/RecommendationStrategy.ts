@@ -8,6 +8,7 @@ import { isPastEodClose } from '../util/eodClose';
 import { investmentForBroker, resolveMaxInvestment } from '../prism/configVocabulary';
 import { LimitEntryStrategy, Leg, ResolvedEntry } from './LimitEntryStrategy';
 import { watchTokenOnSource, unwatchTokenOnSource } from '../processes/strategies/tokenRouter';
+import { recommendationKey } from './recommendationBlock';
 import { RecState, RecWatch, atmStrike, backAtEntry, hitTarget, nextAction, oppositeRight } from './recommendationCycle';
 
 const DEFAULT_ENTRY_TOLERANCE = 10; // option-price points
@@ -100,10 +101,9 @@ export default class RecommendationStrategy extends LimitEntryStrategy {
         }
     }
 
-    // Identifies one recommendation (its contract, prices, budget and offset). Persisted per day, so the same one is never placed twice.
+    // See recommendationKey.
     static keyOf(cfg: any): string {
-        const offset = cfg.entryOffset == null ? 5 : Number(cfg.entryOffset);
-        return `${cfg.contract}|${Number(cfg.entryPrice)}|${Number(cfg.targetPrice)}|${Number(cfg.stopLoss)}|${Number(cfg.maxInvestment)}|${offset}`;
+        return recommendationKey(cfg);
     }
 
     // The recommendation's target and stop are distances from its entry price; the exits sit the same distances from the real (average) fill.
