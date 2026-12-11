@@ -4,6 +4,8 @@
 // Run from the repo root after `npx tsc`, without network so live Mongo and brokers are unreachable:
 //   MOCK_BROKER=true unshare -rn node scripts/claude/doubled-day-replay.js <csvDir> [priceDiff slDistance [Doubled|Simple|SimpleDoubled]]
 // With a 4th argument every variant runs once with the same caps (maxInvestment 200000, no maxProfit trip). SimpleDoubled is SimpleContinuous with hedge quantity x2, patched in memory only.
+// STRATEGY=Doubled|Simple|ScaledHedged (no 4th argument) replays that type's own config.yml instances. The root entry's order-book surplus is
+// read from the tbq/tsq columns of the stored option ticks (a strike that was not stored gives no entry).
 // csvDir holds Quote.csv, OptionQuote.csv (one expiry only) and Pcr.csv; logs and the replay state file are written there.
 const fs = require('fs'), path = require('path');
 const { parse } = require('csv-parse/sync');
@@ -27,7 +29,23 @@ const t = (ms) => new RealDate(ms).toTimeString().slice(0, 8);
     const lines = [];
     Log.log = (...a) => lines.push(`${t(now)} ${a.map((x) => (x instanceof Error ? x.message : String(x))).join(' ')}`);
     dist('strategy/globalMaxProfitLatch').isGlobalMaxProfitLatched = async () => false;
-    const type = !variant || variant === 'Doubled' ? 'DoubledSimpleContinuousStrategy' : 'SimpleContinuousStrategy';
+    const byName = { Doubled: 'DoubledSimpleContinuousStrategy', Simple: 'SimpleContinuousStrategy', ScaledHedged: 'ScaledHedgedStrategy' };
+    const type = byName[process.env.STRATEGY] || (!variant || variant === 'Doubled' ? byName.Doubled : byName.Simple);
+    const depth = new Map(); // `${strike}${CE|PE}` -> [ms, tbq - tsq]
+    for (const r of parse(fs.readFileSync(path.join(csv, 'OptionQuote.csv'), 'utf8'), { columns: true, skip_empty_lines: true })) {
+        if (r.index !== 'NIFTY' || !r.tbq || !r.tsq) continue;
+        const key = `${r.strike}${r.optionType}`;
+        if (!depth.has(key)) depth.set(key, []);
+        depth.get(key).push([Number(r.ltt) * 1000, Number(r.tbq) - Number(r.tsq)]);
+    }
+    for (const rows of depth.values()) rows.sort((a, b) => a[0] - b[0]);
+    const surplusAt = (key) => { const rows = depth.get(key) || []; let lo = 0, hi = rows.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (rows[mid][0] <= now) lo = mid + 1; else hi = mid; } return lo ? rows[lo - 1][1] : null; };
+    const Selection = dist('strategy/ContractSelection').default;
+    Selection.prototype.getDirectionBySurplus = async function (_index, spot, step) {
+        const ceStrike = Math.ceil(spot / step) * step, peStrike = Math.floor(spot / step) * step;
+        const ce = surplusAt(`${ceStrike}CE`), pe = surplusAt(`${peStrike}PE`);
+        return { side: ce === null || pe === null ? null : Selection.sideOfSurplus(ce, pe), ce, pe, ceStrike, peStrike, ceToken: '', peToken: '' };
+    };
     let Strategy = dist(`strategy/${type}`).default;
     if (variant === 'SimpleDoubled') {
         const Module = require('module'), file = path.resolve('dist/strategy/SimpleContinuousStrategy.js');
