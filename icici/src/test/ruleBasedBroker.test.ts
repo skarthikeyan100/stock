@@ -31,7 +31,7 @@ const stub: any = new Proxy({}, {
 function make(broker: string) {
     const s: any = new RuleBasedStrategy('RuleBased-test');
     s.getConfig = () => ({ enabled: true, broker, indicators: [], quantity: 65, logEnabled: false, requireAllIndicators: true });
-    s.setting = (k: string) => (k === 'target' ? 10 : k === 'stopLoss' ? 'none' : k === 'maxHoldTimeMinutes' ? 60 : undefined);
+    s.setting = (k: string) => (k === 'target' ? 10 : k === 'completeStop' ? 'none' : k === 'maxHoldTimeMinutes' ? 60 : undefined);
     s.instanceConfig = () => ({});
     return s;
 }

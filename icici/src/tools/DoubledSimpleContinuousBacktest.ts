@@ -7,7 +7,7 @@
  *
  * Differs from ContinuousStrategyBacktest because SimpleContinuous works through resting limit SELLS and market buys:
  *  - a buy fills at the last known tick price of the contract (no slippage, no spread);
- *  - a resting sell fills at its LIMIT price on the first tick with ltp >= limit (the limit is the entry + priceDiff);
+ *  - a resting sell fills at its LIMIT price on the first tick with ltp >= limit (the limit is the entry + target);
  *  - PCR comes from Pcr.csv: the latest row fetched at or before the simulated time (none yet = no entry, as live);
  *  - Date.now() is replaced by the simulated tick time, so the strategy's 5 s / 10 s / 30 s retry timers run on market time;
  *  - nothing closes at the end of the day (MOCK_BROKER disables the EOD close): open legs are reported at their last price.
@@ -17,7 +17,7 @@
  *
  * Usage: tsc && MOCK_BROKER=true node ./dist/tools/SimpleContinuousBacktest.js --allDays <baseDir> [--verbose]
  *        (baseDir/<Mon-DD>/csv/{Quote,OptionQuote,Pcr}.csv; a day without Pcr.csv is skipped)
- *        [--maxProfit <rupees>] [--priceDiff <points>] [--maxInvestment <rupees>] override the config for the run.
+ *        [--maxProfit <rupees>] [--target <points>] [--stop <points>] [--completeStop <points>] [--maxInvestment <rupees>] override the config for the run.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -206,11 +206,11 @@ async function main() {
     const ov = (k: string) => getArg(k, '');
     configService.config.strategies = (configService.config.strategies || []).map((s: any) =>
         s.type === 'SimpleContinuousStrategy'
-            ? { ...s, enabled: true, ...(ov('maxProfit') ? { maxProfit: Number(ov('maxProfit')) } : {}), ...(ov('priceDiff') ? { priceDiff: Number(ov('priceDiff')) } : {}), ...(ov('maxInvestment') ? { maxInvestment: Number(ov('maxInvestment')) } : {}) }
+            ? { ...s, enabled: true, ...(ov('maxProfit') ? { maxProfit: Number(ov('maxProfit')) } : {}), ...(ov('target') ? { target: Number(ov('target')) } : {}), ...(ov('stop') ? { stop: Number(ov('stop')) } : {}), ...(ov('completeStop') ? { completeStop: Number(ov('completeStop')) } : {}), ...(ov('maxInvestment') ? { maxInvestment: Number(ov('maxInvestment')) } : {}) }
             : s
     );
     const c: any = configService.getStrategyConfig('SimpleContinuousStrategy');
-    console.error(`Config: maxInvestment=${c.maxInvestment} maxProfit=${c.maxProfit} priceDiff=${c.priceDiff} onePositionPerSide=${c.onePositionPerSide} (per simulated broker)`);
+    console.error(`Config: maxInvestment=${c.maxInvestment} maxProfit=${c.maxProfit} target=${c.target} stop=${c.stop} completeStop=${c.completeStop} onePositionPerSide=${c.onePositionPerSide} (per simulated broker)`);
 
     const days = discoverDayFolders(ALL_DAYS_DIR);
     const out: DaySummary[] = [];

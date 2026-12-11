@@ -31,7 +31,7 @@ Date.now = () => now;
 const MIN = 60_000;
 
 function make(): any {
-    const cfg: any = { type: 'HighLowStrategy', userId: 'CP', quantity: 130, target: 10, stopLoss: 8, brokers: ['paper'], index: 'NIFTY' };
+    const cfg: any = { type: 'HighLowStrategy', userId: 'CP', quantity: 130, target: 10, completeStop: 8, brokers: ['paper'], index: 'NIFTY' };
     const s: any = new HighLowStrategy('CP');
     s.enabled = true;
     s.cfg = () => cfg;

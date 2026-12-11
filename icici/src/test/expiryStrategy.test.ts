@@ -59,7 +59,7 @@ const files: string[] = [];
 let timeOpen = true; // stands in for the TimeWindow (Strategy.isTimeInRange, 10:00-15:00)
 // Unless `realFirst`, the signals favour cfg.right for the FIRST entry only, so a case starts on a known side.
 function make(userId: string, extra: any = {}, realFirst = false): any {
-    const cfg: any = { type: 'ExpiryStrategy', userId, right: 'CE', maxInvestment: 6600, target: 10, stopLoss: 10, driftPoints: 10, brokers: ['kite'], index: 'NIFTY', ...extra };
+    const cfg: any = { type: 'ExpiryStrategy', userId, right: 'CE', maxInvestment: 6600, target: 10, completeStop: 10, driftPoints: 10, brokers: ['kite'], index: 'NIFTY', ...extra };
     const s: any = new ExpiryStrategy(userId);
     s.enabled = true;
     s.momentum.readDepth = async (_s: any, tokens: string[]) => new Map(tokens.map((t) => [t, { tbq: signal && t.startsWith(signal) ? 200 : 50, tsq: 100 }]));

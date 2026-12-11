@@ -1,4 +1,4 @@
-// The market exit of ONE open leg by a price rule, shared by SimpleContinuousStrategy (slDistance, sellDrift), ScaledHedgedStrategy and
+// The market exit of ONE open leg by a price rule, shared by SimpleContinuousStrategy (completeStop, sellDrift), ScaledHedgedStrategy and
 // ScaledHedgedStrategy (sellDrift): cancel the leg's resting sell(s), then sell what is left through the platform's central square-off (its own
 // LTP-intent pricing). The leg stays open until the sell's fill event closes it, and the strategy's normal follow-up runs from there. One instance per
 // strategy; both rules come through here, so a leg never has two exits out at once.
@@ -13,6 +13,7 @@ export interface ExitLeg {
     id: string; tsym: string; token: string; status: 'open' | 'closed';
     qty: number; soldQty: number; sellQty: number; sellShortfall?: number; sellPrice: number;
     exiting?: boolean; // persisted: an exit sell of this leg went out and its follow-up has not run yet (a restart in between: chainFollowUp.lostExitFollowUp)
+    stopExit?: boolean; // persisted: that exit sell was the stop loss one
 }
 
 export interface ExitReason { label: 'STOP LOSS' | 'SELL DRIFT'; detail: string }
@@ -37,18 +38,18 @@ export function pointsRule(v: unknown): number {
     return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-// Step-based stop (ScaledHedgedStrategy; 2026-12-02): the stop distance is `slDistance` for a leg holding one
-// `base` (initialQuantity) and falls by `step` (priceDiff) for each further full `base` the leg holds, never below `step`.
-// base 130, slDistance 50, step 10: 130 -> 50, 260 -> 40, 390 -> 30, 520 -> 20, 650 -> 10 (and 10 from there on).
-export function stepStopDistance(qty: number, base: number, slDistance: number, step: number): number {
-    if (!(slDistance > 0) || !(base > 0) || !(step > 0) || !(qty > 0)) return 0;
+// Step-based stop (ScaledHedgedStrategy; 2026-12-02): the stop distance is `completeStop` for a leg holding one
+// `base` (initialQuantity) and falls by `step` (the strategy's `stop`) for each further full `base` the leg holds, never below `step`.
+// base 130, completeStop 50, step 10: 130 -> 50, 260 -> 40, 390 -> 30, 520 -> 20, 650 -> 10 (and 10 from there on).
+export function stepStopDistance(qty: number, base: number, completeStop: number, step: number): number {
+    if (!(completeStop > 0) || !(base > 0) || !(step > 0) || !(qty > 0)) return 0;
     const extra = Math.max(0, Math.floor((qty - base) / base + 1e-9));
-    return Math.max(step, slDistance - step * extra);
+    return Math.max(step, completeStop - step * extra);
 }
 
-// Step-based target (same strategies; 2026-12-02): the target distance is `step` (priceDiff, the config base) for a leg holding one `base`
+// Step-based target (same strategies; 2026-12-02): the target distance is `step` (the config `target`) for a leg holding one `base`
 // (initialQuantity) and grows by STEP_TARGET_INCREMENT (+5) for each further full `base` the leg holds. Like the stop it is a function of the leg's
-// quantity only (nothing extra is persisted): base 130, priceDiff 10: 130 -> 10, 260 -> 15, 390 -> 20, 520 -> 25.
+// quantity only (nothing extra is persisted): base 130, target 10: 130 -> 10, 260 -> 15, 390 -> 20, 520 -> 25.
 export const STEP_TARGET_INCREMENT = 5;
 export function stepTargetDistance(qty: number, base: number, step: number): number {
     if (!(step > 0)) return step;
@@ -57,11 +58,11 @@ export function stepTargetDistance(qty: number, base: number, step: number): num
     return step + STEP_TARGET_INCREMENT * extra;
 }
 
-// The stop of a leg: its price has fallen to entry - stepStopDistance(its quantity). Same reason label as the fixed slDistance stop.
-export function stepStopReason(leg: ExitLeg & { entry: number }, ltp: number, base: number, slDistance: number, step: number): ExitReason | undefined {
-    const sl = stepStopDistance(leg.qty, base, slDistance, step);
+// The stop of a leg: its price has fallen to entry - stepStopDistance(its quantity). Same reason label as the fixed completeStop.
+export function stepStopReason(leg: ExitLeg & { entry: number }, ltp: number, base: number, completeStop: number, step: number): ExitReason | undefined {
+    const sl = stepStopDistance(leg.qty, base, completeStop, step);
     if (!(sl > 0) || !(ltp > 0) || !(ltp <= leg.entry - sl)) return undefined;
-    return { label: 'STOP LOSS', detail: `${leg.tsym} ${ltp} <= entry ${leg.entry.toFixed(2)} - stop ${sl} (slDistance ${slDistance} at qty ${leg.qty}, base ${base}, step ${step})` };
+    return { label: 'STOP LOSS', detail: `${leg.tsym} ${ltp} <= entry ${leg.entry.toFixed(2)} - completeStop ${sl} (configured ${completeStop} at qty ${leg.qty}, base ${base}, step ${step})` };
 }
 
 // sellDrift: the leg's recorded resting sell is at least `sellDrift` points above the option's price. A leg with no resting sell price recorded never
@@ -136,6 +137,7 @@ export class LegExits {
             if (quantity <= 0) return;
             Log.log(`${tag} ${why.detail}: selling ${quantity} at market`);
             leg.exiting = true;
+            leg.stopExit = why.label === 'STOP LOSS';
             host.save();
             sending = true;
             this.attempts.set(leg.id, { until: Number.MAX_SAFE_INTEGER, out: true, target: true });

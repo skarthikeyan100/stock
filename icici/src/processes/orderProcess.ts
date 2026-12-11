@@ -968,7 +968,7 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
                         req.payload.instrumentId,
                         req.payload.quantity,
                         req.payload.exchange,
-                        req.payload.stopLossPoints,
+                        req.payload.completeStop,
                     ),
                 );
             }
@@ -1191,8 +1191,8 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
                 return { kind: 'response', id: req.id, ok: true, result: userOrderState() };
 
             case 'setTargetStopLoss': {
-                await setTargetStopLoss(req.userId, req.payload.token, req.payload.targetPoints, req.payload.stopLossPoints, normalizeBrokerName(req.payload?.broker) || undefined);
-                await mirrorSetTargetStopLoss(req.userId, req.payload.token, req.payload.targetPoints, req.payload.stopLossPoints);
+                await setTargetStopLoss(req.userId, req.payload.token, req.payload.target, req.payload.completeStop, normalizeBrokerName(req.payload?.broker) || undefined);
+                await mirrorSetTargetStopLoss(req.userId, req.payload.token, req.payload.target, req.payload.completeStop);
                 return { kind: 'response', id: req.id, ok: true };
             }
 
@@ -1426,8 +1426,8 @@ async function loadUserLimits() {
             brokers: user.brokers,
             perOrderCap: user.perOrderCap,
             strategyCapital: user.strategyCapital ?? user.allottedCapital,
-            targetPoints: user.targetPoints,
-            stopLossPoints: user.stopLossPoints,
+            manualTarget: user.manualTarget,
+            manualCompleteStop: user.manualCompleteStop,
             accountClosed: user.accountClosed,
             proficiencyLevel: user.proficiencyLevel,
             contractor: user.role === 'contractor',

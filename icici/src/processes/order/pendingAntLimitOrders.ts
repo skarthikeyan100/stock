@@ -45,6 +45,7 @@ function buildAntFillTrade(order: PendingAntLimitOrder, orderId: string, quantit
     trade.status = 'COMPLETE';
     trade.user = order.userId;
     trade.broker = 'ant';
+    trade.product = order.product;
     trade.brokerOrderId = orderId;
     return trade;
 }

@@ -123,7 +123,9 @@ router.get('/admin/erasure-log', requireAdmin, async function (_req, res) {
 router.post('/users/:email/settings', requireSelfOrAdmin('email'), async function (req, res) {
     try {
         const { email } = req.params;
-        const { lossLimit, investmentMode, useGTT, broker, brokers, perOrderCap, targetPoints, stopLossPoints, profitSplitPercent, enabled, investmentModeLocked, proficiencyLevel } = req.body;
+        const { lossLimit, investmentMode, useGTT, broker, brokers, perOrderCap, manualTarget, manualCompleteStop, profitSplitPercent, enabled, investmentModeLocked, proficiencyLevel } = req.body;
+        // Renamed 2026-12-11: refused rather than silently ignored.
+        if (req.body.targetPoints !== undefined || req.body.stopLossPoints !== undefined) { res.status(400).json({ error: 'targetPoints / stopLossPoints were renamed to manualTarget / manualCompleteStop - reload the page' }); return; }
         // Canonical names win; the old ones (lotCount / investmentAmount / allottedCapital) are still accepted (REFACTOR_PLAN.md section 3).
         const lotCount = req.body.lotLimit ?? req.body.lotCount;
         const investmentAmount = req.body.accountCapital ?? req.body.investmentAmount;
@@ -140,7 +142,7 @@ router.post('/users/:email/settings', requireSelfOrAdmin('email'), async functio
                     return;
                 }
                 // Level gating (src/levelGate.ts): a Beginner cannot choose fixed lots or set their own target / stop-loss.
-                const gate = gateSettings({ role: caller?.role, level: (await getUser(email))?.proficiencyLevel, investmentMode, targetPoints, stopLossPoints });
+                const gate = gateSettings({ role: caller?.role, level: (await getUser(email))?.proficiencyLevel, investmentMode, manualTarget, manualCompleteStop });
                 if (!gate.allowed) { res.status(403).json({ error: gate.error }); return; }
                 // An admin can lock a user's investment mode; a locked user cannot change it (sending the unchanged value is harmless).
                 if (investmentMode !== undefined) {
@@ -161,17 +163,17 @@ router.post('/users/:email/settings', requireSelfOrAdmin('email'), async functio
         if (useGTT !== undefined && typeof useGTT !== 'boolean') return bad('useGTT must be a boolean');
         if (enabled !== undefined && typeof enabled !== 'boolean') return bad('enabled must be a boolean');
         if (investmentModeLocked !== undefined && typeof investmentModeLocked !== 'boolean') return bad('investmentModeLocked must be a boolean');
-        for (const [k, v] of Object.entries({ perOrderCap, allottedCapital, targetPoints, stopLossPoints })) {
+        for (const [k, v] of Object.entries({ perOrderCap, allottedCapital, manualTarget, manualCompleteStop })) {
             // null clears the override
             if (v !== undefined && v !== null && !(finite(v) && (v as number) >= 0)) return bad(`${k} must be a number >= 0 (or null to clear)`);
         }
-        for (const [k, v] of Object.entries({ targetPoints, stopLossPoints })) {
+        for (const [k, v] of Object.entries({ manualTarget, manualCompleteStop })) {
             if (v !== undefined && v !== null && !((v as number) > 0)) return bad(`${k} must be greater than 0 (or null to clear)`);
         }
         if (profitSplitPercent !== undefined && !(finite(profitSplitPercent) && profitSplitPercent >= 0)) return bad('profitSplitPercent must be a number >= 0');
         if (proficiencyLevel !== undefined && proficiencyLevel !== 'beginner' && proficiencyLevel !== 'advanced') return bad("proficiencyLevel must be 'beginner' or 'advanced'");
         if (profitSplitPercent !== undefined && profitSplitPercent > 100) return bad('profitSplitPercent must be <= 100');
-        if (Object.values({ lossLimit, lotCount, investmentMode, investmentAmount, useGTT, broker, brokers, perOrderCap, allottedCapital, targetPoints, stopLossPoints, profitSplitPercent, enabled, investmentModeLocked, proficiencyLevel }).every((v) => v === undefined)) return bad('No settings supplied');
+        if (Object.values({ lossLimit, lotCount, investmentMode, investmentAmount, useGTT, broker, brokers, perOrderCap, allottedCapital, manualTarget, manualCompleteStop, profitSplitPercent, enabled, investmentModeLocked, proficiencyLevel }).every((v) => v === undefined)) return bad('No settings supplied');
         if (broker !== undefined && !isUserBroker(broker)) {
             res.status(400).json({ error: `Invalid broker '${broker}' (expected ${USER_BROKERS_TEXT})` });
             return;
@@ -194,7 +196,7 @@ router.post('/users/:email/settings', requireSelfOrAdmin('email'), async functio
             if (!change.allowed) { res.status(403).json({ error: change.error }); return; }
             if (proficiencyLevel === 'advanced' && normalizeLevel(target.proficiencyLevel) !== 'advanced') await applyAdvanced(email);
         }
-        const user = await updateUserSettings(email, { lossLimit, lotLimit: lotCount, investmentMode, investmentModeLocked, accountCapital: investmentAmount, useGTT, broker, brokers, perOrderCap, strategyCapital: allottedCapital, targetPoints, stopLossPoints, profitSplitPercent, enabled, proficiencyLevel: levelToWrite });
+        const user = await updateUserSettings(email, { lossLimit, lotLimit: lotCount, investmentMode, investmentModeLocked, accountCapital: investmentAmount, useGTT, broker, brokers, perOrderCap, strategyCapital: allottedCapital, manualTarget, manualCompleteStop, profitSplitPercent, enabled, proficiencyLevel: levelToWrite });
         if (!user) {
             res.status(404).json({ error: 'User not found' });
             return;

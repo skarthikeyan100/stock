@@ -119,10 +119,10 @@ async function main(): Promise<void> {
 
     const userEmail: string = settings.coverOrderUserEmail;
     const quantity: number = settings.coverOrderQuantity;
-    const stopLossPoints: number = settings.coverOrderStopLossPoints;
+    const stopLossPoints: number = settings.coverOrderCompleteStop;
 
     if (!userEmail || !quantity || !stopLossPoints) {
-        throw new Error('coverOrderEnabled is true but coverOrderUserEmail/Quantity/StopLossPoints are not fully configured on the GapStrategy block in config.yml.');
+        throw new Error('coverOrderEnabled is true but coverOrderUserEmail/coverOrderQuantity/coverOrderCompleteStop are not fully configured on the GapStrategy block in config.yml.');
     }
 
     // Safety gates (this places REAL orders from a file): trading day + market hours in IST, and a CSV written today.
@@ -190,7 +190,7 @@ async function main(): Promise<void> {
                 quantity,
                 exchange: 'NFO',
                 transactionType: 'BUY',
-                stopLossPoints,
+                completeStop: stopLossPoints,
             });
             console.log(`[gapScreenerCoverOrder] Placed cover order for ${row.antStockCode} -> ${row.optionContract}`);
             placed++;

@@ -26,7 +26,7 @@ for (const bad of [{ kite: 5000 }, [5000], '5000', '5000%', 0, -1, NaN]) {
 }
 assert.ok(validateConfigFile({ ...base, strategies: [{ type: 'GapStrategy', enabled: true }] }).some((e) => /brokers is required/.test(e)));
 assert.ok(validateConfigFile({ ...base, strategies: [{ type: 'GapStrategy', enabled: true, broker: 'kite', brokers: ['kite'] }] }).some((e) => /REMOVED/.test(e)));
-const sc = { type: 'SimpleContinuousStrategy', enabled: true, brokers: ['kite', 'ant'], initialQuantity: 65, maxInvestment: 1, priceDiff: 1 };
+const sc = { type: 'SimpleContinuousStrategy', enabled: true, brokers: ['kite', 'ant'], initialQuantity: 65, maxInvestment: 1, target: 1, stop: 1 };
 assert.deepStrictEqual(mp({ settings: { maxProfit: 5000 }, strategies: [sc] }), []);
 const none = mp({ settings: {}, strategies: [sc] });
 assert.strictEqual(none.length, 1, 'one error per block, not per broker');

@@ -19,12 +19,12 @@ export default class AppConfig {
 export class Settings {
     minPrice = 20
     maxPrice = 150
-    targetPoints = 5
-    stopLossPoints = 10
-    /** @deprecated use targetPoints */
-    targetPriceDiff = 5
-    /** @deprecated use stopLossPoints */
-    stopLossPriceDiff = 10
+    /** points: manual-order defaults (a user's own manualTarget / manualCompleteStop win) */
+    manualTarget = 5
+    manualCompleteStop = 10
+    /** global strategy exits (points, "N%" or 'none'), overridden by a block's own key (strategy/exitRules.ts) */
+    target?: number | string
+    completeStop?: number | string
     trailingDistance = 3
     cooldownSeconds = 60
     logQuotes = false

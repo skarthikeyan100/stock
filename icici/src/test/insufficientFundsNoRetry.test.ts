@@ -70,7 +70,7 @@ const fake: any = new Proxy({}, {
 
 const files: string[] = [];
 function make(Cls: any, legs: any[] = []): any {
-    const cfg: any = { type: Cls.name, userId: `IFN-${Math.random().toString(36).slice(2)}`, initialQuantity: 65, maxInvestment: 1000000, priceDiff: 10, brokers: ['kite'], maxProfit: 500000 };
+    const cfg: any = { type: Cls.name, userId: `IFN-${Math.random().toString(36).slice(2)}`, initialQuantity: 65, maxInvestment: 1000000, target: 10, stop: 10, brokers: ['kite'], maxProfit: 500000 };
     const s: any = new Cls(cfg.userId);
     s.enabled = true;
     s.stateLoaded = true;

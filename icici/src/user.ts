@@ -78,15 +78,15 @@ export interface User {
     strategyCapital?: number;
     /** @deprecated use strategyCapital */
     allottedCapital?: number;
-    // Per-user override of config.yml's global settings.targetPriceDiff/
-    // stopLossPriceDiff, used by every Kite/ANT entry path
+    // Per-user override of config.yml's global settings.manualTarget/
+    // manualCompleteStop (points), used by every Kite/ANT entry path
     // (buyIndexOnKite/On Ant, manualBuyOnKite/OnAnt, buyContractOnKite)
     // when the individual request doesn't specify explicit target/stopLoss
     // points. Resolution order is: request-level points > this per-user
     // override > the global config.yml default. Unset means "use the global
     // default" - see kiteExecutor.ts/antExecutor.ts.
-    targetPoints?: number;
-    stopLossPoints?: number;
+    manualTarget?: number;
+    manualCompleteStop?: number;
     // KYC identity numbers - the *documents* above (panCardId etc.) only ever
     // stored an upload + verified flag; these are the actual numbers, new.
     // Never echoed back to the client raw - see toClientUser's masked fields.
@@ -131,8 +131,8 @@ export function toClientUser(user: User): Omit<User, 'aadharNumber' | 'panNumber
     aadharNumberMasked?: string;
     panNumberMasked?: string;
     bankAccountNumberMasked?: string;
-    defaultTargetPoints?: number;
-    defaultStopLossPoints?: number;
+    defaultManualTarget?: number;
+    defaultManualCompleteStop?: number;
 } {
     const { aadharNumber: aadharRaw, panNumber: panRaw, bankAccountNumber: bankRaw, passwordHash: _secret, ...rest } = user;
     // Stored values are not guaranteed to be strings (older writes were unvalidated): never let a malformed one throw.
@@ -146,8 +146,8 @@ export function toClientUser(user: User): Omit<User, 'aadharNumber' | 'panNumber
     const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
     return {
         ...rest,
-        defaultTargetPoints: num(settings.targetPoints) ?? num(settings.targetPriceDiff),
-        defaultStopLossPoints: num(settings.stopLossPoints) ?? num(settings.stopLossPriceDiff),
+        defaultManualTarget: num(settings.manualTarget),
+        defaultManualCompleteStop: num(settings.manualCompleteStop),
         aadharNumberMasked: maskLast4(aadharNumber),
         panNumberMasked: panNumber ? panNumber.slice(0, -4).replace(/./g, 'X') + panNumber.slice(-4) : undefined,
         bankAccountNumberMasked: bankAccountNumber ? '*'.repeat(Math.max(0, bankAccountNumber.length - 4)) + bankAccountNumber.slice(-4) : undefined,
@@ -304,7 +304,7 @@ export async function getAllUsers(): Promise<User[]> {
     return docs.map((d) => withCanonicalFields(d as unknown as User));
 }
 
-export async function updateUserSettings(email: string, settings: { lossLimit?: number; lotLimit?: number; lotCount?: number; investmentMode?: string; investmentModeLocked?: boolean; accountCapital?: number; investmentAmount?: number; useGTT?: boolean; broker?: 'kite' | 'ant' | 'breeze'; brokers?: string[]; enabled?: boolean; perOrderCap?: number | null; strategyCapital?: number | null; allottedCapital?: number | null; targetPoints?: number | null; stopLossPoints?: number | null; profitSplitPercent?: number; proficiencyLevel?: 'beginner' | 'advanced' }): Promise<User | null> {
+export async function updateUserSettings(email: string, settings: { lossLimit?: number; lotLimit?: number; lotCount?: number; investmentMode?: string; investmentModeLocked?: boolean; accountCapital?: number; investmentAmount?: number; useGTT?: boolean; broker?: 'kite' | 'ant' | 'breeze'; brokers?: string[]; enabled?: boolean; perOrderCap?: number | null; strategyCapital?: number | null; allottedCapital?: number | null; manualTarget?: number | null; manualCompleteStop?: number | null; profitSplitPercent?: number; proficiencyLevel?: 'beginner' | 'advanced' }): Promise<User | null> {
     const update: any = {};
     if (settings.lossLimit !== undefined) update.lossLimit = settings.lossLimit;
     const lotLimit = settings.lotLimit ?? settings.lotCount;
@@ -329,7 +329,7 @@ export async function updateUserSettings(email: string, settings: { lossLimit?: 
     if (settings.enabled !== undefined) update.enabled = settings.enabled;
     // null = clear a per-user override (falls back to the global/strategy default); undefined = leave as is.
     const unset: any = {};
-    for (const key of ['perOrderCap', 'targetPoints', 'stopLossPoints'] as const) {
+    for (const key of ['perOrderCap', 'manualTarget', 'manualCompleteStop'] as const) {
         const v = (settings as any)[key];
         if (v === null) unset[key] = '';
         else if (v !== undefined) update[key] = v;

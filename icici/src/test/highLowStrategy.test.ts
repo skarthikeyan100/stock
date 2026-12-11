@@ -42,7 +42,7 @@ const at = (h: number, m: number, sec = 0) => midnight + h * 3600 + m * 60 + sec
 const tick = (s: any, ltp: number, ltt: number) => s.processNiftyQuote({ ltp, ltt: String(ltt), prevClose: 23400 });
 
 function make(userId: string, extra: any = {}): any {
-    const cfg: any = { type: 'HighLowStrategy', userId, quantity: 130, target: 10, stopLoss: 8, lastEntryTime: '23:59', brokers: ['paper'], index: 'NIFTY', ...extra };
+    const cfg: any = { type: 'HighLowStrategy', userId, quantity: 130, target: 10, completeStop: 8, lastEntryTime: '23:59', brokers: ['paper'], index: 'NIFTY', ...extra };
     const s: any = new HighLowStrategy(userId);
     s.enabled = true;
     s.cfg = () => cfg;
@@ -184,11 +184,11 @@ async function twoCandles(s: any, c2: { high: number; low: number; close: number
     await twoCandles(s, { high: 23530, low: 23495, close: 23525 });
     assert(buys().length === 1 && s.isRunning(), 'first signal bought, leg active');
 
-    console.log('  stopLoss none / missing target: refused (needs both)');
+    console.log('  completeStop none / missing target: refused (needs both)');
     calls = [];
-    s = make('HL-nostop', { stopLoss: 'none' });
+    s = make('HL-nostop', { completeStop: 'none' });
     await twoCandles(s, { high: 23530, low: 23495, close: 23525 });
-    assert(buys().length === 0, "stopLoss 'none': not trading");
+    assert(buys().length === 0, "completeStop 'none': not trading");
 
     console.log('  sizing: quantity or the rupee budget');
     s = make('HL-qty');

@@ -40,7 +40,7 @@ export async function placeContractorBuy(c: Contractor, o: { underlying: string;
     try {
         return await OrderClient.getInstance().manualBuy(c.email, {
             contract: canonicalContract(o.underlying, o.strike, o.right), price: o.price, ...(o.limit ? { limitPrice: o.price } : {}),
-            targetPoints: round2(o.target - o.price), stopLossPoints: round2(o.price - o.stop),
+            target: round2(o.target - o.price), completeStop: round2(o.price - o.stop),
             ...(o.contractorBudget ? { contractorBudget: o.contractorBudget } : {}),
         } as any);
     } finally {

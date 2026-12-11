@@ -1,5 +1,5 @@
 /**
- * THE one source of the Beginner / Advanced comparison table: GET /level-rules (the in-app level card) renders these rows. Every number comes from config.yml (settings.levelRules, settings.targetPoints / stopLossPoints) through levelRules().
+ * THE one source of the Beginner / Advanced comparison table: GET /level-rules (the in-app level card) renders these rows. Every number comes from config.yml (settings.levelRules, settings.manualTarget / manualCompleteStop) through levelRules().
  */
 import { levelRules } from './levelRules';
 
@@ -11,8 +11,8 @@ const pctOf = (percent: number, capital: number) => `${percent}% (${inr(capital 
 export function levelTableRows(settings: Record<string, any> | undefined): LevelTableRow[] {
     const b = levelRules(settings, 'beginner');
     const a = levelRules(settings, 'advanced');
-    const target = Number(settings?.targetPoints);
-    const stop = Number(settings?.stopLossPoints);
+    const target = Number(settings?.manualTarget);
+    const stop = Number(settings?.manualCompleteStop);
     const fixedExits = Number.isFinite(target) && target > 0 && Number.isFinite(stop) && stop > 0 ? `Fixed (target ${target}, stop-loss ${stop} points)` : 'Fixed';
     return [
         { label: 'Flash Trade', beginner: 'Yes', advanced: 'Yes' },

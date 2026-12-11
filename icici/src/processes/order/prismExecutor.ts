@@ -246,7 +246,7 @@ async function waitForPrismBuyFill(orderId: string, tradingSymbol: string, userI
 }
 
 export async function buyOnPrism(request: BuyRequest): Promise<Trade> {
-    const { userId, tradingSymbol, brokerToken: instrumentId, stopLossPoints, exchange } = request;
+    const { userId, tradingSymbol, brokerToken: instrumentId, completeStop: stopLossPoints, exchange } = request;
     let quantity = request.quantity;
     if (stopLossPoints && stopLossPoints > 0) {
         Log.log(`[order] Buying (Prism) ${tradingSymbol} qty=${quantity} for ${userId} via cover order (sl=${stopLossPoints})`);

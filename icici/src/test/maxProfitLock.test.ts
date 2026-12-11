@@ -43,7 +43,7 @@ const limitSells = () => of('chunkedSquareOffLimit').map((c) => c.args[1]);
 
 let n = 0;
 function make(Cls: any, cap = 5000) {
-    const cfg: any = { type: Cls.name, userId: `MPL-${++n}`, initialQuantity: 65, maxInvestment: 200000, priceDiff: 10, maxProfit: cap, onePositionPerSide: true, brokers: ['breeze'], broker: 'breeze' };
+    const cfg: any = { type: Cls.name, userId: `MPL-${++n}`, initialQuantity: 65, maxInvestment: 200000, target: 10, stop: 10, maxProfit: cap, onePositionPerSide: true, brokers: ['breeze'], broker: 'breeze' };
     const s: any = new Cls(cfg.userId);
     s.enabled = true; s.stateLoaded = true;
     s.cfg = () => cfg;

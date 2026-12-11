@@ -128,7 +128,7 @@ async function main() {
     assert(r.status === 400, 'a bad decision is refused');
     r = await request(app).post(`/owner/recommendations/${id1}/decision`).set('Cookie', admin).send({ decision: 'approve' });
     assert(r.status === 200 && r.body.status === 'APPROVED', 'the owner approves');
-    assert(orders.length === 1 && orders[0].user === 'c1@acme.com' && orders[0].payload.contract === 'NIFTY_24150_CE' && orders[0].payload.price === 140 && orders[0].payload.limitPrice === 140 && orders[0].payload.targetPoints === 20 && orders[0].payload.stopLossPoints === 20,
+    assert(orders.length === 1 && orders[0].user === 'c1@acme.com' && orders[0].payload.contract === 'NIFTY_24150_CE' && orders[0].payload.price === 140 && orders[0].payload.limitPrice === 140 && orders[0].payload.target === 20 && orders[0].payload.completeStop === 20,
         'approval places a normal user order under the contractor\'s own id: resting limit AT the recommended 140 (no offset), target +20, stop -20');
     assert((oc.pushed ?? []).some((x: any) => x.user === 'c1@acme.com' && x.settings.contractor === true), 'the contractor\'s settings are flagged as a contractor in the order process before the buy (sizing)');
     assert(!((configService.getConfig() as any).strategies ?? []).some((b: any) => b.enabled === true && /Recommendation|Forecast/.test(String(b.userId ?? ''))), 'no strategy block was armed or created');

@@ -15,8 +15,8 @@ import { RuleIndicator, parseRuleIndicator, ruleSignal, consensusOf, parseRuleLi
 
 const round = (num: number) => Math.round(num * 100) / 100;
 
-// Keys a RuleBased block carried before target/stopLoss became global. They are ignored; the constructor reports them.
-const LEGACY_EXIT_KEYS = ['targetProfitPercent', 'stopLossPercent', 'targetPoints', 'stopLossPoints'];
+// Keys a RuleBased block carried before target/completeStop became global. They are ignored; the constructor reports them.
+const LEGACY_EXIT_KEYS = ['targetProfitPercent'];
 
 interface RuleEntry { tsym: string; token: string; exchange: 'NFO' | 'BFO'; premium: number }
 
@@ -187,7 +187,7 @@ export default class RuleBasedStrategy extends Strategy {
 
         const legacy = legacyExitKeysIn(this.instanceConfig() as any, LEGACY_EXIT_KEYS);
         if (legacy.length > 0) {
-            Log.log(`[RuleBased:${this.userId}] ALERT: ${legacy.join(', ')} ignored - exits come from target / stopLoss (this block or settings)`);
+            Log.log(`[RuleBased:${this.userId}] ALERT: ${legacy.join(', ')} ignored - exits come from target / completeStop (this block or settings)`);
         }
     }
 
@@ -284,7 +284,7 @@ export default class RuleBasedStrategy extends Strategy {
     // Target and stop from this block, else settings. An absent or invalid value stops the trade (ALERT), it is never read as "none".
     private resolveExits(): ExitRules | null {
         try {
-            return exitRulesFrom(this.setting('target'), this.setting('stopLoss'), `RuleBased:${this.userId}`);
+            return exitRulesFrom(this.setting('target'), this.setting('completeStop'), `RuleBased:${this.userId}`);
         } catch (e: any) {
             Log.log(`[Rule:${this.userId}] ALERT: ${e?.message ?? e} - not trading`);
             return null;
@@ -353,7 +353,7 @@ export default class RuleBasedStrategy extends Strategy {
         const exits = this.resolveExits();
         const maxHoldMinutes = this.resolveTimeout();
         if (!exits || maxHoldMinutes === null) {
-            Log.log(`[Rule:${this.userId}] ALERT: reconcile: ${t.tsym} is held but the exit rules are not valid in config - NOT restored, no exit will run (check target / stopLoss / maxHoldTimeMinutes)`);
+            Log.log(`[Rule:${this.userId}] ALERT: reconcile: ${t.tsym} is held but the exit rules are not valid in config - NOT restored, no exit will run (check target / completeStop / maxHoldTimeMinutes)`);
             return;
         }
         const c = new RuleBasedContract();

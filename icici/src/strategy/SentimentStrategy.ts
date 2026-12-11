@@ -74,7 +74,7 @@ class Contract {
     processOptionQuote = async (quote: OptionQuote) => {
         const averageThreshold = (this.strategy as SentimentStrategy).getConfig().averageThreshold;
         const orderQuantity = (this.strategy as SentimentStrategy).getConfig().orderQuantity;
-        const targetPrice = (this.strategy as SentimentStrategy).getConfig().targetPrice;
+        const targetPrice = (this.strategy as SentimentStrategy).getConfig().target;
 
         // Log.log('this.token: ', this.token, ' quote.token: ', quote.token, ' contract: ', )
         if (this.token == quote.token) {
@@ -126,7 +126,7 @@ class Contract {
 
     updateTrade = async (trade: Trade) : Promise<boolean> => {
         const averageThreshold = (this.strategy as SentimentStrategy).getConfig().averageThreshold;
-        const targetPrice = (this.strategy as SentimentStrategy).getConfig().targetPrice;
+        const targetPrice = (this.strategy as SentimentStrategy).getConfig().target;
 
         let tradeClosed = false
         if (trade.tsym == this.contract) {
@@ -226,8 +226,8 @@ export default class SentimentStrategy extends Strategy {
                 Log.log('Initiate buy index for NIFTY at ', quote.ltp, ' with initial quantity: ', orderQuantity, ' iterationCount: ', this.iterationCount);
                 let response;
                 try {
-                    // targetPoints from this strategy's targetPrice; without it the order side falls back to the global settings.targetPoints (2).
-                    response = await OrderClient.getInstance().buyIndex(this.userId, { niftyLtp: quote.ltp - 2, right: sentiment, quantity: orderQuantity, targetPoints: Number(this.instanceConfig().targetPrice) });
+                    // target from this strategy's target; without it the order side falls back to settings.manualTarget.
+                    response = await OrderClient.getInstance().buyIndex(this.userId, { niftyLtp: quote.ltp - 2, right: sentiment, quantity: orderQuantity, target: Number(this.instanceConfig().target) });
                 } catch (e) {
                     Log.log('[SentimentStrategy] buyIndex failed:', e);
                     // Re-arm only on a definite rejection. After a timeout/IPC failure the order may still be live: re-arming would buy

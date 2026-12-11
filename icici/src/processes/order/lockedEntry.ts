@@ -44,8 +44,8 @@ export interface LockedBuyPayload {
     /** The ANT token of the contract whose price the user clicked: refused when it is no longer what the contract resolves to. */
     token?: string;
     limitPrice: number;
-    targetPoints?: number;
-    stopLossPoints?: number;
+    target?: number;
+    completeStop?: number;
 }
 
 export interface LockedBuyResult {
@@ -189,13 +189,13 @@ export async function lockedBuyOnBroker(
     } catch (e: any) { throw markNotPlaced(e); }
     if (broker === 'ant' && holdsAntBracket(userId, contract.tsym)) throw refuse(`${contract.tsym} is held with an ANT bracket order: square it off before buying more of it`);
     const settings = configService.getConfig().settings as any;
-    const targetPoints = Number(p.targetPoints ?? bookkeeping.getUserTargetPoints(userId) ?? settings.targetPoints) || 0;
-    const stopConfigured = Number(p.stopLossPoints ?? bookkeeping.getUserStopLossPoints(userId) ?? settings.stopLossPoints) || 0;
+    const targetPoints = Number(p.target ?? bookkeeping.getUserTargetPoints(userId) ?? settings.manualTarget) || 0;
+    const stopConfigured = Number(p.completeStop ?? bookkeeping.getUserStopLossPoints(userId) ?? settings.manualCompleteStop) || 0;
 
     const sized = await gate(async () => {
         const allowed = await bookkeeping.canPlaceOrder(userId, undefined, broker);
         if (!allowed.allowed) throw refuse(allowed.reason ?? 'order not allowed');
-        const quantity = bookkeeping.resolveManualBuyQuantity(userId, contract.tsym, limitPrice, undefined, contract.lotSize, p.stopLossPoints, undefined, false, broker);
+        const quantity = bookkeeping.resolveManualBuyQuantity(userId, contract.tsym, limitPrice, undefined, contract.lotSize, p.completeStop, undefined, false, broker);
         if (!Number.isInteger(quantity) || !(quantity > 0) || (contract.lotSize > 0 && quantity % contract.lotSize !== 0)) throw refuse(`quantity ${quantity} is not a positive multiple of the lot size ${contract.lotSize} - not placed`);
         // The per-trade loss budget is an exit, not a size cap: the stop is held to budget / quantity per share.
         const stopPoints = bookkeeping.lossBudgetStopPoints(userId, broker, contract.tsym, quantity, limitPrice, stopConfigured > 0 ? stopConfigured : undefined) ?? stopConfigured;

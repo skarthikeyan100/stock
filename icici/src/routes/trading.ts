@@ -29,13 +29,16 @@ const orderClient = OrderClient.getInstance();
 
 // Shared validator for /order/buy's query string: a non-finite or non-positive number must be refused here (400) rather
 // than reach the order process as NaN/null.
+const RENAMED_POINTS_ERROR = 'targetPoints / stopLossPoints were renamed to target / completeStop - reload the page';
+
 function validateBuyQuery(q: Record<string, unknown>): string | null {
     const num = (v: unknown) => (v === undefined || v === '' ? undefined : Number(v));
     const strike = num(q.strikePrice);
     if (strike !== undefined && !(Number.isInteger(strike) && strike > 0)) return 'strikePrice must be a positive integer';
     const price = num(q.price);
     if (price !== undefined && !(Number.isFinite(price) && price > 0)) return 'price must be a positive number';
-    for (const k of ['targetPoints', 'stopLossPoints']) {
+    if (q.targetPoints !== undefined || q.stopLossPoints !== undefined) return RENAMED_POINTS_ERROR;
+    for (const k of ['target', 'completeStop']) {
         const v = num(q[k]);
         if (v !== undefined && !(Number.isFinite(v) && v >= 0)) return `${k} must be a number >= 0`;
     }
@@ -66,14 +69,14 @@ const buysWaiting = new Map<string, Set<string>>(); // user -> the buys (contrac
 
 router.post('/order/buy', requireAuth, async function (req: express.Request, res) {
     try {
-        const { right, index, strikePrice, price, contract, targetPoints, stopLossPoints } = req.query;
+        const { right, index, strikePrice, price, contract, target, completeStop } = req.query;
         // A session-less loopback call (a local script) is the frontend user LOOPBACK_BUY_USER, on Kite only: the same route as that user's own
         // frontend buy (level gate, trade limit, sizing, FrontendStrategy attribution, GTT exits). Anyone else without a session is refused.
         const sessionUser = resolveUser(req);
         const loopbackBuy = !sessionUser && requestIsLoopback(req);
         const user = sessionUser ?? (loopbackBuy ? LOOPBACK_BUY_USER : null);
         if (!user) { res.status(401).json({ error: 'Not logged in' }); return; }
-        const invalid = validateBuyQuery({ right, index, strikePrice, price, contract, targetPoints, stopLossPoints });
+        const invalid = validateBuyQuery({ right, index, strikePrice, price, contract, target, completeStop, targetPoints: req.query.targetPoints, stopLossPoints: req.query.stopLossPoints });
         if (invalid) { res.status(400).json({ error: invalid }); return; }
         Log.log('Resolved order while placing an order ', user);
         // A user sized by investmentAmount may start at most MAX_FRONTEND_TRADES_PER_DAY trades a day from the frontend; admins are exempt.
@@ -83,9 +86,9 @@ router.post('/order/buy', requireAuth, async function (req: express.Request, res
         const gate = gateBuy({
             role: buyer?.role, level: buyer?.proficiencyLevel, contract: contract as string | undefined,
             strikePrice, // refused for a Beginner: Flash Trade lets the server pick the strike
-            targetPoints: targetPoints ? parseFloat(targetPoints as string) : undefined,
-            stopLossPoints: stopLossPoints ? parseFloat(stopLossPoints as string) : undefined,
-            globalTarget: Number(settings?.targetPoints), globalStopLoss: Number(settings?.stopLossPoints),
+            target: target ? parseFloat(target as string) : undefined,
+            completeStop: completeStop ? parseFloat(completeStop as string) : undefined,
+            globalTarget: Number(settings?.manualTarget), globalStopLoss: Number(settings?.manualCompleteStop),
         });
         if (!gate.allowed) { res.status(403).json({ error: gate.error }); return; }
         if (buyer && buyer.role !== 'admin' && buyer.investmentMode === 'investmentAmount') {
@@ -119,8 +122,8 @@ router.post('/order/buy', requireAuth, async function (req: express.Request, res
             contract: (limitContract ?? contract) as string,
             strikePrice: strikePrice ? parseInt(strikePrice as string) : undefined,
             price: price ? parseFloat(price as string) : undefined,
-            targetPoints: gate.targetPoints,
-            stopLossPoints: gate.stopLossPoints,
+            target: gate.target,
+            completeStop: gate.completeStop,
             ...(limitContract ? { limitPrice: loopbackLimit } : {}),
             ...(loopbackBuy ? { broker: 'kite' } : {}), // Kite only; the order process refuses it if kite is not one of the user's brokers
         }).finally(() => {
@@ -198,11 +201,12 @@ function oneAtATime<T>(user: string, fn: () => Promise<T>): Promise<T> {
 
 router.post('/order/buy-locked', requireAuth, requireCsrfHeader, async function (req: express.Request, res) {
     try {
-        const { contract, index, right, strikePrice, token, limitPrice, targetPoints, stopLossPoints } = req.body ?? {};
+        const { contract, index, right, strikePrice, token, limitPrice, target, completeStop } = req.body ?? {};
+        if (req.body?.targetPoints !== undefined || req.body?.stopLossPoints !== undefined) { res.status(400).json({ error: RENAMED_POINTS_ERROR }); return; }
         const user = resolveUser(req);
         if (!positive(limitPrice)) { res.status(400).json({ error: 'limitPrice (the price shown when you clicked) must be a positive number' }); return; }
         if (typeof token !== 'string' || !token) { res.status(400).json({ error: 'token of the priced contract is required' }); return; }
-        if (!optionalPoints(targetPoints) || !optionalPoints(stopLossPoints)) { res.status(400).json({ error: 'targetPoints and stopLossPoints must be numbers >= 0' }); return; }
+        if (!optionalPoints(target) || !optionalPoints(completeStop)) { res.status(400).json({ error: 'target and completeStop must be numbers >= 0' }); return; }
         if (contract !== undefined) {
             try { if (typeof contract !== 'string') throw new Error(); parseCanonicalSymbol(contract); }
             catch { res.status(400).json({ error: 'contract must look like NIFTY_25550_CE' }); return; }
@@ -214,8 +218,8 @@ router.post('/order/buy-locked', requireAuth, requireCsrfHeader, async function 
         const settings = configService.getConfig().settings as any;
         const gate = gateBuy({
             role: buyer?.role, level: buyer?.proficiencyLevel, contract: contract as string | undefined,
-            targetPoints: targetPoints ?? undefined, stopLossPoints: stopLossPoints ?? undefined,
-            globalTarget: Number(settings?.targetPoints), globalStopLoss: Number(settings?.stopLossPoints),
+            target: target ?? undefined, completeStop: completeStop ?? undefined,
+            globalTarget: Number(settings?.manualTarget), globalStopLoss: Number(settings?.manualCompleteStop),
         });
         if (!gate.allowed) { res.status(403).json({ error: gate.error }); return; }
         // A Beginner has Flash Trade only: the strike must be the one the server itself put on their button, never one they chose.
@@ -245,7 +249,7 @@ router.post('/order/buy-locked', requireAuth, requireCsrfHeader, async function 
             }
             res.json(await orderClient.manualBuyLocked(user, {
                 ...(contract !== undefined ? { contract } : { index, right, strikePrice }),
-                token, limitPrice, targetPoints: gate.targetPoints, stopLossPoints: gate.stopLossPoints,
+                token, limitPrice, target: gate.target, completeStop: gate.completeStop,
             }));
         });
     } catch (e: any) {
@@ -304,22 +308,23 @@ router.post('/order/squareoff', requireAuth, async function (req, res) {
 
 router.post('/order/settarget', requireAuth, requireCsrfHeader, async function (req: express.Request, res) {
     try {
-        const { token, targetPoints, stopLossPoints, broker } = req.body;
+        const { token, target, completeStop, broker } = req.body;
+        if (req.body.targetPoints !== undefined || req.body.stopLossPoints !== undefined) { res.status(400).json({ error: RENAMED_POINTS_ERROR }); return; }
         if (broker !== undefined && !isUserBroker(broker)) { res.status(400).json({ error: `broker must be ${USER_BROKERS_TEXT}` }); return; }
-        if (!token || targetPoints == null || stopLossPoints == null) {
-            res.status(400).json({ error: 'Missing token, targetPoints, or stopLossPoints' });
+        if (!token || target == null || completeStop == null) {
+            res.status(400).json({ error: 'Missing token, target, or completeStop' });
             return;
         }
-        if (typeof token !== 'string' || !(typeof targetPoints === 'number' && Number.isFinite(targetPoints) && targetPoints >= 0) || !(typeof stopLossPoints === 'number' && Number.isFinite(stopLossPoints) && stopLossPoints >= 0)) {
-            res.status(400).json({ error: 'token must be a string; targetPoints and stopLossPoints must be numbers >= 0' });
+        if (typeof token !== 'string' || !(typeof target === 'number' && Number.isFinite(target) && target >= 0) || !(typeof completeStop === 'number' && Number.isFinite(completeStop) && completeStop >= 0)) {
+            res.status(400).json({ error: 'token must be a string; target and completeStop must be numbers >= 0' });
             return;
         }
         const user = resolveUser(req);
         const caller = user ? await getUser(user) : null;
-        const gate = gateSetTarget({ role: caller?.role, level: caller?.proficiencyLevel, targetPoints, stopLossPoints });
+        const gate = gateSetTarget({ role: caller?.role, level: caller?.proficiencyLevel, target, completeStop });
         if (!gate.allowed) { res.status(403).json({ error: gate.error }); return; }
         try {
-            await orderClient.setTargetStopLoss(user, token, targetPoints, stopLossPoints, broker);
+            await orderClient.setTargetStopLoss(user, token, target, completeStop, broker);
         } catch (e: any) {
             // Why the levels were not changed is shown to the user (a level already crossed, a refused GTT change).
             Log.log(e);

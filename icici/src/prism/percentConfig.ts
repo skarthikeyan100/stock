@@ -12,7 +12,6 @@ export const PERCENT_KEYS: ReadonlySet<string> = new Set([
     'maxLossPerTrade',
     'maxLossPerOrder',
     'marketProtectionPercent',
-    'stopLossPercent',
     'mirrorPercentage',
 ]);
 

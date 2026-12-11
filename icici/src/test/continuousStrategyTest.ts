@@ -121,7 +121,7 @@ function setConfig(overrides: Record<string, any> = {}) {
         type: 'ContinuousStrategy',
         enabled: true,
         initialQuantity: 65,
-        slDistance: 10,
+        stop: 10,
         minPremium: 100,
         maxInvestment: 10_000_000 as number | undefined, // effectively uncapped by default - tests below tighten it explicitly
         spawnQuantityMode: 2, // flat multiplier - mirrors config.yml's live "double" value

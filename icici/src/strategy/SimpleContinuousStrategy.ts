@@ -6,24 +6,26 @@ import { isInsufficientFunds } from './insufficientFunds';
 import { expiryDayOverrideOf } from '../util/expirySkip';
 import ContinuousHedgeBase,{ SimpleLeg,opposite } from './ContinuousHedgeBase';
 
-// SimpleContinuousStrategy (config keys: initialQuantity, maxInvestment, priceDiff, plus enabled/brokers):
+// SimpleContinuousStrategy (config keys: initialQuantity, maxInvestment, target, stop, plus enabled/brokers):
 //   1. PCR gives the direction of the ROOT entry (PCR > 1 -> PE, else CE), `initialQuantity` at market. There is ONE root per day;
 //      every later order is a hedge. `initialQuantity` > 0 is the root quantity (with onePositionPerSide too). Only when `initialQuantity` <= 0
 //      the root buys as many whole lots as the free part of `maxInvestment` pays for at the picked premium (capped at the NIFTY freeze quantity).
-//   2. Right after the fill a resting limit sell is placed at entry + priceDiff.
-//   3. An open leg whose price is at or below entry - priceDiff needs an open leg of the opposite right as its hedge. When none is open (none in
+//   2. Right after the fill a resting limit sell is placed at entry + target.
+//   3. An open leg whose price is at or below entry - stop needs an open leg of the opposite right as its hedge. When none is open (none in
 //      flight), the opposite option at the strike nearest the money is bought for the same quantity. A hedge that has closed does not block a new
 //      one: the open opposite leg decides, not a flag (2026-12-02 rule). Two open legs on one side are never allowed with onePositionPerSide.
 //      The hedge buy is a leg of its own with its own resting sell (see 3b), and it is hedged in turn, so the chain is unlimited.
 //      A leg whose sell fills at a profit is followed by the SAME right (follow the direction), root and hedge legs alike; a hedge
 //      triggered by an adverse move (nothing sold) or by a sell at a loss buys the opposite right. This is fixed, not configurable.
 //   3b. Hedge level (ContinuousHedgeBase, 2026-12-09): the level of a hedge is floor((entry of the open leg it protects - that leg's price) /
-//      priceDiff), at least 1, fixed when it is bought. Each level above 1 takes `hedgeStepPoints` off its target and adds it to its stop: priceDiff 10,
-//      slDistance 10, hedgeStepPoints 2 gives +10 / -10, then +8 / -12, then +6 / -14. The target never goes below hedgeStepPoints. A root is level 1.
-//   4. Stop loss (`slDistance`, points, optional; absent / 0 = none, a leg then ends only through its resting sell or the EOD close): when ANY leg's
-//      price falls to entry - slDistance it is exited (its resting sell is cancelled and the rest sold at market) and the loss is booked through
-//      the normal fill path (realizedPnl / the maxProfit total). The hedge of a falling leg is bought at entry - priceDiff and then follows the
-//      normal chain (it sells at its own entry + priceDiff, the next one is bought, ...); the stop only removes the falling leg.
+//      stop), at least 1, fixed when it is bought. Each level above 1 takes `hedgeStepPoints` off its target and adds it to its complete stop: target 10 and stop 10,
+//      completeStop 10, hedgeStepPoints 2 gives +10 / -10, then +8 / -12, then +6 / -14. The target never goes below hedgeStepPoints. A root is level 1.
+//   4. Stop loss (`completeStop`, points, optional; absent / 0 = none, a leg then ends only through its resting sell or the EOD close): when ANY leg's
+//      price falls to entry - completeStop it is exited (its resting sell is cancelled and the rest sold at market) and the loss is booked through
+//      the normal fill path (realizedPnl / the maxProfit total). The hedge of a falling leg is bought at entry - stop and then follows the
+//      normal chain (it sells at its own entry + target, the next one is bought, ...); the stop only removes the falling leg.
+//      Steps restart (2026-12-11, ContinuousHedgeBase.restartStepsAfterStop): when a leg is exited by completeStop every open leg is level 1 again, and
+//      the hedges of an open opposite leg are initialQuantity from then on, whatever that leg holds.
 //   4b. Sell drift (`sellDrift`, points, optional; absent / 0 = off): when a leg's resting sell is that many points or more above its price, the leg is
 //      exited the same way (legExit.ts) and followed up as a closed leg. Whichever of 4 and 4b holds first sells; a leg is never sold twice.
 //   5. NO double-up (removed 2026-11-13, user's decision; ScaledHedgedStrategy has had none since 1a3c54e): a hedge leg whose sell fills at a
@@ -111,18 +113,20 @@ export default class SimpleContinuousStrategy extends ContinuousHedgeBase {
         leg.hedged = true; // synchronous, before any await: a second tick must not buy a second hedge
         if (this.onePerSide()) this.pendingSides.add(right); // same synchronous section as the sideBlocked check above
         this.hedging.add(leg.id);
+        leg.levelReset = undefined;
         this.save();
+        const qty = leg.ladderQty ?? leg.qty; // ladderQty: initialQuantity after a completeStop restart
         try {
             const ops = brokerLegOps(() => this.cfg()?.broker);
             // The hedge is the opposite option at the strike nearest the money (pickContract walks ATM first, then out of / in the money). The
             // premium floor of 1 only skips a strike with no price. A strike already held on that side is skipped (one position per contract).
             const contract = await ops.pickContract(this.userId, this.lastNiftyLtp, right, 1, this.excludeStrikes(right), expiryDayOverrideOf(this.cfg()));
             // Recorded before the buy (it waits up to BUY_FILL_WAIT), so a restart mid-wait settles this order instead of buying a second hedge.
-            leg.pendingHedge = { tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, right, premium: contract.premium, qty: leg.qty, same, level, at: Date.now(), inFlight: true };
+            leg.pendingHedge = { tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, right, premium: contract.premium, qty, same, level, at: Date.now(), inFlight: true };
             this.save();
             let trade: Trade;
             try {
-                trade = await OrderClient.getInstance().buyContractBare(this.userId, contract.tradingSymbol, contract.token, leg.qty, contract.exchange, contract.premium, this.broker(), { hedgeRebuy: true });
+                trade = await OrderClient.getInstance().buyContractBare(this.userId, contract.tradingSymbol, contract.token, qty, contract.exchange, contract.premium, this.broker(), { hedgeRebuy: true });
             } catch (e) {
                 if (this.noteBuyError(e, `hedge buy ${contract.tradingSymbol}`, false)) {
                     leg.pendingHedge = undefined;
@@ -148,7 +152,7 @@ export default class SimpleContinuousStrategy extends ContinuousHedgeBase {
                 if (res.kind === 'unknown') {
                     // hedged stays true (no second buy) but the order is RECORDED: settled from the broker (cancelled -> hedged cleared and retried,
                     // filled -> adopted) by the cancel notification / the Nifty-tick poll, also after a restart or a manual-review reset. No buy meanwhile.
-                    leg.pendingHedge = { tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, right, premium: contract.premium, qty: leg.qty, same, level, at: Date.now(), ...(isInsufficientFunds(e) ? { noFunds: String((e as any)?.message ?? e) } : {}) };
+                    leg.pendingHedge = { tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, right, premium: contract.premium, qty, same, level, at: Date.now(), ...(isInsufficientFunds(e) ? { noFunds: String((e as any)?.message ?? e) } : {}) };
                     Log.log(`${this.tag} ALERT: hedge buy ${contract.tradingSymbol} may be live at the broker (${res.why}) - recorded as pending on ${leg.tsym}; no new buys until it is settled from the broker`);
                     this.save();
                     return;

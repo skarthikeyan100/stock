@@ -4,7 +4,7 @@
  *
  * Replay: the day's NIFTY ticks go to processNiftyQuote (they build the candles and fire the entry) and the day's option ticks to
  * processOptionQuote (the tick stop, the 5-minute checkpoint candles and the second target run from them). The clock (Date / moment) is the
- * tick time. Config comes from the HighLow block of config.yml (override: --target --stopLoss --quantity --candleMinutes --bodyDominance --closeLocation).
+ * tick time. Config comes from the HighLow block of config.yml (override: --target --completeStop --quantity --candleMinutes --bodyDominance --closeLocation).
  *
  * Simulated broker: a limit buy fills at its limit on the first later tick at or below it; the checkpoint half sell, the stop, the second
  * target and the end-of-day close sell at the last tick price (no slippage, spread or brokerage). Only strikes present in the stored
@@ -64,7 +64,7 @@ async function main() {
     const block: any = (configService.getConfig().strategies as any[]).find((s) => s.type === 'HighLowStrategy');
     if (!block) throw new Error('no HighLowStrategy block in config.yml');
     const cfg: any = { ...block, userId: 'HighLow-Backtest', enabled: true };
-    for (const k of ['target', 'stopLoss', 'quantity', 'candleMinutes', 'bodyDominance', 'closeLocation']) { const v = getArg(k, ''); if (v !== '') cfg[k] = Number(v); }
+    for (const k of ['target', 'completeStop', 'quantity', 'candleMinutes', 'bodyDominance', 'closeLocation']) { const v = getArg(k, ''); if (v !== '') cfg[k] = Number(v); }
     for (const k of ['higherHighLow', 'confirmCandle']) { if (getFlag(k)) cfg[k] = true; if (getArg(k, '') === 'false') cfg[k] = false; }
     const brokerName = String((cfg.brokers && cfg.brokers[0]) || 'paper');
     const strategy: any = new HighLowStrategy(cfg.userId);

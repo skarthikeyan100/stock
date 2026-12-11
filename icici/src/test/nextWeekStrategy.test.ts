@@ -46,7 +46,7 @@ yahoo.loadLiveCandles = async () => [];
 yahoo.saveLiveCandles = async () => {};
 
 function make(userId: string, extra: any = {}): any {
-    const cfg: any = { type: 'NextWeekStrategy', userId, quantity: 65, target: 10, stopLoss: 20, lastEntryTime: '23:59', entryTimeoutMinutes: 5, brokers: ['kite'], index: 'NIFTY', ...extra };
+    const cfg: any = { type: 'NextWeekStrategy', userId, quantity: 65, target: 10, completeStop: 20, lastEntryTime: '23:59', entryTimeoutMinutes: 5, brokers: ['kite'], index: 'NIFTY', ...extra };
     const s: any = new NextWeekStrategy(userId);
     s.enabled = true;
     s.cfg = () => cfg;

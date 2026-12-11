@@ -25,7 +25,7 @@ function assert(condition: boolean, message: string) {
 function setConfig(userId: string, extra: Record<string, unknown>) {
     (configService as any).config = {
         settings: {},
-        strategies: [{ type: 'BulkPcrStrategy', userId, enabled: true, brokers: ['kite'], targetPoints: 2, quantity: -1, slDistance: 10, index: 'NIFTY', maxInvestment: 100000, maxInvestmentByBroker: { kite: 100000 }, lossCooldownSeconds: 300, lossInvestmentCut: 10000, ...extra }],
+        strategies: [{ type: 'BulkPcrStrategy', userId, enabled: true, brokers: ['kite'], target: 2, quantity: -1, stop: 10, index: 'NIFTY', maxInvestment: 100000, maxInvestmentByBroker: { kite: 100000 }, lossCooldownSeconds: 300, lossInvestmentCut: 10000, ...extra }],
     };
 }
 
@@ -47,7 +47,7 @@ function slot(right: 'call' | 'put', tsym: string, token: string, entryAvg: numb
 const tick = (token: string, ltp: number) => ({ token, ltp } as any);
 
 async function testTrail() {
-    console.log('Test: hedge trail - arms at slDistance/2 without selling, exits on a limit at the tick, re-prices a fast fall');
+    console.log('Test: hedge trail - arms at stop/2 without selling, exits on a limit at the tick, re-prices a fast fall');
     setConfig('trail-1', { hedgeTrailDistance: 3 });
     const calls = mockClient();
     const s = new BulkPcrStrategy('trail-1') as any;

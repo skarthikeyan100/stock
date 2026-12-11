@@ -7,19 +7,19 @@ import { splitLots } from './halfTrail';
 import { exitDistance, exitRulesFrom, legacyExitKeysIn, ExitRules } from './exitRules';
 
 // Base of the 15-minute-candle strategies (NextWeekStrategy, BreakoutStrategy): one LIMIT buy per broker at the central order price (best bid, rounded down), a
-// FIXED quantity (config `quantity`, per broker) and the target / stopLoss exit that MomentumAtFixedTimeStrategy uses (same keys, same
-// semantics: the block's value, else settings.target / settings.stopLoss; points, "N%" of the fill, or 'none'; see exitRules.ts).
+// FIXED quantity (config `quantity`, per broker) and the target / completeStop exit that MomentumAtFixedTimeStrategy uses (same keys, same
+// semantics: the block's value, else settings.target / settings.completeStop; points, "N%" of the fill, or 'none'; see exitRules.ts).
 //
 // Config shared by both:
 //   quantity: 65            - units per broker, must be a whole number of lots (NIFTY lot = INDEX_LOT_SIZE); above the freeze quantity it is split
-//   target / stopLoss       - exit rules (block or settings)
+//   target / completeStop       - exit rules (block or settings)
 //   entryTimeoutMinutes     - not set on the block: settings.entryTimeoutMinutes (global) cancels an unfilled entry after that long; a block key overrides it
 //   index: NIFTY, brokers: [kite]
 export abstract class CandleEntryStrategy extends LimitEntryStrategy {
     // Called from each subclass's constructor (logTag is only readable there): the old per-leg exit keys are ignored.
     protected warnLegacyExitKeys(): void {
-        const legacy = legacyExitKeysIn(this.instanceConfig() as any, ['targetPoints', 'stopLossPoints', 'stopLossPercent', 'maxLossPerLeg']);
-        if (legacy.length > 0) Log.log(`[${this.logTag}] ALERT: ${legacy.join(', ')} ignored - exits come from target / stopLoss (this block or settings)`);
+        const legacy = legacyExitKeysIn(this.instanceConfig() as any, ['maxLossPerLeg']);
+        if (legacy.length > 0) Log.log(`[${this.logTag}] ALERT: ${legacy.join(', ')} ignored - exits come from target / completeStop (this block or settings)`);
     }
 
     protected index(): 'NIFTY' {
@@ -49,9 +49,9 @@ export abstract class CandleEntryStrategy extends LimitEntryStrategy {
         return price > 0 ? q : 0;
     }
 
-    // target / stopLoss from this block, else the global settings. Throws when either is absent or invalid.
+    // target / completeStop from this block, else the global settings. Throws when either is absent or invalid.
     protected exitRules(): ExitRules {
-        return exitRulesFrom(this.setting('target'), this.setting('stopLoss'), this.logTag);
+        return exitRulesFrom(this.setting('target'), this.setting('completeStop'), this.logTag);
     }
 
     // true = the checkpoint exit on 5-minute option candle closes (checkpointTrail.ts) instead of the plain target / stop (HighLowStrategy).
@@ -69,7 +69,7 @@ export abstract class CandleEntryStrategy extends LimitEntryStrategy {
         const rules = this.exitRules();
         const targetDist = rules.target ? exitDistance(rules.target, avg) : null;
         const stopDist = rules.stop ? exitDistance(rules.stop, avg) : null;
-        if (stopDist !== null && avg - stopDist <= 0) throw new Error(`stopLoss of ${stopDist} points is not below zero for a fill of ${avg}`);
+        if (stopDist !== null && avg - stopDist <= 0) throw new Error(`completeStop of ${stopDist} points is not below zero for a fill of ${avg}`);
         return {
             targetDist,
             target: targetDist === null ? null : roundToTick(avg + targetDist),

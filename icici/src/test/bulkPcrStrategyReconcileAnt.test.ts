@@ -58,7 +58,7 @@ function setConfig(userId: string, brokers: string[]) {
     (configService as any).config = {
         settings: {},
         strategies: [
-            { type: 'BulkPcrStrategy', userId, enabled: true, brokers, targetPoints: 2, quantity: -1, slDistance: 10, index: 'NIFTY' },
+            { type: 'BulkPcrStrategy', userId, enabled: true, brokers, target: 2, quantity: -1, stop: 10, index: 'NIFTY' },
         ],
     };
 }

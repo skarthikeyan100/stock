@@ -36,7 +36,7 @@ const midnight = Math.floor(new Date().setHours(0, 0, 0, 0) / 1000);
 const at = (h: number, m: number, s = 0) => midnight + h * 3600 + m * 60 + s;
 
 function make(userId: string, extra: any = {}): any {
-    const cfg: any = { type: 'BreakoutStrategy', userId, quantity: 65, target: 10, stopLoss: 20, lastEntryTime: '23:59', entryTimeoutMinutes: 5, brokers: ['kite'], index: 'NIFTY', ...extra };
+    const cfg: any = { type: 'BreakoutStrategy', userId, quantity: 65, target: 10, completeStop: 20, lastEntryTime: '23:59', entryTimeoutMinutes: 5, brokers: ['kite'], index: 'NIFTY', ...extra };
     const s: any = new BreakoutStrategy(userId);
     s.enabled = true;
     s.cfg = () => cfg;

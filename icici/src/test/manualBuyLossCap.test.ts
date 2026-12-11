@@ -24,10 +24,10 @@ assert(q(20, undefined, 25) === Math.floor(NIFTY_FREEZE_QUANTITY / LOT) * LOT, '
 assert(stopFor('cap-b', 65, 205.4, 5) === 5, 'a stop already tighter than the budget distance is kept');
 assert(stopFor('cap-b', 455, 205.4, 100, 455) === 100, 'an explicit quantity: nothing changes');
 assert(q(205.4, 1000) === 1000, 'an explicit quantity is never changed');
-bookkeeping.updateUserSettings('cap-own', { ...base, investmentMode: 'investmentAmount', accountCapital: 100000, proficiencyLevel: 'advanced', stopLossPoints: 50 });
+bookkeeping.updateUserSettings('cap-own', { ...base, investmentMode: 'investmentAmount', accountCapital: 100000, proficiencyLevel: 'advanced', manualCompleteStop: 50 });
 assert(stopFor('cap-own', 455, 205.4, undefined) === 21.95, "no explicit stop: the user's own 50-point stop is tightened to the budget distance");
 bookkeeping.updateUserSettings('cap-none', { ...base, investmentMode: 'investmentAmount', accountCapital: 100000, proficiencyLevel: 'advanced' });
-assert(stopFor('cap-none', 455, 205.4, undefined) === 10, "no order / user stop: the global settings.stopLossPoints (10 in config.yml) is used and is already tighter than the budget distance");
+assert(stopFor('cap-none', 455, 205.4, undefined) === 10, "no order / user stop: the global settings.manualCompleteStop (10 in config.yml) is used and is already tighter than the budget distance");
 bookkeeping.updateUserSettings('cap-lot', { ...base, investmentMode: 'lotCount', accountCapital: 100000, proficiencyLevel: 'beginner' });
 assert(q(20, undefined, undefined, 'cap-lot') === LOT, 'lotCount mode: one lot, untouched');
 assert(stopFor('cap-lot', 455, 205.4, 100) === 100, 'lotCount mode: no loss budget, stop unchanged');

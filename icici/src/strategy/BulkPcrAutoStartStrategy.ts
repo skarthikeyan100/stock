@@ -41,7 +41,7 @@ import { configuredBrokersOf } from '../util/brokerName';
 //                                          block when armed; -1 means "size
 //                                          from maxInvestment" (see
 //                                          BulkPcrStrategy.ts's header comment)
-//   targetPoints: 2                     - same
+//   target: 2                           - same
 //   brokers: ['ant', 'prism']            - same
 //
 // Same "fire at most once per configured HH:mm slot per day" shape as
@@ -260,13 +260,13 @@ export default class BulkPcrAutoStartStrategy extends Strategy {
         // Refuse to arm on a missing/invalid size or target: copying undefined used to make BulkPcrStrategy silently default to its
         // built-in 13975 (about 215 lots). -1 is the deliberate "size from maxInvestment" value.
         const qty = Number(cfg.quantity);
-        const tgt = Number(cfg.targetPoints);
-        if (cfg.quantity == null || !Number.isFinite(qty) || !(qty > 0 || qty === -1) || cfg.targetPoints == null || !Number.isFinite(tgt) || !(tgt > 0)) {
-            Log.log(`[BulkPcrAutoStart:${this.userId}] ALERT: ${timeStr} slot has invalid quantity (${cfg.quantity}) or targetPoints (${cfg.targetPoints}) - not arming '${targetUserId}'`);
+        const tgt = Number(cfg.target);
+        if (cfg.quantity == null || !Number.isFinite(qty) || !(qty > 0 || qty === -1) || cfg.target == null || !Number.isFinite(tgt) || !(tgt > 0)) {
+            Log.log(`[BulkPcrAutoStart:${this.userId}] ALERT: ${timeStr} slot has invalid quantity (${cfg.quantity}) or target (${cfg.target}) - not arming '${targetUserId}'`);
             return;
         }
         bulkPcrCfg.quantity = cfg.quantity;
-        bulkPcrCfg.targetPoints = cfg.targetPoints;
+        bulkPcrCfg.target = cfg.target;
         bulkPcrCfg.brokers = [...armable]; // always the resolved list (the block's `brokers`, default [kite])
         // Unconditional, like every other field above - found on review: `if (cfg.index)` left a
         // previous slot's persisted `index: SENSEX` write in place for a later slot that omits
@@ -277,6 +277,6 @@ export default class BulkPcrAutoStartStrategy extends Strategy {
         configService.writeConfig(configService.getConfig());
         strategies.syncFromConfig();
 
-        Log.log(`[BulkPcrAutoStart:${this.userId}] ${timeStr} slot: armed '${targetUserId}' (quantity=${cfg.quantity}, targetPoints=${cfg.targetPoints}, brokers=${JSON.stringify(cfg.brokers)}, index=${bulkPcrCfg.index})`);
+        Log.log(`[BulkPcrAutoStart:${this.userId}] ${timeStr} slot: armed '${targetUserId}' (quantity=${cfg.quantity}, target=${cfg.target}, brokers=${JSON.stringify(cfg.brokers)}, index=${bulkPcrCfg.index})`);
     }
 }

@@ -54,7 +54,7 @@ const last = (fn: string) => calls.filter((c) => c.fn === fn).pop();
     assert(JSON.stringify(RecommendationStrategy.parseContract('22750 CE')) === '{"strike":22750,"right":"CE"}', 'parses "22750 CE"');
     assert(RecommendationStrategy.parseContract('22750') === null, 'rejects a contract with no CE/PE');
 
-    const recCfg = { type: 'RecommendationStrategy', userId: 'Rec-test', contract: '22750 CE', entryPrice: 120, targetPrice: 150, stopLoss: 95, entryOffset: 5, maxInvestment: 100000, brokers: ['kite'], startTime: '00:00' };
+    const recCfg = { type: 'RecommendationStrategy', userId: 'Rec-test', contract: '22750 CE', entryPrice: 120, targetPrice: 150, completeStopPrice: 95, entryOffset: 5, maxInvestment: 100000, brokers: ['kite'], startTime: '00:00' };
     let rec = make(RecommendationStrategy, recCfg);
     await rec.processNiftyQuote({ ltp: 22700 });
     const buy = last('placeLimitBuyBare');
@@ -67,7 +67,7 @@ const last = (fn: string) => calls.filter((c) => c.fn === fn).pop();
     const att = last('attachProtection');
     assert(att?.args[1].targetPrice === 145 && att?.args[1].stopLossPrice === 90, `target/stop are the entry-120 distances (+30/-25) rebased to the fill 115 (got ${att?.args[1].targetPrice}/${att?.args[1].stopLossPrice})`);
     assert(rec.legs()[0].exitTarget === 145, 'the rebased target is kept on the leg');
-    const rb = (e: number, t: number, st: number, avg: number) => RecommendationStrategy.rebaseLevels({ entryPrice: e, targetPrice: t, stopLoss: st }, avg);
+    const rb = (e: number, t: number, st: number, avg: number) => RecommendationStrategy.rebaseLevels({ entryPrice: e, targetPrice: t, completeStopPrice: st }, avg);
     assert(rb(130, 150, 110, 123.95).target === 143.95 && rb(130, 150, 110, 123.95).stop === 103.95, 'fill 123.95 on entry 130/150/110 -> 143.95 / 103.95');
     assert(rb(130, 150, 110, 130).target === 150 && rb(130, 150, 110, 130).stop === 110, 'fill equal to entry changes nothing');
     assert(rb(130, 150, 110, 131.1).target === 151.1 && rb(130, 150, 110, 131.1).stop === 111.1, 'fill above entry moves the levels up');
@@ -87,7 +87,7 @@ const last = (fn: string) => calls.filter((c) => c.fn === fn).pop();
     assert(calls.some((c) => c.fn === 'chunkedSquareOff' && c.args[1].quantity === 845), 'stop hit -> market close of the whole quantity');
 
     calls = []; attachFails = false;
-    rec = make(RecommendationStrategy, { ...recCfg, userId: 'Rec-test-c', stopLoss: 116 });
+    rec = make(RecommendationStrategy, { ...recCfg, userId: 'Rec-test-c', completeStopPrice: 116 });
     await rec.processNiftyQuote({ ltp: 22700 });
     assert(!calls.some((c) => c.fn === 'placeLimitBuyBare'), 'stop above the order price is refused');
 
@@ -150,7 +150,7 @@ const last = (fn: string) => calls.filter((c) => c.fn === fn).pop();
     console.log('NiftyChangeStrategy');
     NiftyChangeStrategy.processStartedAt = moment().subtract(1, 'hour');
     const slot = moment().format('HH:mm');
-    const ncCfg = { type: 'NiftyChangeStrategy', userId: 'NC-test', times: [slot], maxInvestment: 100000, limitOffset: 3, targetPoints: 5, entryTimeoutMinutes: 5, brokers: ['kite'] };
+    const ncCfg = { type: 'NiftyChangeStrategy', userId: 'NC-test', times: [slot], maxInvestment: 100000, limitOffset: 3, target: 5, entryTimeoutMinutes: 5, brokers: ['kite'] };
     calls = [];
     let nc = make(NiftyChangeStrategy, ncCfg);
     await nc.processNiftyQuote({ ltp: 22710, prevClose: 22650 });

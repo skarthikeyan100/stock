@@ -115,8 +115,8 @@ interface UserSettings {
     brokers?: string[]; // a frontend buy is placed independently on each (admin only); a multi-broker strategy block's list (see getUserBrokers)
     perOrderCap?: number;
     strategyCapital?: number;
-    targetPoints?: number;
-    stopLossPoints?: number;
+    manualTarget?: number;
+    manualCompleteStop?: number;
     proficiencyLevel?: 'beginner' | 'advanced'; // picks settings.levelRules
     contractor?: boolean; // a contractor-portal user (role 'contractor'): sized from forecast.orders.maxInvestment
     accountClosed?: boolean;
@@ -518,14 +518,14 @@ class OrderBookkeeping {
     }
 
     // undefined signals "no per-user override" - callers fall back to
-    // config.yml's global settings.targetPriceDiff/stopLossPriceDiff (see
+    // config.yml's global settings.manualTarget/manualCompleteStop (see
     // kiteExecutor.ts/antExecutor.ts's target/stopLoss point resolution).
     getUserTargetPoints(user: string): number | undefined {
-        return this.userSettingsCache.get(user)?.targetPoints;
+        return this.userSettingsCache.get(user)?.manualTarget;
     }
 
     getUserStopLossPoints(user: string): number | undefined {
-        return this.userSettingsCache.get(user)?.stopLossPoints;
+        return this.userSettingsCache.get(user)?.manualCompleteStop;
     }
 
     getUserContext(email: string): UserContext {
@@ -611,7 +611,7 @@ class OrderBookkeeping {
     // (explicit quantity, contractor, strategy, lotCount mode). Callers pass the result as the order's stopLossPoints.
     lossBudgetStopPoints(userId: string, broker: string, tsym: string, quantity: number, price: number, stopLossPoints: number | undefined, explicitQuantity?: number): number | undefined {
         if (explicitQuantity != null) return stopLossPoints;
-        const configured = stopLossPoints ?? this.getUserStopLossPoints(userId) ?? (Number(configService.getConfig().settings?.stopLossPoints) || undefined);
+        const configured = stopLossPoints ?? this.getUserStopLossPoints(userId) ?? (Number(configService.getConfig().settings?.manualCompleteStop) || undefined);
         const budget = this.lossBudgetFor(userId);
         if (budget === undefined) return stopLossPoints;
         const own = this.trades.find((t) => t.tsym === tsym && t.user === userId && (t.broker ?? 'kite') === broker);
@@ -1677,6 +1677,8 @@ class OrderBookkeeping {
                 this.trades.push(Object.assign(new Trade(), tradeEvent, tradeEvent.brokerOrderId ? { buyOrderIds: [String(tradeEvent.brokerOrderId)] } : {}));
             } else {
                 const trade = this.trades[index];
+                // The newest buy's ANT product: it differs only when the older row is an earlier day's INTRADAY one the broker already squared off.
+                if (tradeEvent.product) trade.product = tradeEvent.product;
                 if (tradeEvent.brokerOrderId && !(trade.buyOrderIds ?? []).includes(String(tradeEvent.brokerOrderId))) trade.buyOrderIds = [...(trade.buyOrderIds ?? []), String(tradeEvent.brokerOrderId)];
                 const traded = trade.quantity * trade.price;
                 const newTraded = tradeEvent.quantity * tradeEvent.price;
@@ -2172,10 +2174,10 @@ class OrderBookkeeping {
 
     // ButterflyStrategy's short legs are not in `trades` and used to be lost on a restart (the expiry sweep and the drawdown buy-to-close loops
     // iterate shortTrades, and a later BuyToClose found nothing to close and booked no P&L). Rebuilds today's open shorts from the raw
-    // SellToOpen / BuyToClose docs (shorts are intraday), netted per user + broker + contract. Never replaces a short already tracked.
+    // SellToOpen / BuyToClose docs (today's, plus carry-forward ANT ones from any day), netted per user + broker + contract. Never replaces a short already tracked.
     private async restoreShortTradesFromMongo(db: any): Promise<void> {
         try {
-            const docs: any[] = await db.collection('Trade').find({ action: { $in: ['SellToOpen', 'BuyToClose'] }, entryTime: { $gte: OrderBookkeeping.startOfDay() } }).sort({ entryTime: 1 }).toArray();
+            const docs: any[] = await db.collection('Trade').find({ action: { $in: ['SellToOpen', 'BuyToClose'] }, $or: [{ entryTime: { $gte: OrderBookkeeping.startOfDay() } }, { product: 'LONGTERM' }] }).sort({ entryTime: 1 }).toArray();
             const nets = new Map<string, { doc: any; qty: number; value: number }>();
             for (const d of docs) {
                 const broker = d.broker == null || String(d.broker).trim() === '' ? 'kite' : normalizeBrokerName(d.broker);

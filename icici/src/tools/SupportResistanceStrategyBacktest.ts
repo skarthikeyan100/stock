@@ -41,7 +41,7 @@ const VERBOSE = getFlag('verbose');
 
 // Force `enabled` (config.yml's `false` is a live-trading safety default -
 // a disabled strategy trivially produces zero trades). Everything else
-// (quantity, slDistance, squareOffDistance, maxLevels, maxInvestment,
+// (quantity, stop, completeStop, maxLevels, maxInvestment,
 // maxProfit, ..., plus the shared srHypothesis: detector-tuning block) is
 // left exactly as config.yml has it.
 function setupConfig(): void {
@@ -52,7 +52,7 @@ function setupConfig(): void {
     const sr = (configService.getConfig() as any).srHypothesis;
     console.error(
         `Config (enabled forced, everything else from config.yml as-is): ` +
-        `quantity=${resolvedCfg.quantity} slDistance=${resolvedCfg.slDistance} squareOffDistance=${resolvedCfg.squareOffDistance} ` +
+        `quantity=${resolvedCfg.quantity} stop=${resolvedCfg.stop} completeStop=${resolvedCfg.completeStop} ` +
         `maxLevels=${resolvedCfg.maxLevels} minPremium=${resolvedCfg.minPremium} maxInvestment=${resolvedCfg.maxInvestment} ` +
         `maxProfit=${resolvedCfg.maxProfit} cooldownSeconds=${resolvedCfg.cooldownSeconds}`
     );

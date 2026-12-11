@@ -18,14 +18,14 @@ import { isPastTime } from '../util/marketHours';
 //   strategy logs `BREAKOUT-CONFIRM` and stores one document per day in Mongo `breakoutAnalysis` (both candles, VWAP at each close, the
 //   side each gives, whether candle 2 confirms candle 1 by VWAP and by the breakout pattern (BreakoutData), the option's P&L at that moment and,
 //   once the position is closed, its realised P&L).
-//   Exit: target / stopLoss (block or settings), else the EOD close - see CandleEntryStrategy.
+//   Exit: target / completeStop (block or settings), else the EOD close - see CandleEntryStrategy.
 //
 // A candle is incomplete when its first tick came more than 60 s after the 09:15 start (a restart mid-candle): it does not trade. A candle that
 // closed more than 5 minutes ago is not traded late. The VWAP used must be no older than 2 minutes.
 //
 // Config (config.yml):
 //   quantity: 65            - per broker, whole lots
-//   target: 20 / stopLoss: 12 - exit rules (block or settings)
+//   target: 20 / completeStop: 12 - exit rules (block or settings)
 //   index: NIFTY, brokers: [kite]
 const BUCKET_SECONDS = 900;
 const CANDLE1_START = 9 * 3600 + 15 * 60;
@@ -143,7 +143,7 @@ export default class BreakoutStrategy extends CandleEntryStrategy {
             this.exitRules();
         } catch (e: any) {
             Log.log(`[${this.logTag}] ALERT: ${head} but ${e?.message ?? e} - not trading`);
-            this.candle1.note = 'invalid target/stopLoss';
+            this.candle1.note = 'invalid target/completeStop';
             return;
         }
         if (!this.lastNifty || Date.now() - this.lastNifty.at > MAX_NIFTY_AGE_MS) return skip('no recent NIFTY index price for the ATM strike');

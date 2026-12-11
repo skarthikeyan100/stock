@@ -724,7 +724,7 @@ class ANT {
         transactionType: 'BUY' | 'SELL';
         price?: number; // omitted => MARKET; any given price must be a finite positive LIMIT price (0/NaN throws)
         marketProtectionPercent?: string; // only meaningful when price is omitted (MARKET)
-        product?: AntProduct; // default INTRADAY (squared off by the broker at ~3:20pm); LONGTERM = overnight/carry-forward (NRML equivalent)
+        product: AntProduct; // required: an exit must name the position's own product. LONGTERM = carry-forward (NRML); INTRADAY is squared off by the broker at ~3:20pm
     }): Promise<{ orderNo: string }> {
         const body = [{
             exchange: params.exchange,
@@ -732,7 +732,7 @@ class ANT {
             tradingSymbol: params.tradingSymbol,
             transactionType: params.transactionType,
             quantity: params.quantity,
-            product: params.product ?? 'INTRADAY',
+            product: params.product,
             orderType: orderTypeFor(params.price),
             price: params.price ?? 0,
             orderComplexity: 'REGULAR',

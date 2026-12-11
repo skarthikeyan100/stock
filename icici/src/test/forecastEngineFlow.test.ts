@@ -140,7 +140,7 @@ async function main() {
     r = await engine.submit({ ...ind, id: 'i8' }, { direction: 'UP' });
     await new Promise((res) => setTimeout(res, 50));
     const dec8: any = (await db.collection('decisions').find({ kind: 'forecast', contractorId: 'i8' }).toArray())[0];
-    assert(dec8.accepted === true && dec8.orderPlaced === true && orders.length === 1 && orders[0].user === 'ind@x.com' && orders[0].payload.contract === 'NIFTY_24050_CE' && orders[0].payload.price === 100 && orders[0].payload.targetPoints === 10 && orders[0].payload.stopLossPoints === 20,
+    assert(dec8.accepted === true && dec8.orderPlaced === true && orders.length === 1 && orders[0].user === 'ind@x.com' && orders[0].payload.contract === 'NIFTY_24050_CE' && orders[0].payload.price === 100 && orders[0].payload.target === 10 && orders[0].payload.completeStop === 20,
         'accepted UP forecast: a limit buy of the ATM CE as the contractor (target +10, stop -20 from config): ' + dec8.orderNote);
     open = [{ user: 'ind@x.com', open: true }];
     nowMs += 20 * 60_000; for (let m = 12; m >= 1; m--) { const t = nowMs - m * 60_000; const keep = nowMs; nowMs = t; tickNifty(24000 + (12 - m) * 2); nowMs = keep; } tickNifty(24030); tickFut(130000, 100000);

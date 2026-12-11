@@ -34,13 +34,13 @@ import { MOCK_BROKER, INDEX_LOT_SIZE, NIFTY_FREEZE_QUANTITY } from '../constants
 
 // ProposedScaledStrategy: derived from SimpleContinuousStrategy (a separate class, SimpleContinuousStrategy is unchanged apart from rule E). Differences:
 //   A. The root buys `initialQuantity` (e.g. 65), never the whole maxInvestment (onePositionPerSide no longer sizes the root).
-//   B. A hedge buys initialQuantity + (leg entry - leg price now) / priceDiff * initialQuantity, floored to whole lots (never below
-//      initialQuantity): a CE that fell by priceDiff gets a PE of 2 x initialQuantity (65 + 10/10 x 65 = 130). A hedge opened by a target
+//   B. A hedge buys initialQuantity + (leg entry - leg price now) / stop * initialQuantity, floored to whole lots (never below
+//      initialQuantity): a CE that fell by stop gets a PE of 2 x initialQuantity (65 + 10/10 x 65 = 130). A hedge opened by a target
 //      fill (the leg is at or above its entry) buys initialQuantity.
-//   C. NO double-up. Instead, when a leg falls by priceDiff the OPPOSITE option is bought again (a hedge leg that falls buys the CE again).
+//   C. NO double-up. Instead, when a leg falls by stop the OPPOSITE option is bought again (a hedge leg that falls buys the CE again).
 //   D. Only ONE CE contract and ONE PE contract are used per cycle: the root's contract and the contract of the first hedge (ATM at that time).
 //      Every later buy of a right uses that same contract: if its leg is open NOTHING is bought (no add; one leg per contract per cycle, the
-//      resting sell stays at the original average + priceDiff, nothing is re-armed; user's rule 2026-11-17); if it is closed a new leg opens.
+//      resting sell stays at the original average + target, nothing is re-armed; user's rule 2026-11-17); if it is closed a new leg opens.
 //   F. maxInvestment is honoured by EVERY buy (root, hedge, add): a buy is cut to the whole lots that still fit under the cap (cost basis of the open
 //      legs + the new buy at the contract's latest price), or skipped (held back and retried) when not even one lot fits.
 //   G. A same-direction re-buy (after a target fill) is skipped when that contract already has an open leg.
@@ -48,27 +48,27 @@ import { MOCK_BROKER, INDEX_LOT_SIZE, NIFTY_FREEZE_QUANTITY } from '../constants
 //      direction again: the contract selection (PCR direction, premium floor, ATM pick) runs again for a new root and a new CE/PE pair.
 //   H. Sell drift (`sellDrift`, points, optional; absent / 0 = off): when a leg's resting sell is that many points or more above its price, the resting
 //      sell is cancelled and the leg is sold at market (legExit.ts), then followed up as a closed leg (a loss buys the opposite right).
-//   I. Step stop (`slDistance`, points, optional; 2026-12-02, legExit.ts stepStopDistance): slDistance for a leg holding initialQuantity, falling by
-//      priceDiff for each further initialQuantity the leg holds (260 -> 40, 390 -> 30, ...), never below priceDiff. A leg whose price falls to
+//   I. Step stop (`completeStop`, points, optional; 2026-12-02, legExit.ts stepStopDistance): completeStop for a leg holding initialQuantity, falling by
+//      stop for each further initialQuantity the leg holds (260 -> 40, 390 -> 30, ...), never below stop. A leg whose price falls to
 //      entry - its stop is sold at market and followed up as a closed leg.
 // NOTE (review 2026-11-24): the numbered list below is the ORIGINAL description. Where it contradicts rules A-G above or the code, A-G and
 // the code win: the root is `initialQuantity` (item 1's onePositionPerSide sizing is gone), item 5's double-up add no longer happens (a hedge's
 // profitable sell does not add to the parent), maxInvestment gates EVERY buy (item 6), and `onePositionPerSide` is ignored (item 7's first mode:
 // one open leg per right is always enforced).
-// ProposedScaledStrategy (config keys: initialQuantity, maxInvestment, priceDiff, plus enabled/brokers):
+// ProposedScaledStrategy (config keys: initialQuantity, maxInvestment, target, stop, plus enabled/brokers):
 //   1. PCR gives the direction of the ROOT entry (PCR > 1 -> PE, else CE), `initialQuantity` at market. There is ONE root per day;
 //      every later order is a hedge or a double-up. With `onePositionPerSide: true` `initialQuantity` is IGNORED: the root buys as many whole
 //      lots as the free part of `maxInvestment` pays for at the picked premium (capped at the NIFTY freeze quantity).
-//   2. Right after the fill a resting limit sell is placed at entry + priceDiff.
+//   2. Right after the fill a resting limit sell is placed at entry + target.
 //   3. EVERY leg (root or hedge) is hedged exactly once, by buying the opposite option at the strike nearest the money for the same quantity, either when its price
-//      falls to entry - priceDiff (adverse) or when its resting sell fills (target met, at the then-current price). The hedge buy is a
-//      leg of its own with its own resting sell at its entry + priceDiff, and it is hedged once in turn, so the chain is unlimited.
+//      falls to entry - stop (adverse) or when its resting sell fills (target met, at the then-current price). The hedge buy is a
+//      leg of its own with its own resting sell at its entry + target, and it is hedged once in turn, so the chain is unlimited.
 //      A leg whose sell fills at a profit is followed by the SAME right (follow the direction), root and hedge legs alike; a hedge
 //      triggered by an adverse move (nothing sold) or by a sell at a loss buys the opposite right. This is fixed, not configurable.
 //   4. There is no stop loss: a leg ends only through its resting sell (or the EOD close).
 //   5. When a hedge leg's sell fills at a profit and the leg that caused it (its parent) is still open, the parent is doubled ONCE
 //      per leg (the same contract is bought again for the parent's quantity, its resting sell is re-placed for the new total at the
-//      new average + priceDiff). maxInvestment does not gate it (2026-11-11).
+//      new average + target). maxInvestment does not gate it (2026-11-11).
 //   5b. `maxProfit` (REQUIRED, rupees, per broker, no default in code): when the day's realized + unrealized P&L of this broker's legs, CE and PE
 //      together, reaches it, every open leg is closed and the strategy stays idle for the rest of the day until reset() (persisted in the state file). The
 //      total is measured from the start of counting (first load of a state file without the fields, or reset()), not from the morning: a leg
@@ -117,7 +117,7 @@ export interface SimpleLeg {
     soldQty: number;     // sold so far (fill events)
     soldValue: number;
     hedged: boolean;     // a hedge has been bought for this leg (or this leg is one)
-    hedgeSteps?: number; // PROPOSED: hedge buys made for this leg (one per priceDiff step)
+    hedgeSteps?: number; // PROPOSED: hedge buys made for this leg (one per `stop` step)
     doubled: boolean;    // the one-time double-up has been done (original legs only)
     status: 'open' | 'closed';
     sellQty: number;     // quantity currently resting as a limit sell
@@ -216,13 +216,19 @@ export default class ProposedScaledStrategy extends Strategy {
         return this.broker() ?? ('kite' as BrokerName);
     }
 
-    private priceDiff(): number {
-        return Number(this.cfg()?.priceDiff);
+    // target (points): the base distance of a leg's resting profit sell above its entry.
+    private targetGap(): number {
+        return Number(this.cfg()?.target);
     }
 
-    // The distance of a leg's resting sell above its entry: priceDiff, plus 5 for each further initialQuantity the leg holds (legExit.ts stepTargetDistance).
+    // stop (points): NOT an exit. The hedge step, the hedge size divisor and the step of the step stop.
+    private stopGap(): number {
+        return Number(this.cfg()?.stop);
+    }
+
+    // The distance of a leg's resting sell above its entry: target, plus 5 for each further initialQuantity the leg holds (legExit.ts stepTargetDistance).
     private targetDistance(leg: SimpleLeg): number {
-        return stepTargetDistance(leg.qty, Number(this.cfg()?.initialQuantity), this.priceDiff());
+        return stepTargetDistance(leg.qty, Number(this.cfg()?.initialQuantity), this.targetGap());
     }
 
     // maxProfit (rupees) is required in the block or as settings.maxProfit: no default here. Missing / not a positive number blocks every new entry (see the gate in
@@ -587,7 +593,7 @@ export default class ProposedScaledStrategy extends Strategy {
         const cfg = this.cfg();
         const qty = Number(cfg.initialQuantity);
         const maxInvestment = Number(cfg.maxInvestment);
-        if (!(qty > 0) || !(maxInvestment > 0) || !(this.priceDiff() > 0) || !(this.maxProfit() > 0)) { this.gateLog.log('initialQuantity / maxInvestment / priceDiff / maxProfit not set'); return; }
+        if (!(qty > 0) || !(maxInvestment > 0) || !(this.targetGap() > 0) || !(this.stopGap() > 0) || !(this.maxProfit() > 0)) { this.gateLog.log('initialQuantity / maxInvestment / target / stop / maxProfit not set'); return; }
         // One root per day: after it, every order is a hedge (or a double-up). Adopted legs count (reconcile gives them role 'root').
         // A root whose profit ended the first-order cycle (`restarted`) does not count: the selection starts over.
         if (this.state.rootNoFunds) { this.gateLog.log('root buy refused for insufficient funds - not retried today (reset re-arms)'); return; }
@@ -936,9 +942,9 @@ export default class ProposedScaledStrategy extends Strategy {
         } else if ((leg.sellShortfall ?? 0) > 0 && leg.sellQty > 0 && !this.busy.has(leg.id) && Date.now() - (this.lastSellAttempt.get(leg.id) ?? 0) > SELL_RETRY_MS && this.brokerRetry.due(`sell:${leg.id}`)) {
             await this.placeShortfall(leg);
         }
-        // PROPOSED: a leg is re-hedged at each further priceDiff step (1st at -1 step, 2nd at -2 steps, ...), sized by its total drop.
+        // PROPOSED: a leg is re-hedged at each further `stop` step (1st at -1 step, 2nd at -2 steps, ...), sized by its total drop.
         const stepDue = (leg.hedgeSteps ?? 0) + 1;
-        if (leg.status === 'open' && !this.hedging.has(leg.id) && !leg.pendingHedge && !leg.hedgeWaiting && quote.ltp <= leg.entry - this.priceDiff() * stepDue) {
+        if (leg.status === 'open' && !this.hedging.has(leg.id) && !leg.pendingHedge && !leg.hedgeWaiting && quote.ltp <= leg.entry - this.stopGap() * stepDue) {
             leg.hedged = false; // re-armed for this step (runHedge refuses a leg already hedged)
             await this.hedge(leg, `adverse move (step ${stepDue})`);
         }
@@ -946,11 +952,11 @@ export default class ProposedScaledStrategy extends Strategy {
 
     // sellDrift (legExit.ts): the leg is closed at market once its resting sell is that many points above its price. The leg stays open until the
     // sell's fill event closes it, then the normal follow-up of a closed leg runs.
-    // The price rules that close an open leg at market (legExit.ts), whichever holds first: the step stop (slDistance, by the leg's quantity) and
+    // The price rules that close an open leg at market (legExit.ts), whichever holds first: the step stop (completeStop, by the leg's quantity) and
     // sellDrift (the price against the resting sell).
     private exitReason(leg: SimpleLeg, ltp: number): ExitReason | undefined {
         const base = Number(this.cfg()?.initialQuantity);
-        return stepStopReason(leg, ltp, base, pointsRule(this.cfg()?.slDistance), this.priceDiff())
+        return stepStopReason(leg, ltp, base, pointsRule(this.cfg()?.completeStop), this.stopGap())
             ?? sellDriftReason(leg, ltp, pointsRule(this.cfg()?.sellDrift));
     }
 
@@ -1026,12 +1032,12 @@ export default class ProposedScaledStrategy extends Strategy {
         return Math.max(0, Math.min(qty, lots * lot));
     }
 
-    // Scaled (B): hedge quantity = initialQuantity + (entry - price now) / priceDiff * initialQuantity, in whole lots, at least initialQuantity.
+    // Scaled (B): hedge quantity = initialQuantity + (entry - price now) / stop * initialQuantity, in whole lots, at least initialQuantity.
     private hedgeQuantity(leg: SimpleLeg): number {
         const base = Number(this.cfg()?.initialQuantity);
         const lot = INDEX_LOT_SIZE.NIFTY;
         const drop = Math.max(0, leg.entry - (Number(leg.lastLtp) > 0 ? Number(leg.lastLtp) : leg.entry));
-        const raw = base + (drop / this.priceDiff()) * base;
+        const raw = base + (drop / this.stopGap()) * base;
         const q = Math.floor(raw / lot + 1e-9) * lot;
         return Math.min(Math.max(q, base), Math.floor(NIFTY_FREEZE_QUANTITY / lot) * lot);
     }
@@ -1397,7 +1403,7 @@ export default class ProposedScaledStrategy extends Strategy {
         parent.hedged = false; // re-armed from the new average
         parent.hedgeWaiting = false;
         this.save();
-        Log.log(`${this.tag} added to ${parent.tsym}: +${got} @${price} (${trigger.tsym} fell ${this.priceDiff()}: ${reason}), now qty=${parent.qty} avg=${parent.entry.toFixed(2)}`);
+        Log.log(`${this.tag} added to ${parent.tsym}: +${got} @${price} (${trigger.tsym} fell ${this.stopGap()}: ${reason}), now qty=${parent.qty} avg=${parent.entry.toFixed(2)}`);
     }
 
     // placeSell for a given quantity while the caller already holds the leg's busy slot.

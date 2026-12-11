@@ -3,9 +3,9 @@
 // Two keys, read through Strategy.setting(): the strategy block's own value wins, else settings.<key> in config.yml:
 //   target:   10        - 10 points above the entry (average fill / entry price)
 //   target:   "5%"      - 5 percent above the entry
-//   stopLoss: 20        - 20 points below the entry
-//   stopLoss: "10%"     - 10 percent below the entry (must be below 100%)
-//   target: none / stopLoss: none   - no target / no stop (an explicit value, not an omission)
+//   completeStop: 20    - 20 points below the entry
+//   completeStop: "10%" - 10 percent below the entry (must be below 100%)
+//   target: none / completeStop: none - no target / no stop (an explicit value, not an omission)
 //
 // An omitted key (in the block AND in settings) is an error for the strategies that use this: the strategy refuses to trade with an
 // ALERT, so a missing stop can never silently mean "no stop". Points and percent are measured from the entry price the strategy holds.
@@ -17,10 +17,10 @@ export interface ExitRules {
     stop: ExitRule | null;   // null = no stop
 }
 
-export const EXIT_KEYS = ['target', 'stopLoss'] as const;
+export const EXIT_KEYS = ['target', 'completeStop'] as const;
 
 // Parses one exit value. Returns null for "none" (or false). Throws a plain-language Error for anything else, including an absent value.
-export function parseExitRule(raw: unknown, which: 'target' | 'stopLoss'): ExitRule | null {
+export function parseExitRule(raw: unknown, which: 'target' | 'completeStop'): ExitRule | null {
     if (raw === undefined || raw === null) throw new Error(`${which} is not set (give a value, or 'none' for no ${which === 'target' ? 'target' : 'stop-loss'})`);
     if (raw === false) return null;
     let text: string;
@@ -34,7 +34,7 @@ export function parseExitRule(raw: unknown, which: 'target' | 'stopLoss'): ExitR
     const value = Number(numText);
     if (!(value > 0)) throw new Error(`${which} must be greater than 0 (got ${JSON.stringify(raw)}); use 'none' to disable it`);
     if (isPercent) {
-        if (which === 'stopLoss' && value >= 100) throw new Error(`stopLoss percent must be below 100% (got ${JSON.stringify(raw)})`);
+        if (which === 'completeStop' && value >= 100) throw new Error(`completeStop percent must be below 100% (got ${JSON.stringify(raw)})`);
         return { kind: 'percent', value };
     }
     return { kind: 'points', value };
@@ -48,7 +48,7 @@ export function exitDistance(rule: ExitRule, base: number): number {
 // Both rules from the raw values a strategy reads (its own block first, then settings). Throws on an absent or invalid value.
 export function exitRulesFrom(rawTarget: unknown, rawStop: unknown, source: string): ExitRules {
     try {
-        return { target: parseExitRule(rawTarget, 'target'), stop: parseExitRule(rawStop, 'stopLoss') };
+        return { target: parseExitRule(rawTarget, 'target'), stop: parseExitRule(rawStop, 'completeStop') };
     } catch (e: any) {
         throw new Error(`${source}: ${e?.message ?? e}`);
     }
@@ -60,7 +60,7 @@ export function legacyExitKeysIn(block: Record<string, any> | null | undefined, 
 }
 
 // configValidation: a value that is present must parse. Absence is checked by the caller (it needs the block AND settings).
-export function exitValueError(label: string, which: 'target' | 'stopLoss', raw: unknown): string | null {
+export function exitValueError(label: string, which: 'target' | 'completeStop', raw: unknown): string | null {
     if (raw === undefined) return null;
     try {
         parseExitRule(raw, which);

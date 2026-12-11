@@ -1,6 +1,6 @@
 /**
- * SimpleContinuousStrategy slDistance: a leg whose price falls to entry - slDistance is cancelled and sold at market; no slDistance = no stop.
- * Run: npx tsc, then: node ./dist/test/simpleSlDistance.test.js
+ * SimpleContinuousStrategy completeStop: a leg whose price falls to entry - completeStop is cancelled and sold at market; no completeStop = no stop.
+ * Run: npx tsc, then: node ./dist/test/simpleCompleteStop.test.js
  */
 import fs from 'fs';
 import OrderClient from '../processes/strategies/OrderClient';
@@ -50,7 +50,7 @@ const ordersPlaced = () => calls.filter((c) => ORDER_FNS.has(c.fn)).length;
 const fill = (tsym: string, token: string, qty: number, price: number) => Object.assign(new Trade(), { tsym, token, action: 'Sell', quantity: qty, price, broker: 'kite' });
 
 function make(cfgExtra: any = {}, legs: any[] = [], persist = false): any {
-    const cfg: any = { type: 'SimpleContinuousStrategy', userId: `SND-${Math.random().toString(36).slice(2)}`, initialQuantity: 65, maxInvestment: 100000, priceDiff: 10, brokers: ['kite'], maxProfit: 5000, ...cfgExtra };
+    const cfg: any = { type: 'SimpleContinuousStrategy', userId: `SND-${Math.random().toString(36).slice(2)}`, initialQuantity: 65, maxInvestment: 100000, target: 10, stop: 10, brokers: ['kite'], maxProfit: 5000, ...cfgExtra };
     const s: any = new SimpleContinuousStrategy(cfg.userId);
     s.enabled = true;
     s.cfg = () => cfg;
@@ -71,10 +71,10 @@ const leg = (id: string, tsym: string, right: 'CE' | 'PE', o: any = {}) => ({
 const tick = (l: any, ltp: number) => Object.assign(new OptionQuote(), { token: l.token, ltp });
 
 (async () => {
-    console.log('slDistance 50: CE falls 10 (hedge, no exit), then 50 (exit)');
+    console.log('completeStop 50: CE falls 10 (hedge, no exit), then 50 (exit)');
     calls = [];
     const ce = leg('L1', 'CE1', 'CE', { entry: 150, sellQty: 65, hedged: true });
-    let s = make({ slDistance: 50 }, [ce]);
+    let s = make({ completeStop: 50 }, [ce]);
     await s.processOptionQuote(tick(ce, 140));
     assert(count('chunkedSquareOff') === 0 && ce.status === 'open', 'at entry-10 nothing is sold');
     await s.processOptionQuote(tick(ce, 100));
@@ -87,7 +87,7 @@ const tick = (l: any, ltp: number) => Object.assign(new OptionQuote(), { token: 
     await s.updateTrade(fill('CE1', ce.token, 65, 99));
     assert(ce.status === 'closed' && Math.round(s.state.realizedPnl) === Math.round(65 * (99 - 150)), 'the fill closes the leg and books the loss');
 
-    console.log('no slDistance: no stop');
+    console.log('no completeStop: no stop');
     calls = [];
     const ce2 = leg('L1', 'CE2', 'CE');
     s = make({}, [ce2]);
@@ -97,7 +97,7 @@ const tick = (l: any, ltp: number) => Object.assign(new OptionQuote(), { token: 
     console.log('PE leg stops the same way');
     calls = [];
     const pe = leg('L1', 'PE1', 'PE', { entry: 140 });
-    s = make({ slDistance: 50 }, [pe]);
+    s = make({ completeStop: 50 }, [pe]);
     await s.processOptionQuote(tick(pe, 90));
     assert(count('chunkedSquareOff') === 1, 'PE at entry-50 is sold');
     process.exit(process.exitCode ?? 0); // ConfigService's config.yml watcher would otherwise keep the process alive

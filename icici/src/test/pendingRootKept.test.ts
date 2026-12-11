@@ -35,7 +35,7 @@ const fake: any = new Proxy({}, {
 
 let n = 0;
 function make(Strategy: any) {
-    const cfg: any = { type: Strategy.name, userId: `PR-${++n}`, initialQuantity: 65, maxInvestment: 200000, priceDiff: 10, maxProfit: 20000, brokers: ['kite'] };
+    const cfg: any = { type: Strategy.name, userId: `PR-${++n}`, initialQuantity: 65, maxInvestment: 200000, target: 10, stop: 10, maxProfit: 20000, brokers: ['kite'] };
     const s: any = new Strategy(cfg.userId);
     const file = `/tmp/pending-root-test-${cfg.userId}-${process.pid}.json`;
     s.enabled = true; s.stateLoaded = true;

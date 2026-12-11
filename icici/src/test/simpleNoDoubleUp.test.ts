@@ -5,7 +5,7 @@
  *     chain (the hedge's own follow-up buy) continues
  *   - a state file written before the removal (legs with doubled:true / doubleDue:true, qty 1170 = 2 x 585, resting sell 164.75) restores
  *     unchanged: reconcile accepts the broker quantity, keeps the resting sell, places no order; ticks buy nothing, even for doubleDue:true
- *   - the entry + priceDiff rule still gives 164.75 for the 1170 leg (sell shortfall placement), and the maxProfit clear price still works
+ *   - the entry + target rule still gives 164.75 for the 1170 leg (sell shortfall placement), and the maxProfit clear price still works
  * Run: npx tsc, then: node ./dist/test/simpleNoDoubleUp.test.js
  */
 import fs from 'fs';
@@ -56,7 +56,7 @@ const ordersPlaced = () => calls.filter((c) => ORDER_FNS.has(c.fn)).length;
 const fill = (tsym: string, token: string, qty: number, price: number) => Object.assign(new Trade(), { tsym, token, action: 'Sell', quantity: qty, price, broker: 'kite' });
 
 function make(cfgExtra: any = {}, legs: any[] = [], persist = false): any {
-    const cfg: any = { type: 'SimpleContinuousStrategy', userId: `SND-${Math.random().toString(36).slice(2)}`, initialQuantity: 65, maxInvestment: 100000, priceDiff: 10, brokers: ['kite'], maxProfit: 5000, ...cfgExtra };
+    const cfg: any = { type: 'SimpleContinuousStrategy', userId: `SND-${Math.random().toString(36).slice(2)}`, initialQuantity: 65, maxInvestment: 100000, target: 10, stop: 10, brokers: ['kite'], maxProfit: 5000, ...cfgExtra };
     const s: any = new SimpleContinuousStrategy(cfg.userId);
     s.enabled = true;
     s.cfg = () => cfg;
@@ -146,7 +146,7 @@ const tick = (l: any, ltp: number) => Object.assign(new OptionQuote(), { token: 
         // ticks (including the leftover doubleDue:true leg, at a profit and a loss)
         for (const [l, p] of [[l2, 170], [l2, 120], [l5, 112], [l5, 90], [l4, 150]] as [any, number][]) await s.processOptionQuote(tick(l, p));
         assert(ordersPlaced() === 0 && count('buyContractBare') === 0, `ticks place nothing, doubleDue:true triggers no buy (${calls.filter((c) => ORDER_FNS.has(c.fn)).map((c) => c.fn).join(',')})`);
-        // the entry + priceDiff rule for a shortfall of the 1170 leg
+        // the entry + target rule for a shortfall of the 1170 leg
         st.L2.sellQty = 585; st.L2.sellShortfall = 585; s.lastSellAttempt.clear();
         await s.processOptionQuote(tick(l2, 160));
         const sell = calls.filter((c) => c.fn === 'chunkedSquareOffLimit').pop();

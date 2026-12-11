@@ -36,7 +36,7 @@ const USER = 'nb-user';
 bookkeeping.updateUserSettings(USER, { lossLimit: 1e9, lotLimit: 100, maxInvestment: 1e9, investmentMode: 'lotCount', accountCapital: 100000, useGTT: true } as any);
 const row = () => bookkeeping.trades.find((t) => t.user === USER && t.tsym === contract.tradingSymbol);
 const tick = async (ltp: number) => { const q = new OptionQuote(); q.token = contract.token; q.ltp = ltp; q.ltt = Date.now(); await exitMonitor.handleOptionTick(q); };
-const buy = (targetPoints: number, stopLossPoints: number) => manualBuyOnAnt({ userId: USER, right: 'call', strikePrice: 25900, targetPoints, stopLossPoints });
+const buy = (targetPoints: number, stopLossPoints: number) => manualBuyOnAnt({ userId: USER, right: 'call', strikePrice: 25900, target: targetPoints, completeStop: stopLossPoints });
 
 async function main() {
     let sold: Array<{ qty: number; stop?: number }> = [];
@@ -74,8 +74,16 @@ async function main() {
     await tick(114.9);
     assert(sold.length === 1 && sold[0].qty === 130, `sold at the latest stop for the whole position (${JSON.stringify(sold)})`);
 
-    console.log('a strategy entry still uses a bracket');
+    // ANT brackets are INTRADAY only: a contract already held carry-forward gets none (it would split the position over two products).
+    console.log('a strategy entry on a contract held carry-forward uses no bracket');
     brackets = 0;
+    await enterPosition('nb-strategy', contract.tradingSymbol, contract.token, 65, 'NFO', 10, 10);
+    assert(brackets === 0, 'no bracket over a held carry-forward position');
+
+    console.log('a strategy entry still uses a bracket');
+    bookkeeping.trades.length = 0;
+    exitMonitor.unregisterTrade(USER, contract.token);
+    exitMonitor.unregisterTrade('nb-strategy', contract.token);
     await enterPosition('nb-strategy', contract.tradingSymbol, contract.token, 65, 'NFO', 10, 10);
     assert(brackets === 1, 'bracket kept for strategy buys');
     process.exit(process.exitCode ?? 0);

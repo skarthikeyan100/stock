@@ -7,7 +7,7 @@ import { levelTableRows, buildLevelRulesPayload } from '../levelTable';
 let failed = false;
 function assert(cond: boolean, msg: string) { console.log(`  ${cond ? 'PASS' : 'FAIL'}: ${msg}`); if (!cond) { failed = true; process.exitCode = 1; } }
 
-const rows = levelTableRows({ targetPoints: 2, stopLossPoints: 10 });
+const rows = levelTableRows({ manualTarget: 2, manualCompleteStop: 10 });
 const byLabel = (l: string) => rows.find((r) => r.label === l);
 assert(rows.map((r) => r.label).join('|') === ['Flash Trade', 'Search & Buy', 'Target & stop-loss', 'Max loss on one trade', 'Position sizing', 'Trades per day', 'Capital', 'Daily loss limit', 'Weekly loss limit', 'Becoming Advanced', 'Can switch back?'].join('|'), 'the 11 rows, in order (no profit share: employees are salaried)');
 assert(byLabel('Daily loss limit')?.beginner === '15% (₹15,000)' && byLabel('Daily loss limit')?.advanced === '15% (₹30,000)', 'daily limit: percent and rupees of each level\'s own capital');
@@ -19,7 +19,7 @@ assert(byLabel('Can switch back?')?.advanced === 'No' && byLabel('Becoming Advan
 const custom = levelTableRows({ levelRules: { advanced: { capital: 300000 } } });
 assert(custom.find((r) => r.label === 'Daily loss limit')?.advanced === '15% (₹45,000)', 'config overrides flow into the table');
 
-const payload = buildLevelRulesPayload({ targetPoints: 2, stopLossPoints: 10 });
+const payload = buildLevelRulesPayload({ manualTarget: 2, manualCompleteStop: 10 });
 assert(payload.rows.length === 11 && !JSON.stringify(payload).includes('profit') && payload.limits.advanced.daily === 15 && payload.limits.advanced.weekly === 30 && payload.limits.beginner.perTrade === 10 && payload.limits.beginner.capital === 100000 && payload.limits.advanced.capital === 200000, 'GET /level-rules payload: the rows plus each level\'s daily / weekly / per-trade percent and capital');
 
 if (!failed) console.log('ALL PASS');

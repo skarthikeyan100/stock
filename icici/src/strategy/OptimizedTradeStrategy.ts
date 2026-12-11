@@ -24,7 +24,7 @@ import ContractSelection, { DEFAULT_BODY_DOMINANCE, DEFAULT_CLOSE_LOCATION, Ohlc
 //      PE = red with the same body / close-location rules mirrored (the HighLowStrategy c2 quality filter). Candles come from the candle service (Candles.ts).
 //   7. Entry: one limit buy per broker, sized from maxInvestment (per broker). One position at a time; a slot while a position is open still
 //      updates the previous-slot state but does not enter.
-//   8. Exit: target and stopLoss from this block or settings (the backtest used 10 / 10). The exit code is the same as
+//   8. Exit: target and completeStop from this block or settings (the backtest used 10 / 10). The exit code is the same as
 //      MomentumAtFixedTimeStrategy's: a resting target sell and/or a stop, else the EOD close.
 //
 // Slot rules: each slot is evaluated once a day (persisted); a slot earlier than this process's start is never fired; a slot more than
@@ -37,7 +37,7 @@ import ContractSelection, { DEFAULT_BODY_DOMINANCE, DEFAULT_CLOSE_LOCATION, Ohlc
 //   maxInvestment: 50000    - per broker; the lot count is computed at runtime
 //   momentumThreshold: 5    - minimum Nifty move (points) since the previous slot, in the agreed direction (0 = any move in that direction)
 //   target: 10              - take-profit (points, "N%", or 'none'); overrides settings.target
-//   stopLoss: 10            - stop (points, "N%", or 'none'); overrides settings.stopLoss
+//   completeStop: 10            - stop (points, "N%", or 'none'); overrides settings.completeStop
 //   entryTimeoutMinutes: 5  - cancel an unfilled entry after this long
 //   index: NIFTY
 //   brokers: [kite]
@@ -269,7 +269,7 @@ export default class OptimizedTradeStrategy extends LimitEntryStrategy {
             return;
         }
         try {
-            this.exitRules(); // a missing or invalid target/stopLoss stops the slot here, before any order
+            this.exitRules(); // a missing or invalid target/completeStop stops the slot here, before any order
         } catch (e: any) {
             Log.log(`[${this.logTag}] ALERT: ${timeStr}: ${e?.message ?? e} - not trading`);
             return;
@@ -292,9 +292,9 @@ export default class OptimizedTradeStrategy extends LimitEntryStrategy {
         await super.processOptionQuote(quote);
     }
 
-    // target / stopLoss from this block, else the global settings. Throws when either is absent or invalid.
+    // target / completeStop from this block, else the global settings. Throws when either is absent or invalid.
     private exitRules(): ExitRules {
-        return exitRulesFrom(this.setting('target'), this.setting('stopLoss'), this.logTag);
+        return exitRulesFrom(this.setting('target'), this.setting('completeStop'), this.logTag);
     }
 
     // Absolute target and stop prices for a leg whose average fill is `avg`. Throws when the stop would not be above zero.
@@ -302,7 +302,7 @@ export default class OptimizedTradeStrategy extends LimitEntryStrategy {
         const rules = this.exitRules();
         const targetDist = rules.target ? exitDistance(rules.target, avg) : null;
         const stopDist = rules.stop ? exitDistance(rules.stop, avg) : null;
-        if (stopDist !== null && avg - stopDist <= 0) throw new Error(`stopLoss of ${stopDist} points is not below zero for a fill of ${avg}`);
+        if (stopDist !== null && avg - stopDist <= 0) throw new Error(`completeStop of ${stopDist} points is not below zero for a fill of ${avg}`);
         return {
             targetDist,
             target: targetDist === null ? null : roundToTick(avg + targetDist),

@@ -41,7 +41,7 @@ const alerts: string[] = [];
 const origLog = console.log;
 
 function make(userId: string): any {
-    const cfg = { type: 'RecommendationStrategy', userId, contract: '22750 CE', entryPrice: 100, targetPrice: 130, stopLoss: 80, entryOffset: 0, maxInvestment: 300000, brokers: ['paper'], startTime: '00:00' };
+    const cfg = { type: 'RecommendationStrategy', userId, contract: '22750 CE', entryPrice: 100, targetPrice: 130, completeStopPrice: 80, entryOffset: 0, maxInvestment: 300000, brokers: ['paper'], startTime: '00:00' };
     const s: any = new RecommendationStrategy(userId);
     s.enabled = true;
     s.cfg = () => cfg;

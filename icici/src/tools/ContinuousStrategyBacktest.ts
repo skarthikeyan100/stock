@@ -98,7 +98,7 @@ function setupConfig(): void {
     console.error(
         `Config (right/enabled forced${SPAWN_QUANTITY_MODE_OVERRIDE ? ', spawnQuantityMode overridden' : ''}` +
         `${AVERAGE_QUANTITY_MODE_OVERRIDE ? ', averageQuantityMode overridden' : ''}, everything else from config.yml as-is): ` +
-        `initialQuantity=${resolvedCfg.initialQuantity} slDistance=${resolvedCfg.slDistance} ` +
+        `initialQuantity=${resolvedCfg.initialQuantity} stop=${resolvedCfg.stop} target=${resolvedCfg.target} completeStop=${resolvedCfg.completeStop} ` +
         `minPremium=${resolvedCfg.minPremium} maxInvestment=${resolvedCfg.maxInvestment} ` +
         `spawnQuantityMode=${resolvedCfg.spawnQuantityMode} averageQuantityMode=${resolvedCfg.averageQuantityMode} ` +
         `right=${resolvedCfg.right} enabled=${resolvedCfg.enabled} maxProfit=${resolvedCfg.maxProfit}`

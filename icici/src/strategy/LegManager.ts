@@ -110,14 +110,14 @@ export interface PendingReEntry {
 }
 
 export interface LegManagerConfig {
-    slDistance: number;
-    squareOffDistance?: number; // default 50
+    stop: number; // NOT an exit: the hedge trigger / level distance
+    completeStop?: number; // full square-off distance; default 50
     maxLevels?: number; // default 4
     hedgeStartLevel?: number; // default 1 (today's behavior - hedge from level 1). Levels below this only average, never spawn a hedge.
     spawnQuantityMode?: string | number;
     averageQuantityMode?: 'same' | 'multiplied';
     postAverageTargetDistance?: number; // default 1
-    targetDistance?: number; // first-level (un-averaged) target = avg + this; default slDistance
+    target?: number; // first-level (un-averaged) target = avg + this; default stop
     marketSentiment?: string;
     refillCancelDistance?: number; // default 50
     minPremium?: number; // default 100
@@ -1075,15 +1075,15 @@ export class LegManager {
         return this.deferredRootRefill;
     }
 
-    // Target distance from avgPrice - full slDistance for a never-averaged
+    // Target distance from avgPrice - full stop for a never-averaged
     // leg. Once the leg has absorbed at least one average-add, it normally
     // collapses to a much tighter postAverageTargetDistance (defaults to 1)
     // UNLESS marketSentiment favors this leg's own direction (up + CALL, or
-    // down + PUT), in which case it holds out for the full slDistance
+    // down + PUT), in which case it holds out for the full stop
     // instead of bailing early. marketSentiment is off (falls back to
     // postAverageTargetDistance) when unset, empty, or the literal 'none'.
     private targetFor(leg: Leg, cfg: LegManagerConfig, D: number): number {
-        const firstLevelTarget = cfg.targetDistance ?? D;
+        const firstLevelTarget = cfg.target ?? D;
         if (leg.averagedLevels.size === 0) return leg.avgPrice + firstLevelTarget;
         const sentiment = (cfg.marketSentiment && cfg.marketSentiment !== 'none') ? cfg.marketSentiment : undefined;
         const sentimentAligned = (sentiment === 'up' && leg.right === CALL) || (sentiment === 'down' && leg.right === PUT);
@@ -1189,7 +1189,7 @@ export class LegManager {
         if (leg.status !== 'OPEN') return; // a close attempt for this leg is already in flight
 
         const cfg = this.deps.getConfig();
-        const D = cfg.slDistance;
+        const D = cfg.stop;
 
         // Target hit - avgPrice/totalQuantity equal entryPrice/quantity until this leg
         // has been averaged at least once, so this is unchanged for a never-averaged leg.
@@ -1248,12 +1248,12 @@ export class LegManager {
 
         // Adverse levels (1x-N), measured from this leg's own ORIGINAL entry price -
         // unaffected by averaging. The hard square-off below is a separate, directly
-        // configured point distance (squareOffDistance) - checked first and
+        // configured point distance (completeStop) - checked first and
         // independently, not as "level N+1".
         const adverseMove = leg.entryPrice - ltp;
         if (adverseMove <= 0) return;
 
-        const squareOffDistance = cfg.squareOffDistance ?? 50; // default preserves the old 5*slDistance(10)=50 behavior
+        const squareOffDistance = cfg.completeStop ?? 50; // default preserves the old 5*stop(10)=50 behavior
         if (adverseMove >= squareOffDistance) {
             if (!this.sellDue(leg)) return; // a refused sell waits out its back-off
             leg.status = 'CLOSING'; // synchronous, before any await - blocks re-entry into this branch for concurrent ticks
@@ -1454,13 +1454,13 @@ export class LegManager {
     // it by hand from logs.
     private logLegStatus(leg: Leg): void {
         const cfg = this.deps.getConfig();
-        const D = cfg.slDistance;
+        const D = cfg.stop;
         const target = this.targetFor(leg, cfg, D);
         const maxLevels = cfg.maxLevels ?? 4;
         let nextLevel = 1;
         while (nextLevel <= maxLevels && leg.childByLevel.has(nextLevel)) nextLevel++;
         const nextLevelPrice = leg.entryPrice - nextLevel * D;
-        const squareOffDistance = cfg.squareOffDistance ?? 50;
+        const squareOffDistance = cfg.completeStop ?? 50;
         const squareOff = leg.entryPrice - squareOffDistance;
         Log.log(`[${this.deps.ownerType}] ${leg.tsym} status: qty=${leg.totalQuantity} avg=${leg.avgPrice.toFixed(2)} target=${target.toFixed(2)} nextLevel(${nextLevel})@${nextLevelPrice.toFixed(2)} squareOff@${squareOff.toFixed(2)}`);
     }

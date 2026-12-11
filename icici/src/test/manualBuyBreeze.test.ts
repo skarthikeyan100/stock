@@ -43,7 +43,7 @@ async function main() {
     (bookkeeping as any).recordFill = async (t: Trade) => { booked.push(t); };
 
     // 1. canonical contract, default quantity (one lot), full fill.
-    const trade = await manualBuyOnBreeze({ userId: 'BreezeUser', contract: 'NIFTY_25150_CE', targetPoints: 10, stopLossPoints: 5 });
+    const trade = await manualBuyOnBreeze({ userId: 'BreezeUser', contract: 'NIFTY_25150_CE', target: 10, completeStop: 5 });
     assert(placed.length === 1 && placed[0].action === 'buy' && placed[0].orderType === 'limit' && placed[0].exchangeCode === 'NFO', 'one limit buy placed on Breeze');
     assert(Number(placed[0].price) === 99, 'limit is the best bid of the widened quote (min of Breeze 99 and ANT 117), not the stale ask; the guard still widens the ask to ANT 120');
     assert(Number(placed[0].quantity) === 65, 'default quantity is one lot');
@@ -67,7 +67,7 @@ async function main() {
     // 4. partial fill: the filled quantity is booked (with exit levels) and returned, not thrown away.
     fill = async () => { throw Object.assign(new Error('only partially filled'), { driftCancelled: true, filledQuantity: 65, averagePrice: 101 }); };
     const nBooked = booked.length;
-    const t4 = await manualBuyOnBreeze({ userId: 'BreezeUser', contract: 'NIFTY_25150_CE', quantity: 130, targetPoints: 10, stopLossPoints: 5 });
+    const t4 = await manualBuyOnBreeze({ userId: 'BreezeUser', contract: 'NIFTY_25150_CE', quantity: 130, target: 10, completeStop: 5 });
     assert(t4.quantity === 65 && t4.price === 101 && booked.length === nBooked + 1 && booked[booked.length - 1].stopLossPrice === 96, 'partial fill booked once with exit levels and returned');
 
     // 5. nothing filled and cancelled cleanly: error propagates, nothing booked.

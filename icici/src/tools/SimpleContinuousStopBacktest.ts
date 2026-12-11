@@ -112,7 +112,7 @@ async function runVariant(day: DayData, v: Variant): Promise<RunResult> {
     const strategy: any = new SimpleContinuousStrategy(USER);
     strategy.enabled = true; strategy.stateLoaded = true;
     const realNow = Date.now; Date.now = () => mock.currentTime || realNow();
-    const priceDiff = Number((configService.getStrategyConfig('SimpleContinuousStrategy') as any).priceDiff);
+    const target = Number((configService.getStrategyConfig('SimpleContinuousStrategy') as any).target);
     const stops: StopEvent[] = [];
     const extraParents = new Set<string>(); // leg ids whose stop should produce an extra hedge that is not yet created
     let stalled = 0, closedSum = 0, seenClosed = 0, peak = 0, maxDd = 0, lastNifty = 0;
@@ -154,10 +154,10 @@ async function runVariant(day: DayData, v: Variant): Promise<RunResult> {
         let laterMax = -Infinity;
         if (arr) for (const x of arr) if (x.t > t && x.p > laterMax) laterMax = x.p;
         const closeMark = arr && arr.length ? arr[arr.length - 1].p : ltp;
-        const reached = laterMax >= leg.entry + priceDiff;
+        const reached = laterMax >= leg.entry + target;
         stops.push({
             tsym: leg.tsym, right: leg.right, entry: leg.entry, stopPrice: price, qty, at: t, wasHedged, pnl: (price - leg.entry) * qty, reachedTargetLater: reached,
-            laterMax: laterMax === -Infinity ? NaN : laterMax, closeMark, heldToCloseCounterfactual: ((reached ? leg.entry + priceDiff : closeMark) - leg.entry) * qty,
+            laterMax: laterMax === -Infinity ? NaN : laterMax, closeMark, heldToCloseCounterfactual: ((reached ? leg.entry + target : closeMark) - leg.entry) * qty,
             oppChange: oppositeChange(leg.right, t),
         });
         mock.sells.delete(leg.token);

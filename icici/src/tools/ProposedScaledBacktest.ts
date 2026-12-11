@@ -5,7 +5,7 @@
  * nothing closes at the end of the day: open legs are marked at their last price). Writes an HTML report with ONE ROW PER BUY FILL.
  *
  * Usage: tsc && MOCK_BROKER=true node ./dist/tools/ProposedScaledBacktest.js [--allDays <dir>] [--initialQuantity 65]
- *        [--priceDiff N] [--maxProfit N] [--maxInvestment N, default 200000] [--only Nov-12,Nov-06] [--out report.html] [--verbose]
+ *        [--target N] [--stop N] [--completeStop N] [--maxProfit N] [--maxInvestment N, default 200000] [--only Nov-12,Nov-06] [--out report.html] [--verbose]
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -100,10 +100,10 @@ async function runDay(niftyFile: string, optionFile: string, pcrFile: string, da
             } else if (m[1].startsWith('hedged')) {
                 const why = m[3];
                 const from = msg.match(/hedged (\S+)/)![1];
-                events.push(why === 'target met' ? `Same contract again after ${from} sold at a profit (quantity = initialQuantity)` : `${from} fell by priceDiff (${why}): buy the opposite contract, quantity scaled by the drop`);
+                events.push(why === 'target met' ? `Same contract again after ${from} sold at a profit (quantity = initialQuantity)` : `${from} fell by stop (${why}): buy the opposite contract, quantity scaled by the drop`);
             } else {
                 const d = msg.match(/added to (\S+): \+(\d+) @\S+ \((\S+) fell/);
-                events.push(`${d ? d[3] : 'The other leg'} fell by priceDiff: buy ${d ? d[1] : 'the opposite contract'} again (the same contract, added to its open leg; quantity scaled by the drop)`);
+                events.push(`${d ? d[3] : 'The other leg'} fell by stop: buy ${d ? d[1] : 'the opposite contract'} again (the same contract, added to its open leg; quantity scaled by the drop)`);
             }
         }
     };
@@ -135,7 +135,7 @@ async function runDay(niftyFile: string, optionFile: string, pcrFile: string, da
                 const pnl = (price - f.price) * f.qty;
                 realized += pnl;
                 rows.push({ tsym: open.tsym, qty: f.qty, buyAt: f.at, buyPx: f.price, buyReason: f.reason, sellAt: mock.currentTime, sellPx: price,
-                    sellReason: price > f.price ? 'Resting limit sell filled at target (leg average + priceDiff)' : 'Resting sell of the blended leg (average + priceDiff) filled below this fill\'s own buy price', pnl: round2(pnl), realized: round2(realized), unreal });
+                    sellReason: price > f.price ? 'Resting limit sell filled at target (leg average + target)' : 'Resting sell of the blended leg (average + target) filled below this fill\'s own buy price', pnl: round2(pnl), realized: round2(realized), unreal });
             }
         }
         origClose(token, price);
@@ -224,7 +224,7 @@ body{font:14px system-ui,sans-serif;margin:16px;color:#1b1f24;background:#fff}h1
 table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid #d0d7de;padding:4px 8px;text-align:left;white-space:nowrap}td.rs{white-space:normal;min-width:260px}th{background:#f6f8fa}
 .n{text-align:right;font-variant-numeric:tabular-nums}.pos{color:#1a7f37}.neg{color:#cf222e}tr.sub td{font-weight:600;background:#f6f8fa}ul.notes{line-height:1.5}
 @media(prefers-color-scheme:dark){body{background:#0d1117;color:#e6edf3}th,tr.sub td{background:#161b22}th,td{border-color:#30363d}.pos{color:#3fb950}.neg{color:#f85149}}</style></head><body>`);
-    parts.push(`<h1>ProposedScaledStrategy: backtest on stored ticks</h1><p>Config: initialQuantity ${c.initialQuantity}, priceDiff ${c.priceDiff}, maxInvestment ${c.maxInvestment}, maxProfit ${c.maxProfit}, onePositionPerSide ${c.onePositionPerSide}. One simulated broker. Net over ${results.length} day(s): <b class="${cl(tot)}">${fm(tot)}</b></p>`);
+    parts.push(`<h1>ProposedScaledStrategy: backtest on stored ticks</h1><p>Config: initialQuantity ${c.initialQuantity}, target ${c.target}, stop ${c.stop}, maxInvestment ${c.maxInvestment}, maxProfit ${c.maxProfit}, onePositionPerSide ${c.onePositionPerSide}. One simulated broker. Net over ${results.length} day(s): <b class="${cl(tot)}">${fm(tot)}</b></p>`);
     parts.push(`<div class="scroll"><table><thead><tr><th>Day</th><th>Root</th><th>Buys</th><th class="n">Realized</th><th class="n">Unrealized (open at last tick)</th><th class="n">Net</th><th class="n">Peak total P&amp;L</th><th>at</th><th class="n">Lowest total P&amp;L</th><th class="n">Peak cost of open legs</th><th>maxProfit tripped</th></tr></thead><tbody>`);
     for (const r of results) parts.push(`<tr><td>${r.day}</td><td>${esc(r.root)}</td><td class="n">${r.rows.length}</td><td class="n ${cl(r.realized)}">${fm(r.realized)}</td><td class="n ${cl(r.unrealized)}">${fm(r.unrealized)}</td><td class="n ${cl(r.realized + r.unrealized)}">${fm(r.realized + r.unrealized)}</td><td class="n">${fm(r.maxTotal)}</td><td>${fmtTime(r.maxTotalAt)}</td><td class="n">${fm(r.minTotal)}</td><td class="n">${fm(r.maxInvested)}</td><td>${r.tripped ? 'YES' : '-'}</td></tr>`);
     parts.push(`<tr class="sub"><td colspan="5">Total</td><td class="n ${cl(tot)}">${fm(tot)}</td><td colspan="5"></td></tr></tbody></table></div>`);
@@ -248,12 +248,12 @@ table{border-collapse:collapse;width:100%;margin:8px 0}th,td{border:1px solid #d
         flat.forEach((f, i) => {
             const avg = f.cc / f.cq;
             const x = f.x;
-            parts.push(`<tr><td>${i + 1}</td><td>${esc(x.tsym)}</td><td>${kind(x.buyReason)}</td><td class="n">${f.n} of ${f.N}</td><td>${fmtTime(x.buyAt)}</td><td class="n">${x.buyPx.toFixed(2)}</td><td class="n">${x.qty}</td><td class="n">${fm(x.qty * x.buyPx)}</td><td class="n">${f.cq}</td><td class="n">${avg.toFixed(2)}</td><td class="n">${fm(f.cc)}</td><td class="n">${(avg + Number(c.priceDiff)).toFixed(2)}</td><td class="n">${fm(openCostAt(x.buyAt))}</td>`
+            parts.push(`<tr><td>${i + 1}</td><td>${esc(x.tsym)}</td><td>${kind(x.buyReason)}</td><td class="n">${f.n} of ${f.N}</td><td>${fmtTime(x.buyAt)}</td><td class="n">${x.buyPx.toFixed(2)}</td><td class="n">${x.qty}</td><td class="n">${fm(x.qty * x.buyPx)}</td><td class="n">${f.cq}</td><td class="n">${avg.toFixed(2)}</td><td class="n">${fm(f.cc)}</td><td class="n">${(avg + Number(c.target)).toFixed(2)}</td><td class="n">${fm(openCostAt(x.buyAt))}</td>`
                 + (f.last ? `<td>${x.sellAt ? fmtTime(x.sellAt) : 'open'}</td><td class="n">${x.sellPx != null ? x.sellPx.toFixed(2) : '-'}</td><td class="n ${cl(f.legPnl)}">${fm(f.legPnl)}</td><td class="n ${cl(x.realized)}">${fm(x.realized)}</td></tr>` : `<td></td><td></td><td></td><td></td></tr>`));
         });
         parts.push(`<tr class="sub"><td colspan="15">Day total (${r.rows.length} buys in ${legs.length} legs)</td><td class="n ${cl(r.realized + r.unrealized)}">${fm(r.realized + r.unrealized)}</td><td></td></tr></tbody></table></div>`);
     }
-    parts.push(`<h2>Notes</h2><ul class="notes"><li>Ticks come from the stored backups. A leg is one contract's buys that are sold together: each row is one buy with the leg's running count, quantity, average and resting sell (average + priceDiff, re-placed after every add); the closing row shows the sale and the leg's total P&amp;L. Only days with Quote, OptionQuote and Pcr CSVs are replayed.</li><li>Buys fill at the last tick price of the contract and a resting sell at its limit on the first tick at or above it: no slippage, no spread, no brokerage. Nothing closes at the end of the day here: "STILL OPEN" rows are marked at the last tick.</li><li>"Peak total P&amp;L" is the maxProfit-style total (realized plus every open leg marked at the last tick), checked after every tick.</li><li>Unrealized (other legs) at an exit is the mark of the contracts still open at that moment, exact here because every tick is replayed.</li></ul></body></html>`);
+    parts.push(`<h2>Notes</h2><ul class="notes"><li>Ticks come from the stored backups. A leg is one contract's buys that are sold together: each row is one buy with the leg's running count, quantity, average and resting sell (average + target, re-placed after every add); the closing row shows the sale and the leg's total P&amp;L. Only days with Quote, OptionQuote and Pcr CSVs are replayed.</li><li>Buys fill at the last tick price of the contract and a resting sell at its limit on the first tick at or above it: no slippage, no spread, no brokerage. Nothing closes at the end of the day here: "STILL OPEN" rows are marked at the last tick.</li><li>"Peak total P&amp;L" is the maxProfit-style total (realized plus every open leg marked at the last tick), checked after every tick.</li><li>Unrealized (other legs) at an exit is the mark of the contracts still open at that moment, exact here because every tick is replayed.</li></ul></body></html>`);
     return parts.join('\n');
 }
 
@@ -264,12 +264,12 @@ async function main() {
     const block = {
         ...base, type: 'ProposedScaledStrategy', enabled: true, userId: 'ProposedScaledStrategy',
         initialQuantity: Number(ov('initialQuantity') || 65),
-        ...(ov('maxProfit') ? { maxProfit: Number(ov('maxProfit')) } : {}), ...(ov('priceDiff') ? { priceDiff: Number(ov('priceDiff')) } : {}),
+        ...(ov('maxProfit') ? { maxProfit: Number(ov('maxProfit')) } : {}), ...(ov('target') ? { target: Number(ov('target')) } : {}), ...(ov('stop') ? { stop: Number(ov('stop')) } : {}), ...(ov('completeStop') ? { completeStop: Number(ov('completeStop')) } : {}),
         maxInvestment: Number(ov('maxInvestment') || 200000), // honoured by every buy of the ProposedScaled strategy (user: 200000)
     };
     configService.config.strategies = [...(configService.config.strategies || []).filter((s: any) => s.type !== 'ProposedScaledStrategy'), block];
     const c: any = configService.getStrategyConfig('ProposedScaledStrategy');
-    console.error(`Config: initialQuantity=${c.initialQuantity} maxInvestment=${c.maxInvestment} maxProfit=${c.maxProfit} priceDiff=${c.priceDiff} onePositionPerSide=${c.onePositionPerSide}`);
+    console.error(`Config: initialQuantity=${c.initialQuantity} maxInvestment=${c.maxInvestment} maxProfit=${c.maxProfit} target=${c.target} stop=${c.stop} completeStop=${c.completeStop} onePositionPerSide=${c.onePositionPerSide}`);
 
     const only = ov('only') ? new Set(ov('only').split(',')) : null;
     const results: DayResult[] = [];

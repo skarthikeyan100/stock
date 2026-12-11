@@ -3,7 +3,7 @@ import { ownerFields } from './neverShortClass';
 import type { MirrorHook } from './mirror';
 import Log from '../../util/Log';
 import { getSpotLtp } from './spotQuote';
-import ANT from '../../ant/ANT';
+import ANT, { AntProduct } from '../../ant/ANT';
 import { cancelOrderWithFillRecheck, emptyExitTrade } from './BrokerExecutor';
 import { roundToTick } from '../../util/tick';
 import { orderPriceOf } from './orderPrice';
@@ -17,7 +17,7 @@ import bookkeeping from './bookkeeping';
 import * as exitMonitor from './exitMonitor';
 import { manualBuyChunked, squareOffAutoChunked } from './chunkedOrder';
 import { neverShortSellable } from './BrokerExecutor';
-import { setPendingAntLimitOrderPrice, trackPendingAntLimitOrder, untrackPendingAntLimitOrder, pendingAntSellsFor, isPendingAntOrder, PendingAntLimitOrder, beginCancelOfPendingAntLimitOrders, endCancelOfPendingAntLimitOrders, silenceListenersOfPendingAntLimitOrders, antRestingSells, awaitAntBuy } from './pendingAntLimitOrders';
+import { setPendingAntLimitOrderPrice, trackPendingAntLimitOrder, untrackPendingAntLimitOrder, pendingAntSellsFor, isPendingAntOrder, PendingAntLimitOrder, beginCancelOfPendingAntLimitOrders, endCancelOfPendingAntLimitOrders, silenceListenersOfPendingAntLimitOrders, antRestingSells, awaitAntBuy, allPendingOrders } from './pendingAntLimitOrders';
 import { sleep } from '../../util/sleep';
 import { fillWaitPlan, pushOrPause, BUY_FILL_WAIT } from '../../util/fillWait';
 import { exchangeForIndex } from '../../util/underlyings';
@@ -26,6 +26,28 @@ import { markNotPlaced } from '../../util/notPlaced';
 // The push-only stretch of every fill wait, and the REST fallback of the short (sell) waits, bounded below the IPC timeout: the old 60 s push
 // + 12 x 5 s poll (~120 s) outran the strategy's 90 s. A buy then polls on until fillWait.BUY_FILL_WAIT (waitForAntBuyFill).
 const ANT_FILL_PLAN = fillWaitPlan();
+
+// Product (ANT's names: LONGTERM = carry-forward / NRML, INTRADAY = squared off by the broker). A sell in the other product does not close a
+// position, it opens a short, so an exit always takes the product recorded on the position. A row with no recorded product was bought before
+// 2026-12-11, when every ANT order was INTRADAY.
+const productOf = (row: { product?: AntProduct }): AntProduct => row.product ?? 'INTRADAY';
+
+function antPositionProduct(userId: string, tsym: string): AntProduct | undefined {
+    const rows = bookkeeping.trades.filter((t) => t.broker === 'ant' && t.tsym === tsym && t.quantity > 0);
+    const row = rows.find((t) => t.user === userId) ?? rows[0];
+    return row ? productOf(row) : undefined;
+}
+
+// A new entry is carry-forward, except while the account (one broker position per contract and product, whoever bought it) still holds or is
+// still buying this contract INTRADAY today: one merged position row cannot exit two products. An INTRADAY row from an earlier day is not
+// counted: the broker has already squared it off.
+function antEntryProduct(tsym: string): AntProduct {
+    const today = new Date().toDateString();
+    const heldIntraday = [...bookkeeping.trades, ...bookkeeping.shortTrades].some((t) => t.broker === 'ant' && t.tsym === tsym && t.quantity > 0
+        && productOf(t) === 'INTRADAY' && (!t.entryTime || new Date(t.entryTime).toDateString() === today));
+    const buyingIntraday = allPendingOrders().some((o) => o.tradingSymbol === tsym && o.action === 'Buy' && productOf(o) === 'INTRADAY');
+    return heldIntraday || buyingIntraday ? 'INTRADAY' : 'LONGTERM';
+}
 
 // A buy's fill wait: the order-notify push first, then the order history polled with the push still listened to, until BUY_FILL_WAIT has
 // passed. Throws on a terminal REJECTED / CANCELLED status, or after the whole wait.
@@ -225,7 +247,7 @@ function holdLatestLevels(userId: string, tsym: string, token: string, exch: 'NF
 // so a quote outage blocks it either way. The one-lot default (resolveManualBuyQuantity) only applies when
 // a price is known but no investment amount is set.
 function sizeManualBuyOrRefuse(req: ManualBuyRequest, tsym: string, price: number | undefined, contractLotSize?: number): number {
-    const quantity = bookkeeping.resolveManualBuyQuantity(req.userId, tsym, price ?? 0, req.quantity, contractLotSize, req.stopLossPoints, req.contractorBudget, false, 'ant');
+    const quantity = bookkeeping.resolveManualBuyQuantity(req.userId, tsym, price ?? 0, req.quantity, contractLotSize, req.completeStop, req.contractorBudget, false, 'ant');
     if (req.quantity == null && !((price ?? 0) > 0)
         && bookkeeping.getUserContext(req.userId).investmentMode === 'investmentAmount') {
         throw new Error(`Manual buy ${tsym}: no ANT price to size an investment-amount order - not placed`);
@@ -263,7 +285,11 @@ export async function enterPosition(
 
     const ant = ANT.getInstance();
     const useCover = orderMode === 'cover';
-    const useBracket = !useCover && !inAppExit && targetPoints > 0 && stopLossPoints > 0 && bookkeeping.getUserUseGTT(userId);
+    const product = antEntryProduct(tradingSymbol);
+    // ANT's bracket and cover orders are INTRADAY only. A contract already held carry-forward gets no bracket (it would split the position over
+    // two products): the target / stop are watched in-app instead.
+    const useBracket = !useCover && !inAppExit && targetPoints > 0 && stopLossPoints > 0 && bookkeeping.getUserUseGTT(userId)
+        && !bookkeeping.trades.some((t) => t.broker === 'ant' && t.tsym === tradingSymbol && t.quantity > 0 && t.product === 'LONGTERM');
 
     let orderNo: string;
     if (useCover) {
@@ -299,7 +325,7 @@ export async function enterPosition(
         // Intended as a market buy: priced by the central order price (a limit at the best bid, product kept) instead of a MARKET order.
         const limitPrice = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: instrumentId, exchange, broker: 'ant' });
         Log.log(`[order] Buying ${tradingSymbol} qty=${quantity} for ${userId} via ANT limit order at the best bid ${limitPrice} (target-only entry)`);
-        ({ orderNo } = await ant.placeOrder({ exchange, instrumentId, tradingSymbol, quantity, transactionType: 'BUY', price: limitPrice, product: marketEntry.product }));
+        ({ orderNo } = await ant.placeOrder({ exchange, instrumentId, tradingSymbol, quantity, transactionType: 'BUY', price: limitPrice, product }));
     } else {
         // Confirmed live 2026-10-12: AliceBlue now rejects MARKET orders on
         // this plain (non-bracket) regular-order path too, with the same
@@ -317,8 +343,10 @@ export async function enterPosition(
             quantity,
             transactionType: 'BUY',
             price: limitPrice,
+            product,
         }));
     }
+    const orderProduct: AntProduct = useBracket || useCover ? 'INTRADAY' : product;
 
     // Push-based, not polled - resolves as soon as the order-notify websocket
     // delivers a COMPLETE status for this order (see AntOrderNotifyStream.ts).
@@ -376,7 +404,7 @@ export async function enterPosition(
         trade.user = userId;
         trade.broker = 'ant';
         trade.brokerOrderId = orderNo;
-        if (marketEntry?.product) trade.product = marketEntry.product;
+        trade.product = orderProduct;
 
         if (useCover || (targetPoints > 0 && stopLossPoints > 0)) {
             // Tick-rounded for consistency with the Kite path and with
@@ -417,7 +445,7 @@ export async function enterPosition(
             // && stopLossPoints<=0", so this doesn't silently change behavior for
             // any OTHER existing/future caller of enterPosition that happens to
             // pass that same point combination without meaning it (e.g. a
-            // per-user stopLossPriceDiff=0 config through the generic
+            // per-user manualCompleteStop=0 config through the generic
             // AntExecutor.buy path) - only a caller that explicitly asks for
             // 'target-only' gets this.
             //
@@ -461,7 +489,7 @@ export async function enterPosition(
     };
     // Bracket / cover parents are not put on the pending list: the poller would book them without their broker-side legs.
     if (useBracket || useCover) return settle();
-    return awaitAntBuy({ orderId: orderNo, userId, tradingSymbol, instrumentId, quantity, exchange, product: marketEntry?.product }, settle);
+    return awaitAntBuy({ orderId: orderNo, userId, tradingSymbol, instrumentId, quantity, exchange, product: orderProduct }, settle);
 }
 
 // ButterflyStrategy's narrow sell-to-open exception ONLY. `enterPosition` above hardcodes
@@ -476,6 +504,7 @@ export async function enterShortPosition(userId: string, tradingSymbol: string, 
     const ant = ANT.getInstance();
     const limitPrice = await orderPriceOf({ side: 'SELL', tsym: tradingSymbol, token: instrumentId, exchange, broker: 'ant' });
     Log.log(`[order] [BUTTERFLY] Short-entry (sell-to-open) ${tradingSymbol} qty=${quantity} for ${userId} via ANT regular order (limit=${limitPrice} at the best offer)`);
+    const product = antEntryProduct(tradingSymbol);
     const { orderNo } = await ant.placeOrder({
         exchange,
         instrumentId,
@@ -483,6 +512,7 @@ export async function enterShortPosition(userId: string, tradingSymbol: string, 
         quantity,
         transactionType: 'SELL',
         price: limitPrice,
+        product,
     });
 
     let entryPrice: number;
@@ -515,6 +545,7 @@ export async function enterShortPosition(userId: string, tradingSymbol: string, 
     trade.status = 'COMPLETE';
     trade.user = userId;
     trade.broker = 'ant';
+    trade.product = product;
     trade.brokerOrderId = orderNo;
 
     await bookkeeping.recordShortFill(trade);
@@ -528,6 +559,8 @@ export async function buyToClosePosition(userId: string, tradingSymbol: string, 
     const ant = ANT.getInstance();
     const limitPrice = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: instrumentId, exchange, broker: 'ant' });
     Log.log(`[order] [BUTTERFLY] Buy-to-close ${tradingSymbol} qty=${quantity} for ${userId} via ANT regular order (limit=${limitPrice} at the best bid)`);
+    const short = bookkeeping.shortTrades.find((t) => t.broker === 'ant' && t.tsym === tradingSymbol && t.user === userId);
+    const product = short ? productOf(short) : antEntryProduct(tradingSymbol);
     const { orderNo } = await ant.placeOrder({
         exchange,
         instrumentId,
@@ -535,6 +568,7 @@ export async function buyToClosePosition(userId: string, tradingSymbol: string, 
         quantity,
         transactionType: 'BUY',
         price: limitPrice,
+        product,
     });
 
     // A buy: waited for BUY_FILL_WAIT. Still unconfirmed: settle it as enterPosition does (trade book, else cancel and re-read), so no order
@@ -564,6 +598,7 @@ export async function buyToClosePosition(userId: string, tradingSymbol: string, 
     trade.status = 'COMPLETE';
     trade.user = userId;
     trade.broker = 'ant';
+    trade.product = product;
     trade.brokerOrderId = orderNo;
 
     await bookkeeping.recordShortFill(trade);
@@ -578,8 +613,9 @@ export async function getLiveNetQuantity(tradingSymbol: string): Promise<number>
     // strict: a failed/non-Ok positions call must throw, not read as "flat" (the never-short guard would refuse a real exit).
     const positions = await ANT.getInstance().getPositions({ strict: true });
     const list = Array.isArray(positions) ? positions : [];
-    const pos = list.find((p: any) => (p.tradingSymbol ?? p.tsym ?? p.symbol) === tradingSymbol);
-    return Number(pos?.netQuantity ?? pos?.netQty ?? pos?.netqty ?? 0);
+    // Summed: the broker lists one row per product, and a closed INTRADAY row must not hide the carry-forward one.
+    return list.filter((p: any) => (p.tradingSymbol ?? p.tsym ?? p.symbol) === tradingSymbol)
+        .reduce((sum: number, p: any) => sum + Number(p.netQuantity ?? p.netQty ?? p.netqty ?? 0), 0);
 }
 
 export interface BuyIndexRequest {
@@ -589,16 +625,16 @@ export interface BuyIndexRequest {
     niftyLtp: number;
     right: string; // CALL | PUT
     quantity: number;
-    targetPoints?: number;
-    stopLossPoints?: number;
+    target?: number;
+    completeStop?: number;
     strike?: number;
     expiry?: string;
 }
 
 export async function buyIndexOnAnt(req: BuyIndexRequest): Promise<Trade> {
     const settings = configService.getConfig().settings;
-    const targetPoints = req.targetPoints ?? bookkeeping.getUserTargetPoints(req.userId) ?? settings.targetPoints;
-    const stopLossPoints = req.stopLossPoints ?? bookkeeping.getUserStopLossPoints(req.userId) ?? settings.stopLossPoints;
+    const targetPoints = req.target ?? bookkeeping.getUserTargetPoints(req.userId) ?? settings.manualTarget;
+    const stopLossPoints = req.completeStop ?? bookkeeping.getUserStopLossPoints(req.userId) ?? settings.manualCompleteStop;
     const optionType = req.right === CALL ? 'CE' : 'PE';
     const index = req.index ?? 'NIFTY';
 
@@ -628,8 +664,8 @@ export interface ManualBuyRequest {
     contract?: string;
     strikePrice?: number;
     quantity?: number;
-    targetPoints?: number;
-    stopLossPoints?: number;
+    target?: number;
+    completeStop?: number;
     mirror?: MirrorHook; // set by orderProcess for a frontend user's buy: the admin mirrors it (mirror.ts)
     contractorBudget?: { amount: number; strict?: boolean }; // contractors only (see bookkeeping.resolveManualBuyQuantity)
 }
@@ -738,6 +774,12 @@ export function getATMTokens(niftyLtp: number, index: string = 'NIFTY'): AtmToke
 // estimateOptionPrice's 0-on-failure, without polluting the map with a
 // misleading zero premium).
 //
+// The chain can answer normally with ltp "0" on every row (live 2026-12-11: the
+// whole NIFTY chain, CE and PE, for about two minutes while SENSEX and
+// ScripDetails were fine, so every hedge lookup failed). A candidate the chain
+// lists without a usable ltp is priced from its own live ScripDetails quote; if
+// that fails too it is left out, never reported as 0.
+//
 // Surfaces the ANT token per candidate (not just its premium) - Kite and
 // ANT number the same contract completely differently (confirmed live: the
 // same NIFTY 24300 PE is Kite instrumentToken 15795970 but ANT token
@@ -757,11 +799,25 @@ export async function estimateOptionPricesBatch(
     try {
         const chain = await ANT.getInstance().getOptionChain(symbol, skipNearestExpiryDay);
         const byStrike = new Map(chain.map((row) => [row.strike, row]));
+        const unpriced: { key: string; token: string }[] = [];
         for (const c of candidates) {
             const row = byStrike.get(c.strike);
             if (!row) continue;
             const side = c.optionType === 'CE' ? row.ce : row.pe;
-            byKey.set(`${c.strike}_${c.optionType}`, { premium: side.ltp, antToken: side.token });
+            const key = `${c.strike}_${c.optionType}`;
+            if (side.ltp > 0) byKey.set(key, { premium: side.ltp, antToken: side.token });
+            else unpriced.push({ key, token: side.token });
+        }
+        if (unpriced.length > 0) {
+            Log.log(`[order] ${symbol} option chain has no ltp for ${unpriced.map((u) => u.key).join(', ')} - pricing from live quotes`);
+            await Promise.all(unpriced.map(async ({ key, token }) => {
+                try {
+                    const { ltp } = await ANT.getInstance().getLiveQuote(exchangeForIndex(symbol), token);
+                    byKey.set(key, { premium: ltp, antToken: token });
+                } catch (e) {
+                    Log.log(`[order] ANT live quote unavailable for ${key} (${token}): ${e?.response?.status ?? ''} ${e?.message ?? e}`);
+                }
+            }));
         }
     } catch (e) {
         Log.log(`[order] Option chain fetch for batch price estimate failed: ${e?.response?.status ?? ''} ${e?.message ?? e}`);
@@ -771,8 +827,8 @@ export async function estimateOptionPricesBatch(
 
 export async function manualBuyOnAnt(req: ManualBuyRequest): Promise<Trade> {
     const settings = configService.getConfig().settings;
-    const targetPoints = req.targetPoints ?? bookkeeping.getUserTargetPoints(req.userId) ?? settings.targetPoints;
-    const stopLossPoints = req.stopLossPoints ?? bookkeeping.getUserStopLossPoints(req.userId) ?? settings.stopLossPoints;
+    const targetPoints = req.target ?? bookkeeping.getUserTargetPoints(req.userId) ?? settings.manualTarget;
+    const stopLossPoints = req.completeStop ?? bookkeeping.getUserStopLossPoints(req.userId) ?? settings.manualCompleteStop;
 
     if (req.contract) {
         const canonical = parseCanonicalSymbol(req.contract);
@@ -815,6 +871,8 @@ export async function placeLimitSellBareOnAnt(userId: string, tradingSymbol: str
         throw markNotPlaced(new Error(`${tradingSymbol} (${userId}) is an ANT bracket/cover position: its exit lives at the broker - limit sell not placed (square it off at market instead)`));
     }
     const ant = ANT.getInstance();
+    // The booked position's product wins over the caller's.
+    const exitProduct = antPositionProduct(userId, tradingSymbol) ?? product ?? 'LONGTERM';
     quantity = await neverShortSellable({ ...ownerFields('ant', tradingSymbol, userId),
         label: `${tradingSymbol} (${userId}, ANT)`, quantity, livePosition: () => getLiveNetQuantity(tradingSymbol),
         restingSellQuantity: antRestingSells(userId, tradingSymbol).own, otherUsersRestingSellQuantity: antRestingSells(userId, tradingSymbol).others, recheckIfFlat: true,
@@ -828,9 +886,9 @@ export async function placeLimitSellBareOnAnt(userId: string, tradingSymbol: str
         quantity,
         transactionType: 'SELL',
         price,
-        product,
+        product: exitProduct,
     });
-    trackPendingAntLimitOrder({ orderId: orderNo, userId, tradingSymbol, instrumentId, quantity, exchange, action: 'Sell', product, price });
+    trackPendingAntLimitOrder({ orderId: orderNo, userId, tradingSymbol, instrumentId, quantity, exchange, action: 'Sell', product: exitProduct, price });
     return { orderId: orderNo, quantity }; // the quantity actually placed (the never-short guard may have clamped it)
 }
 
@@ -840,6 +898,7 @@ export async function placeLimitSellBareOnAnt(userId: string, tradingSymbol: str
 export async function placeLimitBuyBareOnAnt(userId: string, tradingSymbol: string, instrumentId: string, quantity: number, price: number, exchange: 'NFO' | 'BFO' = 'NFO'): Promise<{ orderId: string }> {
     const ant = ANT.getInstance();
     Log.log(`[order] Bare ANT limit buy ${tradingSymbol} qty=${quantity} price=${price} for ${userId}`);
+    const product = antEntryProduct(tradingSymbol);
     const { orderNo } = await ant.placeOrder({
         exchange,
         instrumentId,
@@ -847,8 +906,9 @@ export async function placeLimitBuyBareOnAnt(userId: string, tradingSymbol: stri
         quantity,
         transactionType: 'BUY',
         price,
+        product,
     });
-    trackPendingAntLimitOrder({ orderId: orderNo, userId, tradingSymbol, instrumentId, quantity, exchange, action: 'Buy' });
+    trackPendingAntLimitOrder({ orderId: orderNo, userId, tradingSymbol, instrumentId, quantity, exchange, action: 'Buy', product });
     return { orderId: orderNo };
 }
 
@@ -1141,7 +1201,7 @@ async function placeReplacementExit(order: PendingAntLimitOrder, remaining: numb
             quantity: remaining,
             transactionType: 'SELL',
             price: limit,
-            product: order.product,
+            product: productOf(order),
         }));
     } catch (e: any) {
         // A 5xx/gateway reply can still mean the order was accepted - only a 4xx or the explicit no-order-id body is definitive.
@@ -1149,7 +1209,7 @@ async function placeReplacementExit(order: PendingAntLimitOrder, remaining: numb
         const answered = (Number.isFinite(status) && status >= 400 && status < 500) || /^ANT placeOrder failed/.test(String(e?.message ?? ''));
         throw answered ? markNotPlaced(e) : e;
     }
-    const next: PendingAntLimitOrder = { orderId: orderNo, userId: order.userId, tradingSymbol: order.tradingSymbol, instrumentId: order.instrumentId, quantity: remaining, exchange: order.exchange, action: 'Sell', product: order.product };
+    const next: PendingAntLimitOrder = { orderId: orderNo, userId: order.userId, tradingSymbol: order.tradingSymbol, instrumentId: order.instrumentId, quantity: remaining, exchange: order.exchange, action: 'Sell', product: productOf(order) };
     trackPendingAntLimitOrder(next);
     Log.log(`[order] re-price ${attempt + 1}: ${order.tradingSymbol} (${order.userId}) ${remaining} re-placed as ${orderNo} at ${limit} (ltp=${ltp})`);
     scheduleExitRecheck(next, { attempt: attempt + 1, unreadableStatusCount: 0, cancelFailureCount: 0 }, limit);
@@ -1233,6 +1293,7 @@ export async function squareOffOnAnt(userId: string, tsym: string, quantity: num
             }
             // Resting sells were cancelled above, so none count against the live position.
             quantity = await neverShortSellable({ ...ownerFields('ant', tsym, userId), label: `${tsym} (${userId}, ANT)`, quantity, livePosition: () => getLiveNetQuantity(tsym), restingSellQuantity: 0, explainRefusal: () => bookkeeping.explainNeverShort('ant', tsym) });
+            const exitProduct = antPositionProduct(userId, tsym) ?? 'LONGTERM';
             let orderNo: string;
             try {
                 ({ orderNo } = await ant.placeOrder({
@@ -1242,7 +1303,7 @@ export async function squareOffOnAnt(userId: string, tsym: string, quantity: num
                     quantity,
                     transactionType: 'SELL',
                     price: limitPrice,
-                    product: existing?.product,
+                    product: exitProduct,
                 }));
             } catch (e: any) {
                 // Timed out with no response: the sell may be live at the broker. ANT has no order-book/idempotency
@@ -1254,7 +1315,7 @@ export async function squareOffOnAnt(userId: string, tsym: string, quantity: num
             }
             squareOffOrderNo = orderNo;
             // Tracked so the pending-order poller books the fill if this wait misses it - same as a bare limit sell.
-            placedExit = { orderId: orderNo, userId, tradingSymbol: tsym, instrumentId, quantity, exchange, action: 'Sell', product: existing?.product };
+            placedExit = { orderId: orderNo, userId, tradingSymbol: tsym, instrumentId, quantity, exchange, action: 'Sell', product: exitProduct };
             placedLimit = limitPrice;
             trackPendingAntLimitOrder(placedExit);
         }

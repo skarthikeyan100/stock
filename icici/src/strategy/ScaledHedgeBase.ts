@@ -251,7 +251,7 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
         const cfg = this.cfg();
         const qty = Number(cfg.initialQuantity);
         const maxInvestment = this.maxInvestmentCap();
-        if (!(qty > 0) || !(maxInvestment > 0) || !(this.priceDiff() > 0) || !(this.maxProfit() > 0)) { this.gateLog.log('initialQuantity / maxInvestment / priceDiff / maxProfit not set'); return; }
+        if (!(qty > 0) || !(maxInvestment > 0) || !(this.targetGap() > 0) || !(this.stopGap() > 0) || !(this.maxProfit() > 0)) { this.gateLog.log('initialQuantity / maxInvestment / target / stop / maxProfit not set'); return; }
         // One root per day: after it, every order is a hedge (or a double-up). Adopted legs count (reconcile gives them role 'root').
         // A root whose profit ended the first-order cycle (`restarted`) does not count: the selection starts over.
         if (this.state.rootNoFunds) { this.gateLog.log('root buy refused for insufficient funds - not retried today (reset re-arms)'); return; }
@@ -373,6 +373,7 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
         leg.hedgeWaiting = false;
         leg.doubleDue = false;
         this.unwatch(leg);
+        this.restartStepsAfterStop(leg);
         const avgSell = leg.soldValue / leg.soldQty;
         const pnl = (avgSell - leg.entry) * leg.qty;
         this.recordOutcome(pnl >= 0 ? 'win' : 'loss', pnl);
@@ -583,11 +584,6 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
     }
 
 
-    // The part of maxInvestment still free. Hedge buys waiting for their fill count too: their cost is not in the open legs yet.
-    protected investmentRoom(): number {
-        const buying = Object.values(this.state.legs).reduce((sum, l) => sum + (this.hedging.has(l.id) && l.pendingHedge ? l.pendingHedge.qty * l.pendingHedge.premium : 0), 0);
-        return this.maxInvestmentCap() - this.invested() - buying;
-    }
 
 
     // Scaled (F): the quantity of a buy of `contract` that fits under maxInvestment (whole lots), at most `qty`; 0 = not even one lot.
@@ -601,7 +597,7 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
     }
 
 
-    // Scaled (B), stepped (2026-12-09): hedge quantity = initialQuantity x (hedge level + 1): level 1 = 2x, level 2 = 3x, ... (level = floor(fall / priceDiff),
+    // Scaled (B), stepped (2026-12-09): hedge quantity = initialQuantity x (hedge level + 1): level 1 = 2x, level 2 = 3x, ... (level = floor(fall / stop),
     // at least 1, see hedgeLevelFor), in whole lots, at least initialQuantity, at most one exchange order. `level` is the level of the leg being protected.
     protected hedgeQuantity(leg: SimpleLeg, level: number = this.hedgeLevelFor(leg)): number {
         const base = Number(this.cfg()?.initialQuantity);
@@ -626,7 +622,7 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
         parent.hedged = false; // re-armed from the new average
         parent.hedgeWaiting = false;
         this.save();
-        Log.log(`${this.tag} added to ${parent.tsym}: +${got} @${price} (${trigger.tsym} fell ${this.priceDiff()}: ${reason}), now qty=${parent.qty} avg=${parent.entry.toFixed(2)}`);
+        Log.log(`${this.tag} added to ${parent.tsym}: +${got} @${price} (${trigger.tsym} fell ${this.stopGap()}: ${reason}), now qty=${parent.qty} avg=${parent.entry.toFixed(2)}`);
     }
 
 

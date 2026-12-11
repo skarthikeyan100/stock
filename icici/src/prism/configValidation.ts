@@ -19,10 +19,10 @@ function isNum(v: any): v is number {
 // evidence behind each one.
 const NON_NEGATIVE_FIELDS: string[] = [
     'lossLimit', 'lotLimit', 'maxInvestment',
-    'targetPoints', 'stopLossPoints', 'targetPrice', 'stopLossPrice', 'target', 'stopLoss',
-    'minPrice', 'maxPrice', 'targetPriceDiff', 'stopLossPriceDiff', 'trailingDistance',
+    'target', 'stop', 'completeStop', 'targetPrice', 'completeStopPrice', 'entryPrice', 'manualTarget', 'manualCompleteStop', 'coverOrderCompleteStop',
+    'minPrice', 'maxPrice', 'trailingDistance',
     'cooldownSeconds', 'lossCooldownSeconds', 'profitCooldownSeconds',
-    'slDistance', 'priceDiff', 'hedgeTargetStep', 'hedgeReduceMinSurplus', 'hedgeReduceSurplusRatio', 'maxHedgeQuantity', 'hedgeTrailDistance', 'hedgeTargetFraction', 'postAverageTargetDistance', 'minPremium', 'refillCancelDistance',
+    'hedgeTargetStep', 'hedgeReduceMinSurplus', 'hedgeReduceSurplusRatio', 'maxHedgeQuantity', 'hedgeTrailDistance', 'hedgeTargetFraction', 'postAverageTargetDistance', 'minPremium', 'refillCancelDistance',
     'pointsThreshold', 'accelerationThreshold', 'numberOfDatapointsReceived',
     'maxHoldTimeMinutes', 'gapReversalThreshold',
     'averageThreshold', 'threshold', 'loopCount', 'activateIntermittentCount',
@@ -55,29 +55,61 @@ const QUANTITY_SENTINEL_TYPES = ['BulkPcrStrategy', 'BulkPcrAutoStartStrategy', 
 
 // Percent-of-profit / drawdown fields, constrained to a sane 0-100 range.
 const PERCENT_FIELDS: string[] = [
-    'maxDailyDrawdownPercent', 'maxWeeklyDrawdownPercent', 'stopLossPercent', 'mirrorPercentage',
+    'maxDailyDrawdownPercent', 'maxWeeklyDrawdownPercent', 'mirrorPercentage',
 ];
 
 // Stop levels that must be strictly positive. 0 for maxProfit/maxLoss would
 // trip on the first tick; 0 for a drawdown limit would block every zero-P&L
 // day. "Disabled" is expressed by removing the key instead.
 const PERCENT_POSITIVE_FIELDS: string[] = [
-    'maxProfit', 'maxLoss', 'maxLossPerDay', 'maxLossPerTrade', 'maxLossPerOrder', 'maxDailyDrawdownPercent', 'maxWeeklyDrawdownPercent', 'stopLossPercent',
+    'maxProfit', 'maxLoss', 'maxLossPerDay', 'maxLossPerTrade', 'maxLossPerOrder', 'maxDailyDrawdownPercent', 'maxWeeklyDrawdownPercent',
 ];
 
 // Must be non-negative (0 is allowed).
 const PERCENT_NON_NEGATIVE_FIELDS: string[] = ['marketProtectionPercent'];
 
-// target/stop-loss field-name pairs used across different strategies for the
-// same "distance from entry price" concept. Within a single object, if both
-// members of a pair are present, the stop-loss distance must be strictly
-// less than the target distance.
-// `target` / `stopLoss` are NOT a pair here: they are global exits that take points, "N%" or 'none' (strategies/exitRules.ts), and a
-// stop wider than the target is a legitimate choice.
-const TARGET_STOPLOSS_PAIRS: [string, string][] = [
-    ['targetPoints', 'stopLossPoints'],
-    ['targetPrice', 'stopLossPrice'],
-];
+// Pairs in which the loss distance must be strictly less than the profit distance (checked on a POST /config change). The manual-order defaults
+// always; `target` / `completeStop` only on the strategy types listed: in settings and on the exit-rule strategies they take points, "N%" or
+// 'none' (strategy/exitRules.ts) and a stop wider than the target is a legitimate choice, as it is for the hedge strategies.
+const PAIRED_TYPES = ['GoodMorningStrategy', 'GoodMorningSensexStrategy', 'TargetReachStrategy', 'ButterflyStrategy', 'NiftyChangeStrategy', 'GapStrategy'];
+
+function targetStopPairs(label: string): [string, string][] {
+    const pairs: [string, string][] = [['manualTarget', 'manualCompleteStop']];
+    if (PAIRED_TYPES.includes(label)) pairs.push(['target', 'completeStop']);
+    return pairs;
+}
+
+const HEDGE_TYPES = ['SimpleContinuousStrategy', 'DoubledSimpleContinuousStrategy', 'ScaledHedgedStrategy', 'ProposedScaledStrategy'];
+// ContinuousStrategy family and BulkPcr: their old slDistance was the hedge / averaging trigger (now `stop`), not a full stop.
+const STOP_DISTANCE_TYPES = ['ContinuousStrategy', 'SupportResistanceStrategy', 'BulkPcrStrategy', 'BulkPcrAutoStartStrategy'];
+// Types whose target / stop / completeStop are plain option points: a "N%" would read as NaN and silently drop the exit.
+const POINTS_ONLY_TYPES = [...HEDGE_TYPES, ...STOP_DISTANCE_TYPES, 'SentimentStrategy', 'GapStrategy', 'HourlyStrategy', 'GoodMorningStrategy', 'GoodMorningSensexStrategy', 'TargetReachStrategy', 'ButterflyStrategy'];
+
+// Keys renamed to the target / stop / completeStop vocabulary: a file that still carries one is refused (it would be ignored, silently).
+function renamedKeyErrors(label: string, obj: Record<string, any>): string[] {
+    const settings = label === 'settings';
+    const stopDistance = STOP_DISTANCE_TYPES.includes(label);
+    const points = settings ? 'manualCompleteStop' : 'completeStop';
+    const renames: Record<string, string> = {
+        priceDiff: 'target and stop (the same value in both keeps today\'s behaviour)',
+        slDistance: stopDistance ? 'stop' : 'completeStop',
+        squareOffDistance: 'completeStop',
+        targetDistance: 'target',
+        targetPoints: settings ? 'manualTarget' : 'target',
+        targetPriceDiff: settings ? 'manualTarget' : 'target',
+        stopLossPoints: points,
+        stopLossPriceDiff: points,
+        stopLossPrice: 'completeStop',
+        stopLossPercent: 'completeStop (a "N%" string)',
+        stopLoss: label === 'RecommendationStrategy' ? 'completeStopPrice' : 'completeStop',
+        coverOrderStopLossPoints: 'coverOrderCompleteStop',
+    };
+    if (label === 'TargetReachStrategy') renames.targetPrice = 'entryPrice';
+    else if (['SentimentStrategy', 'GapStrategy', 'HourlyStrategy'].includes(label)) renames.targetPrice = 'target';
+    return Object.entries(renames)
+        .filter(([old]) => obj[old] !== undefined)
+        .map(([old, now]) => `${label}.${old} was renamed to ${now} - rename the key`);
+}
 
 // maxInvestment may be quoted in YAML ("100000"): a plain numeric string is
 // accepted and converted to a number. Anything else (e.g. "1,00,000") is left
@@ -147,7 +179,16 @@ export function validateNumericRanges(label: string, obj: Record<string, any>): 
         }
     }
     // Global exits (settings) and per-strategy overrides share the same value format; an absent key is not an error here.
-    for (const which of ['target', 'stopLoss'] as const) {
+    errors.push(...renamedKeyErrors(label, obj));
+    if (POINTS_ONLY_TYPES.includes(label) || label === 'NiftyChangeStrategy') {
+        // NiftyChange alone may give completeStop as "N%" (entryStop.ts); ContinuousStrategy / SupportResistance have no way to switch it off.
+        for (const key of ['target', 'stop', ...(label === 'NiftyChangeStrategy' ? [] : ['completeStop'])]) {
+            const v = obj[key];
+            const noneOk = key === 'completeStop' && !STOP_DISTANCE_TYPES.includes(label);
+            if (typeof v === 'string' && (v.includes('%') || (v.trim().toLowerCase() === 'none' && !noneOk))) errors.push(`${label}.${key} must be a number of option points (got ${JSON.stringify(v)})`);
+        }
+    }
+    for (const which of ['target', 'completeStop'] as const) {
         const err = exitValueError(label, which, obj[which]);
         if (err) errors.push(err);
     }
@@ -308,7 +349,7 @@ export function validateTargetVsStopLoss(label: string, obj: Record<string, any>
     const errors: string[] = [];
     if (!obj || typeof obj !== 'object') return errors;
 
-    for (const [targetField, stopField] of TARGET_STOPLOSS_PAIRS) {
+    for (const [targetField, stopField] of targetStopPairs(label)) {
         if (isNum(obj[targetField]) && isNum(obj[stopField]) && obj[stopField] >= obj[targetField]) {
             errors.push(`${label}.${stopField} (${obj[stopField]}) must be less than ${label}.${targetField} (${obj[targetField]})`);
         }
@@ -338,6 +379,9 @@ export function validateConfigFile(parsed: any): string[] {
     }
 
     const errors = validateNumericRanges('settings', parsed.settings);
+    for (const [old, now] of [['targetPoints', 'target'], ['stopLossPoints', 'completeStop']]) {
+        if (parsed.forecast?.orders?.[old] !== undefined) errors.push(`forecast.orders.${old} was renamed to ${now} - rename the key`);
+    }
     if ((parsed.strategies || []).filter((s: any) => s?.type === FRONTEND_STRATEGY_TYPE).length > 1) errors.push('FrontendStrategy: only one block is allowed (list every user in its users)');
     for (const s of parsed.strategies || []) {
         if (!s || typeof s !== 'object' || typeof s.type !== 'string') {
@@ -357,18 +401,18 @@ export function validateConfigFile(parsed: any): string[] {
         else for (const b of s.brokers) if (!isBrokerName(b)) errors.push(`${s.type}${s.userId ? ':' + s.userId : ''}.brokers has an unknown broker ${JSON.stringify(b)}`);
         if (s.type === 'BulkPcrStrategy') {
             // Required, not defaulted at the read site: a missing quantity once fell back to a hidden size that bought about 215 lots.
-            for (const field of ['quantity', 'targetPoints', 'slDistance']) {
+            for (const field of ['quantity', 'target', 'stop']) {
                 if (!isNum(s[field])) errors.push(`${s.type}.${field} is required for an enabled strategy (got ${JSON.stringify(s[field])})`);
             }
             if (s.index !== 'NIFTY' && s.index !== 'SENSEX') errors.push(`${s.type}.index must be NIFTY or SENSEX (got ${JSON.stringify(s.index)})`);
         }
         // Same reasoning for the other strategies that size a live order from their own config: a missing quantity used to fall back to a
         // hidden 65 (a NIFTY lot) - wrong for a SENSEX Butterfly (lot 20) and for any size the operator never chose.
-        const requiredByType: Record<string, string[]> = { HourlyStrategy: ['quantity'], ButterflyStrategy: ['quantity', 'targetPoints', 'stopLossPoints'], SimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'priceDiff'], DoubledSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'priceDiff'], ScaledHedgedStrategy: ['initialQuantity', 'maxInvestment', 'priceDiff'] };
+        const requiredByType: Record<string, string[]> = { HourlyStrategy: ['quantity'], ButterflyStrategy: ['quantity', 'target', 'completeStop'], SimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], DoubledSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], ScaledHedgedStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'] };
         // Strategies that take their target and stop from the global exits: each must be set in the block or in settings (a value or 'none').
         // An absent key is refused rather than read as "no stop" (strategies/exitRules.ts).
         if (s.type === 'RuleBasedStrategy' || s.type === 'MomentumAtFixedTimeStrategy' || s.type === 'OptimizedTradeStrategy' || s.type === 'NextWeekStrategy' || s.type === 'BreakoutStrategy' || s.type === 'HighLowStrategy' || (s.type === 'ExpiryStrategy' || s.type === 'ExpiryRocStrategy')) {
-            for (const key of ['target', 'stopLoss', ...(s.type === 'RuleBasedStrategy' ? ['maxHoldTimeMinutes'] : [])]) {
+            for (const key of ['target', 'completeStop', ...(s.type === 'RuleBasedStrategy' ? ['maxHoldTimeMinutes'] : [])]) {
                 const set = (o: any) => o?.[key] !== undefined && o?.[key] !== null;
                 if (!set(s) && !set(parsed.settings)) errors.push(`${s.type}.${key} is not set in the block or in settings (give a value, or 'none')`);
             }
@@ -390,7 +434,7 @@ export function validateConfigFile(parsed: any): string[] {
             }
             if (!Number.isInteger(s.slotMinutes) || !(s.slotMinutes > 0)) errors.push(`${s.type}.slotMinutes must be a positive whole number of minutes (got ${JSON.stringify(s.slotMinutes)})`);
             if (!isNum(s.momentumThreshold) || !(s.momentumThreshold >= 0)) errors.push(`${s.type}.momentumThreshold must be a number of points, 0 or more (got ${JSON.stringify(s.momentumThreshold)})`);
-            if (s.noGainTimeoutMinutes !== undefined) errors.push(`${s.type}.noGainTimeoutMinutes is not supported - exits come from target / stopLoss`);
+            if (s.noGainTimeoutMinutes !== undefined) errors.push(`${s.type}.noGainTimeoutMinutes is not supported - exits come from target / completeStop`);
             if (s.index !== undefined && s.index !== 'NIFTY') errors.push(`${s.type}.index must be NIFTY (got ${JSON.stringify(s.index)})`);
             // Candle condition (optional): absent = off. candleDuration = candle length in whole minutes; bodyDominance / closeLocation = HighLow's percentages.
             if (s.candleDuration !== undefined && s.candleDuration !== null && !(isNum(s.candleDuration) && Number.isInteger(s.candleDuration) && s.candleDuration >= 1 && s.candleDuration <= 375)) errors.push(`${s.type}.candleDuration must be a whole number of minutes from 1 to 375 (got ${JSON.stringify(s.candleDuration)})`);
@@ -417,7 +461,7 @@ export function validateConfigFile(parsed: any): string[] {
             if (s.candleMinutes !== undefined && !(isNum(s.candleMinutes) && Number.isInteger(s.candleMinutes) && s.candleMinutes >= 1 && s.candleMinutes <= 375)) errors.push(`${s.type}.candleMinutes must be a whole number of minutes from 1 to 375 (got ${JSON.stringify(s.candleMinutes)})`);
             for (const key of ['higherHighLow', 'confirmCandle']) if (s[key] !== undefined && s[key] !== null && typeof s[key] !== 'boolean') errors.push(`${s.type}.${key} must be true or false (got ${JSON.stringify(s[key])})`);
             for (const key of ['bodyDominance', 'closeLocation']) if (s[key] !== undefined && !(isNum(s[key]) && s[key] >= 0 && s[key] <= 100)) errors.push(`${s.type}.${key} must be a percentage from 0 to 100 (got ${JSON.stringify(s[key])})`);
-            for (const key of ['target', 'stopLoss']) {
+            for (const key of ['target', 'completeStop']) {
                 const v = s[key] !== undefined && s[key] !== null ? s[key] : parsed.settings?.[key];
                 if (typeof v === 'string' && v.trim().toLowerCase() === 'none') errors.push(`${s.type}.${key} must not be 'none' (the strategy needs both a target and a stop)`);
             }
@@ -433,7 +477,7 @@ export function validateConfigFile(parsed: any): string[] {
             if (s.type === 'ExpiryRocStrategy') {
                 for (const key of ['rocSeconds', 'rocThreshold']) if (!isNum(s[key]) || !(s[key] > 0)) errors.push(`${s.type}.${key} must be a positive number (got ${JSON.stringify(s[key])})`);
             }
-            for (const key of ['target', 'stopLoss']) {
+            for (const key of ['target', 'completeStop']) {
                 const v = s[key] !== undefined && s[key] !== null ? s[key] : parsed.settings?.[key];
                 if (typeof v === 'string' && v.trim().toLowerCase() === 'none') errors.push(`${s.type}.${key} must not be 'none' (the strategy needs both a target and a stop)`);
             }
@@ -450,13 +494,13 @@ export function validateConfigFile(parsed: any): string[] {
             if (s.lastEntryTime !== undefined && (typeof s.lastEntryTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(s.lastEntryTime))) errors.push(`${s.type}.lastEntryTime must be HH:mm (got ${JSON.stringify(s.lastEntryTime)})`);
             if (s.candleMinutes !== undefined && !(isNum(s.candleMinutes) && Number.isInteger(s.candleMinutes) && s.candleMinutes >= 1 && s.candleMinutes <= 375)) errors.push(`${s.type}.candleMinutes must be a whole number of minutes from 1 to 375 (got ${JSON.stringify(s.candleMinutes)})`);
             // The target comes from the block or settings (a points value); the stop (a value or 'none') must be written ON THE BLOCK,
-            // because a global settings.stopLoss would otherwise be inherited silently.
+            // because a global settings.completeStop would otherwise be inherited silently.
             const targetRaw = s.target !== undefined && s.target !== null ? s.target : parsed.settings?.target;
             if (targetRaw === undefined || targetRaw === null) errors.push(`${s.type}.target is not set in the block or in settings (give points, e.g. 2)`);
             else if (exitValueError(`${s.type}`, 'target', targetRaw)) errors.push(exitValueError(`${s.type}`, 'target', targetRaw) as string);
             else if (typeof targetRaw === 'string' && targetRaw.trim().toLowerCase() === 'none') errors.push(`${s.type}.target must be a value: this strategy takes its profit at the target (got 'none')`);
-            if (s.stopLoss === undefined || s.stopLoss === null) errors.push(`${s.type}.stopLoss must be set on this block (points, "N%" or 'none')`);
-            else if (exitValueError(`${s.type}`, 'stopLoss', s.stopLoss)) errors.push(exitValueError(`${s.type}`, 'stopLoss', s.stopLoss) as string);
+            if (s.completeStop === undefined || s.completeStop === null) errors.push(`${s.type}.completeStop must be set on this block (points, "N%" or 'none')`);
+            else if (exitValueError(`${s.type}`, 'completeStop', s.completeStop)) errors.push(exitValueError(`${s.type}`, 'completeStop', s.completeStop) as string);
             if (s.maxProfitableTrades !== undefined && s.maxProfitableTrades !== null && !(isNum(s.maxProfitableTrades) && Number.isInteger(s.maxProfitableTrades) && s.maxProfitableTrades >= 0)) errors.push(`${s.type}.maxProfitableTrades must be a positive whole number, or 0 for no limit (got ${JSON.stringify(s.maxProfitableTrades)})`);
         }
         // maxProfit is an AMOUNT in rupees for SimpleContinuous (the other strategies' maxProfit is a percent of maxInvestment): a '%' string
@@ -521,7 +565,7 @@ export function validateFlatConfig(flat: Record<string, any>, current: Record<st
         errors.push(...validateNumericRanges(label, incoming));
 
         const prev = (current && current[key]) || {};
-        for (const [targetField, stopField] of TARGET_STOPLOSS_PAIRS) {
+        for (const [targetField, stopField] of targetStopPairs(label)) {
             if (!isNum(incoming[targetField]) || !isNum(incoming[stopField])) continue;
             const changed = incoming[targetField] !== prev[targetField] || incoming[stopField] !== prev[stopField];
             if (!changed) continue;

@@ -92,10 +92,16 @@ export interface SimpleLeg {
     hedgeStep?: number; // step-down of this (open) leg's hedge size: how many times it has been halved (header 3)
     hedgeStepChildren?: number; // closed child legs there were at the last step: the next step needs one more
     capBlocked?: number; // the maxInvestment that could not pay one lot of this leg's hedge: nothing is done until the configured value differs
-    hedgeSteps?: number; // hedge buys made for this leg, one per priceDiff step (absent on legs saved before the per-step re-hedge: normalised in the adverse trigger)
+    hedgeSteps?: number; // hedge buys made for this leg, one per `stop` step (absent on legs saved before the per-step re-hedge: normalised in the adverse trigger)
     cancelSell?: boolean; // reconcile found this leg gone from the order side while a resting sell was recorded for it: that sell is cancelled from the tick path (a reconcile never trades)
     added?: boolean; // a later buy of the same contract was added to this leg (blended entry); the leg is no longer a never-hedged first order
     yielded?: boolean; // closed with nothing bought after it because the contract its follow-up would buy already had an open leg
+    stopExit?: boolean; // the exit sell that went out was the completeStop one (legExit.ts): its fill restarts the hedge steps (restartStepsAfterStop)
+    // Set on the legs that stay open when an opposite leg is exited by completeStop (restartStepsAfterStop); all persisted.
+    ladderQty?: number; // quantity of the next hedge / follow-up bought for this leg (starts at initialQuantity), instead of the size from its own quantity
+    levelFrom?: number; // price its hedge level is counted from, instead of its entry
+    levelReset?: boolean; // a hedge buy of this leg was already in flight / unconfirmed at the restart: the leg it creates is level 1
+    reprice?: boolean; // its resting sell carries the old level's target: cancelled and placed again from its ticks (repriceSell)
 }
 
 export interface State {
@@ -224,14 +230,20 @@ export default abstract class ContinuousHedgeBase extends Strategy {
     }
 
 
-    protected priceDiff(): number {
-        return Number(this.cfg()?.priceDiff);
+    // target (points): the distance of a leg's resting profit sell above its entry.
+    protected targetGap(): number {
+        return Number(this.cfg()?.target);
+    }
+
+    // stop (points): NOT an exit. The hedge trigger (entry - stop), the hedge level unit and the hedge size divisor.
+    protected stopGap(): number {
+        return Number(this.cfg()?.stop);
     }
 
 
-    // slDistance (points, optional): a leg is stopped out when its price falls to entry - slDistance. Absent / 0 / not a positive number = no stop loss.
-    protected slDistance(): number {
-        const v = Number(this.cfg()?.slDistance);
+    // completeStop (points, optional): a leg is exited in full when its price falls to entry - completeStop. Absent / 'none' / not a positive number = no stop loss.
+    protected completeStop(): number {
+        const v = Number(this.cfg()?.completeStop);
         return Number.isFinite(v) && v > 0 ? v : 0;
     }
 
@@ -246,25 +258,101 @@ export default abstract class ContinuousHedgeBase extends Strategy {
         return this.hedgeStepPoints() * (Math.max(1, leg.hedgeLevel ?? 1) - 1);
     }
 
-    // Sell target of a leg: entry + priceDiff - stepShift, never closer to the entry than one hedgeStepPoints (or priceDiff if that is smaller).
+    // Sell target of a leg: entry + target - stepShift, never closer to the entry than one hedgeStepPoints (or target if that is smaller).
     protected targetOf(leg: SimpleLeg): number {
-        const floor = Math.min(this.hedgeStepPoints(), this.priceDiff());
-        return roundToTick(leg.entry + Math.max(floor, this.priceDiff() - this.stepShift(leg)));
+        const floor = Math.min(this.hedgeStepPoints(), this.targetGap());
+        return roundToTick(leg.entry + Math.max(floor, this.targetGap() - this.stepShift(leg)));
     }
 
-    // Stop distance of a leg: slDistance + stepShift. 0 = no stop.
-    protected stopDistance(leg: SimpleLeg): number {
-        const sl = this.slDistance();
+    // Full-exit distance of a leg: completeStop + stepShift. 0 = no stop.
+    protected completeStopDistance(leg: SimpleLeg): number {
+        const sl = this.completeStop();
         return sl > 0 ? sl + this.stepShift(leg) : 0;
     }
 
 
-    // Level of a hedge that protects `protectedLeg` (header 3b): how many priceDiff steps it is below its entry. 1 when there is no such leg.
+    // Level of a hedge that protects `protectedLeg` (header 3b): how many `stop` steps it is below its entry. 1 when there is no such leg.
     protected hedgeLevelFor(protectedLeg: SimpleLeg | undefined): number {
-        const pd = this.priceDiff();
+        const pd = this.stopGap();
         const px = Number(protectedLeg?.lastLtp);
         if (!protectedLeg || !(pd > 0) || !(px > 0)) return 1;
-        return Math.max(1, Math.floor((protectedLeg.entry - px) / pd + 1e-9));
+        return Math.max(1, Math.floor(((protectedLeg.levelFrom ?? protectedLeg.entry) - px) / pd + 1e-9));
+    }
+
+
+    // completeStop rule (2026-12-11): once a leg is exited by its completeStop, the hedge steps start over. Every open leg is level 1 again (its target
+    // and stop are no longer moved by hedgeStepPoints; a resting sell is re-priced from its ticks). For an open leg of the OPPOSITE right the next hedge
+    // is initialQuantity whatever its own size, later ones follow from that (ladderAfter), its level is counted from its price now and the step-down
+    // starts over. State only: runs where the fill is booked (live or reconcile), so it survives a restart.
+    protected restartStepsAfterStop(stopped: SimpleLeg): void {
+        const byStop = stopped.stopExit && stopped.soldValue / stopped.soldQty < stopped.entry;
+        stopped.stopExit = undefined;
+        if (!byStop) return;
+        const lot = INDEX_LOT_SIZE.NIFTY;
+        const initial = Math.floor(Number(this.cfg()?.initialQuantity) / lot) * lot;
+        const legs = Object.values(this.state.legs);
+        for (const l of legs) if (l.pendingHedge) l.levelReset = true;
+        let survivor = false;
+        for (const leg of this.openLegs()) {
+            if (this.stepShift(leg) > 0 && leg.sellQty > 0 && !(Number(leg.lockPrice) > 0)) leg.reprice = true;
+            leg.hedgeLevel = undefined;
+            if (leg.right === stopped.right) continue;
+            survivor = true;
+            if (initial > 0) leg.ladderQty = initial;
+            leg.levelFrom = leg.lastLtp && leg.lastLtp > 0 ? Math.min(leg.entry, leg.lastLtp) : leg.entry;
+            leg.hedgeStep = undefined;
+            leg.hedgeStepChildren = legs.filter((c) => c.parentId === leg.id && c.status === 'closed' && c.soldQty > 0).length;
+            // A cap that could not pay for the old size is tried again with the new one.
+            if (leg.capBlocked !== undefined && !leg.noFunds && !leg.pendingHedge) { leg.capBlocked = undefined; leg.hedged = false; }
+        }
+        // The freed side is bought by the open leg's own protection, under its price condition: an older queued follow-up of a closed leg that wants
+        // that side would take it first, at its own size and with no price condition, so it is dropped. The stopped leg's own follow-up is not touched.
+        if (survivor) {
+            for (const l of legs) {
+                if (l === stopped || l.status !== 'closed' || !l.hedgeWaiting || l.hedged || l.pendingHedge) continue;
+                if ((l.hedgeSame ? l.right : opposite(l.right)) !== stopped.right) continue;
+                this.endFollowUp(l);
+                Log.log(`${this.tag} the queued follow-up of ${l.tsym} (${l.id}) is dropped: ${stopped.right} was freed by a completeStop exit and is bought for the open leg`);
+            }
+        }
+        Log.log(`${this.tag} ${stopped.tsym} (${stopped.id}) exited by completeStop: hedge steps restart${survivor && initial > 0 ? `, the next hedge of the open ${opposite(stopped.right)} leg is ${initial}` : ''}`);
+    }
+
+
+    // The ladder of a leg after a hedge of `bought` was filled for it: the same quantity (this strategy hedges 1x).
+    protected ladderAfter(bought: number): number | undefined {
+        return bought;
+    }
+
+
+    // After a restart of the hedge steps a resting sell still carries the old level's target: cancel it and place it again at targetOf. Nothing is
+    // placed while the order side holds less than the leg (a fill not booked yet) or after a cancel that reported a fill.
+    protected async repriceSell(leg: SimpleLeg): Promise<void> {
+        if (leg.status !== 'open' || this.busy.has(leg.id) || this.exits.contractBusy(leg, this.openLegs())) return;
+        if (!(leg.sellQty > 0) || Number(leg.lockPrice) > 0 || this.targetOf(leg) === leg.sellPrice) { leg.reprice = undefined; this.save(); return; }
+        const key = `reprice:${leg.id}`;
+        if (!this.brokerRetry.due(key)) return;
+        this.busy.add(leg.id);
+        let place = false;
+        try {
+            const held = await heldQuantity(this.userId, leg.token, leg.tsym);
+            if ((leg.status as string) !== 'open' || (held !== undefined && held < this.remaining(leg))) return;
+            const res = await OrderClient.getInstance().cancelRestingLimitSells(this.userId, { tradingSymbol: leg.tsym, broker: this.brokerOrKite() });
+            if (res.cancelFailed) { this.brokerRetry.fail(this.brokerOrKite(), key, res.error ?? 'cancel failed'); return; }
+            this.brokerRetry.forget(key);
+            // The cancel takes every resting sell of this user on the contract: other legs on it re-place theirs from their ticks.
+            for (const l of this.openLegs()) if (l.tsym === leg.tsym) { l.sellQty = 0; l.sellShortfall = 0; l.resting = []; }
+            leg.reprice = undefined;
+            this.save();
+            if (res.filledQty > 0) this.lastSellAttempt.set(leg.id, Date.now() + TRIP_FILL_WAIT_MS - SELL_RETRY_MS);
+            else place = true;
+        } catch (e) {
+            this.brokerRetry.fail(this.brokerOrKite(), key, e);
+            Log.log(`${this.tag} could not re-price the resting sell of ${leg.tsym}, retried:`, e);
+        } finally {
+            this.busy.delete(leg.id);
+        }
+        if (place) await this.placeSell(leg);
     }
 
 
@@ -431,6 +519,13 @@ export default abstract class ContinuousHedgeBase extends Strategy {
     }
 
 
+    // The part of maxInvestment still free. Hedge buys waiting for their fill count too: their cost is not in the open legs yet.
+    protected investmentRoom(): number {
+        const buying = Object.values(this.state.legs).reduce((sum, l) => sum + (this.hedging.has(l.id) && l.pendingHedge ? l.pendingHedge.qty * l.pendingHedge.premium : 0), 0);
+        return this.maxInvestmentCap() - this.invested() - buying;
+    }
+
+
     protected watch(leg: SimpleLeg): void {
         registerTrade(leg.token, this, undefined, leg.exchange);
     }
@@ -499,10 +594,10 @@ export default abstract class ContinuousHedgeBase extends Strategy {
     // Last option tick of each open leg (price and arrival time), for the price condition of a hedge.
     protected ticks = new WeakMap<SimpleLeg, { ltp: number; at: number }>();
 
-    // Price condition of an open leg's hedge (header 3), proven only by a recent tick: at or below entry - priceDiff.
+    // Price condition of an open leg's hedge (header 3), proven only by a recent tick: at or below entry - stop.
     protected hedgePriceMet(leg: SimpleLeg): boolean {
         const t = this.ticks.get(leg);
-        return !!t && Date.now() - t.at <= PRICE_FRESH_MS && t.ltp <= leg.entry - this.priceDiff();
+        return !!t && Date.now() - t.at <= PRICE_FRESH_MS && t.ltp <= leg.entry - this.stopGap();
     }
 
     // A closed leg that nothing is to be bought for any more.
@@ -523,8 +618,8 @@ export default abstract class ContinuousHedgeBase extends Strategy {
         const now = free && this.hedgePriceMet(open);
         if (now) open.hedged = false; // re-armed: the open leg is hedged for this follow-up
         this.save();
-        Log.log(`${this.tag} ${leg.tsym} closed at target while ${open.tsym} is open: ${now ? `the open leg is protected now (opposite right, sized from its quantity ${open.qty})`
-            : free ? `nothing bought until ${open.tsym} trades at or below ${(open.entry - this.priceDiff()).toFixed(2)}` : `${open.tsym}'s own hedge state is left as it is`}`);
+        Log.log(`${this.tag} ${leg.tsym} closed at target while ${open.tsym} is open: ${now ? `the open leg is protected now (opposite right, ${open.ladderQty ? `ladder quantity ${open.ladderQty}` : `sized from its quantity ${open.qty}`})`
+            : free ? `nothing bought until ${open.tsym} trades at or below ${(open.entry - this.stopGap()).toFixed(2)}` : `${open.tsym}'s own hedge state is left as it is`}`);
         if (now) await this.hedge(open, `open leg protected after ${leg.tsym} closed at target`, false);
     }
 
@@ -674,7 +769,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
         const cfg = this.cfg();
         const qty = Number(cfg.initialQuantity);
         const maxInvestment = this.maxInvestmentCap();
-        if (!(maxInvestment > 0) || !(this.priceDiff() > 0) || !(this.maxProfit() > 0)) { this.gateLog.log('maxInvestment / priceDiff / maxProfit not set'); return; }
+        if (!(maxInvestment > 0) || !(this.targetGap() > 0) || !(this.stopGap() > 0) || !(this.maxProfit() > 0)) { this.gateLog.log('maxInvestment / target / stop / maxProfit not set'); return; }
         // One root per day: after it, every order is a hedge. Adopted legs count (reconcile gives them role 'root').
         // A root whose profit ended the first-order cycle (`restarted`) does not count: the selection starts over.
         if (this.state.rootNoFunds) { this.gateLog.log('root buy refused for insufficient funds - not retried today (reset re-arms)'); return; }
@@ -802,6 +897,9 @@ export default abstract class ContinuousHedgeBase extends Strategy {
     protected addLeg(trade: Trade, contract: { tradingSymbol: string; token: string; exchange: 'NFO' | 'BFO'; strike: number; premium: number }, right: Right, role: 'root' | 'hedge', hedged: boolean, parentId?: string, hedgeLevel?: number): SimpleLeg {
         const filled = Number(trade.quantity) > 0 ? Number(trade.quantity) : 0;
         const price = Number(trade.price) > 0 ? Number(trade.price) : contract.premium;
+        const parent = parentId ? this.state.legs[parentId] : undefined;
+        if (parent?.levelReset) { hedgeLevel = 1; parent.levelReset = undefined; } // decided before the steps restarted
+        else if (parent?.ladderQty !== undefined && filled > 0) parent.ladderQty = this.ladderAfter(filled);
         const leg: SimpleLeg = {
             id: this.newLegId(), broker: this.brokerOrKite(), tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, right, role,
             parentId, entry: price, qty: filled, soldQty: 0, soldValue: 0, hedged, status: 'open', sellQty: 0, sellPrice: 0,
@@ -839,6 +937,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
         leg.sellShortfall = 0;
         leg.hedgeWaiting = false;
         this.unwatch(leg);
+        this.restartStepsAfterStop(leg);
         const avgSell = leg.soldValue / leg.soldQty;
         const pnl = (avgSell - leg.entry) * leg.qty;
         this.recordOutcome(pnl >= 0 ? 'win' : 'loss', pnl);
@@ -1001,6 +1100,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
         if (leg.status !== 'open' || this.exits.awaiting(leg)) return; // an exit sell is out: nothing else until its fill is booked
         const why = this.exitReason(leg, ltp);
         if (why) { await this.exits.run(this.exitHost(), leg, why); return; }
+        if (leg.reprice) await this.repriceSell(leg);
         // A leg whose sell never got placed (placement failed, or a restart found none resting) is retried; not while another leg of the contract is being sold.
         if (!this.exits.contractBusy(leg, this.openLegs())) {
             if (leg.sellQty === 0 && !this.busy.has(leg.id) && Date.now() - (this.lastSellAttempt.get(leg.id) ?? 0) > SELL_RETRY_MS && this.brokerRetry.due(`sell:${leg.id}`)) {
@@ -1009,8 +1109,8 @@ export default abstract class ContinuousHedgeBase extends Strategy {
                 await this.placeShortfall(leg);
             }
         }
-        if (ltp <= leg.entry - this.priceDiff() && this.needsHedge(leg)) {
-            // Down priceDiff with no live opposite leg. A flagged leg (its earlier hedge closed or was lost) is named as such in the log.
+        if (ltp <= leg.entry - this.stopGap() && this.needsHedge(leg)) {
+            // Down `stop` with no live opposite leg. A flagged leg (its earlier hedge closed or was lost) is named as such in the log.
             const reason = leg.hedged ? 'no open opposite leg' : 'adverse move';
             leg.hedged = false;
             await this.hedge(leg, reason);
@@ -1030,12 +1130,12 @@ export default abstract class ContinuousHedgeBase extends Strategy {
     }
 
 
-    // The price rules that close an open leg at market (legExit.ts), whichever holds first: slDistance (the price against the entry) and sellDrift
+    // The price rules that close an open leg at market (legExit.ts), whichever holds first: completeStop (the price against the entry) and sellDrift
     // (the price against the resting sell). The leg stays open until the sell's fill event closes it (updateTrade books the loss into realizedPnl and
     // the maxProfit total, then the normal follow-up of a closed leg runs).
     protected exitReason(leg: SimpleLeg, ltp: number): ExitReason | undefined {
-        const sl = this.stopDistance(leg);
-        if (sl > 0 && ltp <= leg.entry - sl) return { label: 'STOP LOSS', detail: `${leg.tsym} ${ltp} <= entry ${leg.entry.toFixed(2)} - stop ${sl} (slDistance ${this.slDistance()}, hedge level ${leg.hedgeLevel ?? 1})` };
+        const sl = this.completeStopDistance(leg);
+        if (sl > 0 && ltp <= leg.entry - sl) return { label: 'STOP LOSS', detail: `${leg.tsym} ${ltp} <= entry ${leg.entry.toFixed(2)} - completeStop ${sl} (configured ${this.completeStop()}, hedge level ${leg.hedgeLevel ?? 1})` };
         return sellDriftReason(leg, ltp, pointsRule(this.cfg()?.sellDrift));
     }
 
@@ -1206,6 +1306,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
         const pnl = (avgSell - leg.entry) * leg.qty;
         this.recordOutcome(pnl >= 0 ? 'win' : 'loss', pnl);
         Log.log(`${this.tag} ${leg.tsym} closed qty=${leg.qty} entry=${leg.entry.toFixed(2)} sell=${avgSell.toFixed(2)} pnl=${Math.round(pnl)}`);
+        this.restartStepsAfterStop(leg);
         this.save();
         return () => this.afterLegClosed(leg);
     }

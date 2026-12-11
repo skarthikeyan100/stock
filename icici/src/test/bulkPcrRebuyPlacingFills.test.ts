@@ -8,7 +8,7 @@ import Log from '../util/Log';
 (configService as any).configPath = `/tmp/bulkPcrRebuyPlacingFills-config-${process.pid}.yml`;
 (configService as any).config = {
     settings: {},
-    strategies: [{ type: 'BulkPcrStrategy', userId: 'rb-1', enabled: true, brokers: ['ant'], targetPoints: 2, quantity: -1, slDistance: 10, index: 'NIFTY', maxInvestment: 100000, maxInvestmentByBroker: { ant: 100000 } }],
+    strategies: [{ type: 'BulkPcrStrategy', userId: 'rb-1', enabled: true, brokers: ['ant'], target: 2, quantity: -1, stop: 10, index: 'NIFTY', maxInvestment: 100000, maxInvestmentByBroker: { ant: 100000 } }],
 };
 
 async function main() {

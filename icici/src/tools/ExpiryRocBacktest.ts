@@ -4,7 +4,7 @@
  *
  * Replay: the day's index ticks (default SENSEX) go to processSensexQuote / processNiftyQuote, the day's option ticks of that index to
  * processOptionQuote. The clock (Date) is the tick time. Config comes from the Expiry-<INDEX> block of config.yml (ExpiryStrategy block, read only)
- * with these overrides: --rocSeconds --rocThreshold --target --stopLoss --maxInvestment --driftPoints. Defaults: 60 s, 50 points, block values,
+ * with these overrides: --rocSeconds --rocThreshold --target --completeStop --maxInvestment --driftPoints. Defaults: 60 s, 50 points, block values,
  * maxInvestment 200000. No profit or loss latch applies (the global latch is stubbed off, maxProfit / maxProfitableTrades are not read).
  *
  * Simulated broker: a limit buy fills at its limit on the first later tick at or below it; a resting sell fills at its limit on the first later
@@ -68,7 +68,7 @@ async function main() {
     const broker = 'paper';
     const cfg: any = { ...block, userId: 'ExpiryRoc-Backtest', enabled: true, brokers: [broker], index: INDEX, maxInvestment: 200000, rocSeconds: 60, rocThreshold: 50, maxProfitableTrades: -1 };
     delete cfg.maxInvestmentByBroker; delete cfg.maxProfit; delete cfg.entryEndTime;
-    for (const k of ['rocSeconds', 'rocThreshold', 'target', 'stopLoss', 'maxInvestment', 'driftPoints']) { const v = getArg(k, ''); if (v !== '') cfg[k] = Number(v); }
+    for (const k of ['rocSeconds', 'rocThreshold', 'target', 'completeStop', 'maxInvestment', 'driftPoints']) { const v = getArg(k, ''); if (v !== '') cfg[k] = Number(v); }
     const strategy: any = new ExpiryRocStrategy(cfg.userId);
     strategy.enabled = true;
     strategy.stateLoaded = true;

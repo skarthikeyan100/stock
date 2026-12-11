@@ -38,7 +38,7 @@ const PENDING_CHECK_MS = 15_000; // how often an overdue order is looked at agai
 //   contract: '22750 CE'          - strike and CE/PE
 //   entryPrice: 120               - recommended entry; the order goes in at entryPrice - entryOffset
 //   targetPrice: 150              - option price at the recommended entry; kept as a DISTANCE (targetPrice - entryPrice) and rebased to the fill
-//   stopLoss: 95                  - option price at the recommended entry; kept as a DISTANCE (entryPrice - stopLoss) and rebased to the fill; must be below the order price
+//   completeStopPrice: 95                - option price at the recommended entry; kept as a DISTANCE (entryPrice - completeStop) and rebased to the fill; must be below the order price
 //   (the buy fills at or below the order price, so the exits are placed at fill + targetDistance / fill - stopDistance, not at the raw prices)
 //   maxInvestment: 100000   - rupee budget per broker
 //   entryOffset: 5                - default 5
@@ -111,7 +111,7 @@ export default class RecommendationStrategy extends LimitEntryStrategy {
     static rebaseLevels(cfg: any, avg: number): { target: number; stop: number; targetDist: number; stopDist: number; stopClamped: boolean } {
         const entry = Number(cfg.entryPrice);
         const targetDist = Number(cfg.targetPrice) - entry;
-        const stopDist = entry - Number(cfg.stopLoss);
+        const stopDist = entry - Number(cfg.completeStopPrice);
         const target = roundToTick(avg + targetDist);
         const rawStop = roundToTick(avg - stopDist);
         const stopClamped = rawStop < NFO_TICK_SIZE;
@@ -124,7 +124,7 @@ export default class RecommendationStrategy extends LimitEntryStrategy {
         return `${cfg.contract}|${Number(cfg.entryPrice)}|${Number(cfg.maxInvestment)}|${offset}`;
     }
 
-    // A hand edit of targetPrice/stopLoss while the trade of the SAME recommendation is open moves its protection (it is not a new
+    // A hand edit of targetPrice/completeStopPrice while the trade of the SAME recommendation is open moves its protection (it is not a new
     // recommendation, which would be dropped while a trade is open). Every filled leg's exit is removed and housekeeping places a new one
     // from the edited config. Refused (nothing touched) when the new levels do not bracket a leg's average fill: that would close it at market.
     private async adjustOpenTrade(cfg: any, key: string, target: number, stop: number): Promise<boolean> {
@@ -159,15 +159,15 @@ export default class RecommendationStrategy extends LimitEntryStrategy {
         const parsed = RecommendationStrategy.parseContract(cfg.contract);
         const entryPrice = Number(cfg.entryPrice);
         const target = Number(cfg.targetPrice);
-        const stop = Number(cfg.stopLoss);
+        const stop = Number(cfg.completeStopPrice);
         const budget = resolveMaxInvestment(cfg);
         const offset = cfg.entryOffset == null ? 5 : Number(cfg.entryOffset);
         const orderPrice = roundToTick(entryPrice - offset);
         const tolerance = cfg.entryTolerance == null ? DEFAULT_ENTRY_TOLERANCE : Number(cfg.entryTolerance);
         const problem = !parsed ? `contract '${cfg.contract}' is not like '22750 CE'`
-            : !(entryPrice > 0 && target > 0 && stop > 0 && budget > 0 && Number.isFinite(offset) && offset >= 0) ? 'entryPrice, targetPrice, stopLoss and maxInvestment must be positive numbers'
+            : !(entryPrice > 0 && target > 0 && stop > 0 && budget > 0 && Number.isFinite(offset) && offset >= 0) ? 'entryPrice, targetPrice, completeStopPrice and maxInvestment must be positive numbers'
             : !(Number.isFinite(tolerance) && tolerance >= 0) ? `entryTolerance (${cfg.entryTolerance}) must be a number >= 0`
-            : !(stop < orderPrice && orderPrice < target) ? `need stopLoss (${stop}) < order price (${orderPrice} = entryPrice - entryOffset) < targetPrice (${target})`
+            : !(stop < orderPrice && orderPrice < target) ? `need completeStopPrice (${stop}) < order price (${orderPrice} = entryPrice - entryOffset) < targetPrice (${target})`
             : null;
         const key = RecommendationStrategy.keyOf(cfg);
         if (problem || !parsed) {
@@ -367,8 +367,8 @@ export default class RecommendationStrategy extends LimitEntryStrategy {
             return;
         }
         if (stopClamped) Log.log(`[${this.logTag}] ALERT: ${leg.broker} ${leg.tsym}: stop distance ${stopDist} is not below the fill ${avg.toFixed(2)} - stop held at ${stop} (one tick)`);
-        Log.log(`[${this.logTag}] ${leg.broker} ${leg.tsym}: rebased to avg fill ${avg.toFixed(2)}: target ${target} (+${targetDist}) / stop ${stop} (-${stopDist}); recommended ${cfg.targetPrice} / ${cfg.stopLoss} from entry ${cfg.entryPrice}`);
+        Log.log(`[${this.logTag}] ${leg.broker} ${leg.tsym}: rebased to avg fill ${avg.toFixed(2)}: target ${target} (+${targetDist}) / stop ${stop} (-${stopDist}); recommended ${cfg.targetPrice} / ${cfg.completeStopPrice} from entry ${cfg.entryPrice}`);
         leg.exitTarget = target;
-        await this.protectLeg(leg, target, stop, ` [rebased to the fill from the recommended ${cfg.targetPrice} / ${cfg.stopLoss} at entry ${cfg.entryPrice}]`);
+        await this.protectLeg(leg, target, stop, ` [rebased to the fill from the recommended ${cfg.targetPrice} / ${cfg.completeStopPrice} at entry ${cfg.entryPrice}]`);
     }
 }

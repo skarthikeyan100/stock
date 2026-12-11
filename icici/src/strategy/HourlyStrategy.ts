@@ -40,7 +40,7 @@ import { BrokerName, configuredBrokersOf, normalizeBrokerName, normalizePersiste
 //
 // Exit has two independent layers per broker, same split RateOfChangeStrategy
 // uses for its own simpler single-broker case:
-//  - A resting LIMIT sell at (entryAvg + targetPoints), placed right after
+//  - A resting LIMIT sell at (entryAvg + target), placed right after
 //    entry fills, via chunkedSquareOffLimit - broker-side, fire-and-forget
 //    until it fills.
 //  - The NIFTY-level invalidation check above (processNiftyQuote), which
@@ -463,7 +463,7 @@ export default class HourlyStrategy extends Strategy {
         const pos = this.positions.get(broker);
         if (!pos || !pos.heldTsym || !pos.heldToken) return;
 
-        const targetPoints = this.cfg().targetPrice ?? 15;
+        const targetPoints = this.cfg().target ?? 15;
         // entryAvg is a chunked weighted average and rarely lands on an
         // exact tick multiple - must round before using it as an order
         // price, same reasoning/helper as BulkPcrStrategy's
@@ -529,7 +529,7 @@ export default class HourlyStrategy extends Strategy {
         // Chunks that filled during the cancel race filled at the resting
         // target price - book them first, same accounting BulkPcrStrategy's
         // eodSquareOff uses.
-        const targetPoints = this.cfg().targetPrice ?? 15;
+        const targetPoints = this.cfg().target ?? 15;
         const targetPrice = roundToTick(pos.entryAvg + targetPoints);
         pos.soldQty += cancelResult.filledQty;
         pos.soldValue += cancelResult.filledQty * targetPrice;

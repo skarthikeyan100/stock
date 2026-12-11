@@ -200,8 +200,8 @@ export default class GoodMorningSensexStrategy extends Strategy {
                 niftyLtp: sensexLtp,
                 right: direction,
                 quantity: config.quantity,
-                targetPoints: config.targetPoints,
-                stopLossPoints: config.stopLossPoints,
+                target: config.target,
+                completeStop: config.completeStop,
             });
             if (config.logEnabled) {
                 Log.log(`[GoodMorningSensex] Bought ${trade.tsym} qty=${config.quantity} at ${trade.price} (GTT placed by order process)`);

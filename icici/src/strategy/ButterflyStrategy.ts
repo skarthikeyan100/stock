@@ -14,8 +14,8 @@ import { isPastMarketClose, isWithinTradingWindow } from '../util/marketHours';
 
 // Iron Butterfly (standard, net credit) / Reverse Iron Butterfly (net debit) 4-leg combo on
 // NIFTY/SENSEX. Manual arm only (config.yml `enabled: true`, fires once on the next tick),
-// multi-broker, tick-driven self-monitored exit on net combo premium vs targetPoints/
-// stopLossPoints. See ToDo.md/the implementation plan this was built from for the full design
+// multi-broker, tick-driven self-monitored exit on net combo premium vs target/
+// completeStop. See ToDo.md/the implementation plan this was built from for the full design
 // rationale - most notably the never-short-guard exception (Kite.ts's placeShortEntryOption,
 // the equivalent new per-broker functions, and bookkeeping.recordShortFill) that this strategy
 // is the ONLY caller of: a butterfly intrinsically requires selling 2 of its 4 legs to open,
@@ -98,8 +98,8 @@ export default class ButterflyStrategy extends Strategy {
     private mode(): Mode { return this.cfg().mode === 'reverse' ? 'reverse' : 'standard'; }
     private wingStrikes(): number { return Math.max(1, Number(this.cfg().wingStrikes ?? 2)); }
     private quantity(): number { return Number(this.cfg().quantity); } // required by validateConfigFile: no default order size
-    private targetPoints(): number { return Number(this.cfg().targetPoints); }
-    private stopLossPoints(): number { return Number(this.cfg().stopLossPoints); }
+    private targetPoints(): number { return Number(this.cfg().target); }
+    private stopLossPoints(): number { return Number(this.cfg().completeStop); }
     private strikeStep(): number { return this.index() === 'SENSEX' ? 100 : 50; }
     // Only kite/ant are verified for this strategy's broker path today. breeze/prism are
     // explicitly rejected here rather than silently run - found on review: this strategy
@@ -151,7 +151,7 @@ export default class ButterflyStrategy extends Strategy {
         // Refuse to arm (and so to use up the day's cycle) on a config that could never exit or never trade. The validator already rejects a non-numeric
         // target/stop at load; this guards a NaN that arrives some other way (`netPoints >= NaN` is never true, so no exit would ever fire).
         if (!(this.targetPoints() > 0) || !(this.stopLossPoints() > 0)) {
-            Log.log(`[ButterflyStrategy:${this.userId}] ALERT: targetPoints (${this.cfg().targetPoints}) / stopLossPoints (${this.cfg().stopLossPoints}) must be positive numbers - not arming`);
+            Log.log(`[ButterflyStrategy:${this.userId}] ALERT: target (${this.cfg().target}) / completeStop (${this.cfg().completeStop}) must be positive numbers - not arming`);
             return;
         }
         if (this.configuredBrokers().length === 0) {

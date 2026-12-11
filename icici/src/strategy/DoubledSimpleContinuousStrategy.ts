@@ -7,6 +7,7 @@ import { holdTickBriefly } from './unconfirmedBuy';
 import { bookPlatformSoldLegs } from './platformSells';
 import { lostFollowUp,lostExitFollowUp } from './chainFollowUp';
 import { isInsufficientFunds } from './insufficientFunds';
+import { isOverBudget } from '../util/buyBudget';
 import { fetchOpenTradesWithRetry } from './openTrades';
 import { restingFromPending } from './restingCover';
 import { expiryDayOverrideOf } from '../util/expirySkip';
@@ -16,18 +17,18 @@ import ContinuousHedgeBase,{ WAITING_HEDGE_RETRY_MS,EOD_RETRY_MS,Right,SimpleLeg
 
 // DoubledSimpleContinuousStrategy: SimpleContinuousStrategy with two changes and nothing else (tested as the variant in backtests):
 //   1. the hedge buy is HEDGE_MULTIPLIER (2) x the causing leg's quantity (SimpleContinuousStrategy: 1x);
-//   2. maxInvestment caps every hedge buy like the root: whole lots that fit under the cap at the picked premium, or nothing happens until maxInvestment changes.
+//   2. maxInvestment caps every hedge buy like the root: whole lots that fit under the cap at the picked premium and again at the order price, or nothing happens until maxInvestment changes.
 // Config type: DoubledSimpleContinuousStrategy. Its state file is .DoubledSimpleContinuousStrategy.<userId>.json, separate from SimpleContinuousStrategy's.
-// SimpleContinuousStrategy (config keys: initialQuantity, maxInvestment, priceDiff, plus enabled/brokers):
+// SimpleContinuousStrategy (config keys: initialQuantity, maxInvestment, target, stop, plus enabled/brokers):
 //   1. PCR gives the direction of the ROOT entry (PCR > 1 -> PE, else CE), `initialQuantity` at market. There is ONE root per day;
 //      every later order is a hedge. No root is opened before settings.entryStartTime (default 10:00). `initialQuantity` > 0 is the root quantity (with onePositionPerSide too). Only when `initialQuantity` <= 0
 //      the root buys as many whole lots as the free part of `maxInvestment` pays for at the picked premium (capped at the NIFTY freeze quantity).
-//   2. Right after the fill a resting limit sell is placed at entry + priceDiff.
-//   3. An open leg whose price is at or below entry - priceDiff needs an open leg of the opposite right as its hedge. When none is open (none in
+//   2. Right after the fill a resting limit sell is placed at entry + target.
+//   3. An open leg whose price is at or below entry - stop needs an open leg of the opposite right as its hedge. When none is open (none in
 //      flight), the opposite option at the strike nearest the money is bought for the same quantity. A hedge that has closed does not block a new
 //      one: the open opposite leg decides, not a flag (2026-12-02 rule). Two open legs on one side are never allowed with onePositionPerSide.
 //      The hedge buy is a leg of its own with its own resting sell (see 3b), and it is hedged in turn, so the chain is unlimited.
-//      PRICE CONDITION: an OPEN leg's hedge is bought only while a tick of that leg at most PRICE_FRESH_MS old is at or below entry - priceDiff,
+//      PRICE CONDITION: an OPEN leg's hedge is bought only while a tick of that leg at most PRICE_FRESH_MS old is at or below entry - stop,
 //      whatever asks for it (tick, leg closed at target, side freed, retry, re-arm). Unknown / old price (e.g. the lastLtp in the state file after a
 //      restart): nothing is bought, the leg's next tick decides. A held-back hedge of a leg that bounced back above the trigger waits likewise.
 //      A leg closed at target while exactly one other leg is open: its own follow-up is over (nothing is queued for it); the OPEN leg's hedge
@@ -43,12 +44,14 @@ import ContinuousHedgeBase,{ WAITING_HEDGE_RETRY_MS,EOD_RETRY_MS,Right,SimpleLeg
 //      `maxHedgeQuantity` (quantity; absent / 0 / invalid / below one lot = no limit): no hedge or follow-up buy (open leg, closed leg, queued,
 //      retried) is larger than its whole lots; applied after the step-down, together with the maxInvestment trim. The root buy is not limited.
 //   3b. Hedge level (ContinuousHedgeBase, 2026-12-09): the level of a hedge is floor((entry of the open leg it protects - that leg's price) /
-//      priceDiff), at least 1, fixed when it is bought. Each level above 1 takes `hedgeStepPoints` off its target and adds it to its stop: priceDiff 10,
-//      slDistance 10, hedgeStepPoints 2 gives +10 / -10, then +8 / -12, then +6 / -14. The target never goes below hedgeStepPoints. A root is level 1.
-//   4. Stop loss (`slDistance`, points, optional; absent / 0 = none, a leg then ends only through its resting sell or the EOD close): when ANY leg's
-//      price falls to entry - slDistance it is exited (its resting sell is cancelled and the rest sold at market) and the loss is booked through
-//      the normal fill path (realizedPnl / the maxProfit total). The hedge of a falling leg is bought at entry - priceDiff and then follows the
-//      normal chain (it sells at its own entry + priceDiff, the next one is bought, ...); the stop only removes the falling leg.
+//      stop), at least 1, fixed when it is bought. Each level above 1 takes `hedgeStepPoints` off its target and adds it to its complete stop: target 10 and stop 10,
+//      completeStop 10, hedgeStepPoints 2 gives +10 / -10, then +8 / -12, then +6 / -14. The target never goes below hedgeStepPoints. A root is level 1.
+//   4. Stop loss (`completeStop`, points, optional; absent / 0 = none, a leg then ends only through its resting sell or the EOD close): when ANY leg's
+//      price falls to entry - completeStop it is exited (its resting sell is cancelled and the rest sold at market) and the loss is booked through
+//      the normal fill path (realizedPnl / the maxProfit total). The hedge of a falling leg is bought at entry - stop and then follows the
+//      normal chain (it sells at its own entry + target, the next one is bought, ...); the stop only removes the falling leg.
+//      Steps restart (2026-12-11, ContinuousHedgeBase.restartStepsAfterStop): when a leg is exited by completeStop every open leg is level 1 again, and
+//      the next hedge of an open opposite leg is initialQuantity (not 2x that leg), the ones after it 2x the last (130, 260 ...).
 //   4b. Sell drift (`sellDrift`, points, optional; absent / 0 = off): when a leg's resting sell is that many points or more above its price, the leg is
 //      exited the same way (legExit.ts) and followed up as a closed leg. Whichever of 4 and 4b holds first sells; a leg is never sold twice.
 //   5. NO double-up (removed 2026-11-13, user's decision; ScaledHedgedStrategy has had none since 1a3c54e): a hedge leg whose sell fills at a
@@ -338,6 +341,7 @@ export default class DoubledSimpleContinuousStrategy extends ContinuousHedgeBase
         leg.hedged = true; // synchronous, before any await: a second tick must not buy a second hedge
         if (this.onePerSide()) this.pendingSides.add(right); // same synchronous section as the sideBlocked check above
         this.hedging.add(leg.id);
+        leg.levelReset = undefined;
         this.save();
         try {
             const ops = brokerLegOps(() => this.cfg()?.broker);
@@ -348,8 +352,9 @@ export default class DoubledSimpleContinuousStrategy extends ContinuousHedgeBase
             // No freeze-quantity cap here: the order process splits a larger buy into freeze-sized chunks (marketBuyBareChunked).
             const cap = this.maxInvestmentCap();
             const lot = INDEX_LOT_SIZE.NIFTY;
-            const freeLots = cap > 0 && contract.premium > 0 ? Math.floor((cap - this.invested()) / (contract.premium * lot)) : 0;
-            const wanted = leg.status === 'open' && right !== leg.right ? this.steppedHedgeQty(leg) : leg.qty * HEDGE_MULTIPLIER;
+            const room = this.investmentRoom(); // read before this hedge is recorded as pending: its own cost is not taken off twice
+            const freeLots = cap > 0 && contract.premium > 0 ? Math.max(0, Math.floor(room / (contract.premium * lot))) : 0;
+            const wanted = leg.ladderQty ?? (leg.status === 'open' && right !== leg.right ? this.steppedHedgeQty(leg) : leg.qty * HEDGE_MULTIPLIER);
             const maxQty = this.maxHedgeQuantity();
             if (wanted > maxQty) Log.log(`${this.tag} hedge of ${leg.tsym} limited by maxHedgeQuantity: ${wanted} -> ${maxQty}`);
             const hedgeQty = Math.min(wanted, maxQty, freeLots * lot);
@@ -364,11 +369,17 @@ export default class DoubledSimpleContinuousStrategy extends ContinuousHedgeBase
             this.save();
             let trade: Trade;
             try {
-                trade = await OrderClient.getInstance().buyContractBare(this.userId, contract.tradingSymbol, contract.token, hedgeQty, contract.exchange, contract.premium, this.broker(), { hedgeRebuy: true });
+                // The cap applies again at the order price (util/buyBudget.ts): the option chain's premium can be lower than the bid the order goes in at.
+                trade = await OrderClient.getInstance().buyContractBare(this.userId, contract.tradingSymbol, contract.token, hedgeQty, contract.exchange, contract.premium, this.broker(), { hedgeRebuy: true, maxCost: room });
             } catch (e) {
                 if (this.noteBuyError(e, `hedge buy ${contract.tradingSymbol}`, false)) {
                     leg.pendingHedge = undefined;
                     if (isInsufficientFunds(e)) { this.giveUpHedge(leg, contract.tradingSymbol, e); return; }
+                    if (isOverBudget(e)) { // not one lot fits at the order price: the same as not fitting at the premium
+                        leg.capBlocked = cap; leg.hedgeSame = same; this.save();
+                        Log.log(`${this.tag} hedge of ${leg.tsym} (${reason}) not placed:`, e);
+                        return;
+                    }
                     this.brokerRetry.fail(this.brokerOrKite(), `hedge:${leg.id}`, e);
                     leg.hedged = false; leg.hedgeWaiting = true; leg.hedgeSame = same; this.lastWaitingHedgeRetry = Date.now() + 25_000; /* ~30 s between retries of a failed hedge */ // nothing was placed: retried from the open leg's ticks, or (closed leg) the Nifty-tick retry
                     Log.log(`${this.tag} hedge buy failed (not placed, will retry):`, e);
@@ -419,6 +430,12 @@ export default class DoubledSimpleContinuousStrategy extends ContinuousHedgeBase
             this.pendingSides.delete(right);
             this.hedging.delete(leg.id);
         }
+    }
+
+
+    // 2x the hedge just bought (after a completeStop restart: initialQuantity, then 2x, 4x ...).
+    protected ladderAfter(bought: number): number | undefined {
+        return bought * HEDGE_MULTIPLIER;
     }
 
 

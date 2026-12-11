@@ -202,7 +202,7 @@ export class ForecastEngine {
         if (await tradeInProgress(c)) return { placed: false, reason: 'a trade of this contractor is still in progress' };
         const ltp = await this.optionLtp(spot, right);
         if (!ltp) return { placed: false, reason: 'option price unavailable' };
-        const target = Number(o.targetPoints) > 0 ? Number(o.targetPoints) : 10, stop = Number(o.stopLossPoints) > 0 ? Number(o.stopLossPoints) : 20;
+        const target = Number(o.target) > 0 ? Number(o.target) : 10, stop = Number(o.completeStop) > 0 ? Number(o.completeStop) : 20;
         const price = roundToTick(ltp), targetPrice = roundToTick(ltp + target), stopPrice = roundToTick(ltp - stop);
         if (!(stopPrice > 0)) return { placed: false, reason: 'stop would be non-positive' };
         // A normal user order (the same path as Search & Buy) under the contractor's own id, bought at once (marketable limit); the order process sizes it (forecast.orders.maxInvestment), attaches target and stop, and the admin mirrors it.

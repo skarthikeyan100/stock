@@ -10,16 +10,16 @@ function assert(condition: boolean, message: string) {
 }
 
 console.log('recommendationBlock');
-const q = { index: 'NIFTY', right: 'put', strikePrice: '25550', price: '120', targetPoints: '20', stopLossPoints: '20' };
+const q = { index: 'NIFTY', right: 'put', strikePrice: '25550', price: '120', target: '20', completeStop: '20' };
 const ok: any = parseRecommendation(q, 5);
 assert(!ok.error && ok.values.contract === '25550 PE' && ok.values.index === 'NIFTY', 'contract and index');
-assert(ok.values.entryPrice === 120 && ok.values.targetPrice === 140 && ok.values.stopLoss === 100, 'points become prices');
+assert(ok.values.entryPrice === 120 && ok.values.targetPrice === 140 && ok.values.completeStopPrice === 100, 'points become prices');
 assert((parseRecommendation({ ...q, index: undefined, right: 'call' }, 5) as any).values.index === 'NIFTY', 'index defaults to NIFTY');
-assert((parseRecommendation({ ...q, price: '120.1', targetPoints: '20.2', stopLossPoints: '0.1' + '' }, 0) as any).values.targetPrice === 140.3, 'no float noise');
+assert((parseRecommendation({ ...q, price: '120.1', target: '20.2', completeStop: '0.1' + '' }, 0) as any).values.targetPrice === 140.3, 'no float noise');
 for (const [bad, why] of [
     [{ index: 'BANKNIFTY' }, 'BANKNIFTY'], [{ right: 'CE' }, 'right not call/put'], [{ strikePrice: '25' }, 'short strike'], [{ strikePrice: undefined }, 'no strike'],
-    [{ price: 'abc' }, 'price not a number'], [{ targetPoints: '0' }, 'zero target'], [{ stopLossPoints: '-1' }, 'negative stop'],
-    [{ stopLossPoints: '120' }, 'stop price 0'], [{ stopLossPoints: '5' }, 'stop not below the order price'], [{ price: ['1', '2'] }, 'repeated parameter'],
+    [{ price: 'abc' }, 'price not a number'], [{ target: '0' }, 'zero target'], [{ completeStop: '-1' }, 'negative stop'],
+    [{ completeStop: '120' }, 'stop price 0'], [{ completeStop: '5' }, 'stop not below the order price'], [{ price: ['1', '2'] }, 'repeated parameter'],
 ] as [object, string][]) {
     assert(!!(parseRecommendation({ ...q, ...bad }, 5) as any).error, `refused: ${why}`);
 }
@@ -35,4 +35,4 @@ assert(!!tradeInProgress(state(leg({ status: 'closed', filledQty: 30, soldQty: 3
 assert(!tradeInProgress(state(leg({ status: 'closed', filledQty: 30, soldQty: 30, entryCancelled: true })), '2026-12-11'), 'entry rest cancelled');
 assert(!tradeInProgress(state(leg({ status: 'cancelled', filledQty: 0, soldQty: 0 })), '2026-12-11'), 'cancelled unfilled');
 assert(!tradeInProgress(state(leg({ status: 'resting' }), '2026-12-10'), '2026-12-11'), "an earlier day's state does not block");
-assert(recommendationKey({ contract: '25550 PE', entryPrice: 120, targetPrice: 140, stopLoss: 100, maxInvestment: 100000 }) === '25550 PE|120|140|100|100000|5', 'key as stored in the state file');
+assert(recommendationKey({ contract: '25550 PE', entryPrice: 120, targetPrice: 140, completeStopPrice: 100, maxInvestment: 100000 }) === '25550 PE|120|140|100|100000|5', 'key as stored in the state file');

@@ -1,9 +1,9 @@
 /**
  * ScaledHedgedStrategy rules, against a stubbed OrderClient (no broker, no order process):
  *   - the root buys initialQuantity (not the whole maxInvestment)
- *   - a hedge buys initialQuantity + drop / priceDiff x initialQuantity (whole lots)
- *   - one CE and one PE contract per cycle: a leg falling priceDiff buys the OTHER contract again, ADDED to its open leg
- *     (blended entry, resting sell cancelled and re-placed at the new average + priceDiff, trigger re-armed)
+ *   - a hedge buys initialQuantity + drop / stop x initialQuantity (whole lots)
+ *   - one CE and one PE contract per cycle: a leg falling `stop` buys the OTHER contract again, ADDED to its open leg
+ *     (blended entry, resting sell cancelled and re-placed at the new average + target, trigger re-armed)
  *   - no double-up; a same-direction re-buy after a target fill buys initialQuantity of the same contract, never when it is open
  *   - maxInvestment cuts or holds back every buy
  *   - the first order at a profit restarts the contract selection
@@ -51,7 +51,7 @@ const buys = () => calls.filter((c) => c.fn === 'buyContractBare');
 const last = (fn: string) => calls.filter((c) => c.fn === fn).pop();
 const tick = (token: string, ltp: number) => Object.assign(new OptionQuote(), { token, ltp });
 
-const baseCfg: any = { type: 'ScaledHedgedStrategy', userId: 'SHC', initialQuantity: 65, maxInvestment: 200000, priceDiff: 10, maxProfit: 20000, onePositionPerSide: true, brokers: ['kite'] };
+const baseCfg: any = { type: 'ScaledHedgedStrategy', userId: 'SHC', initialQuantity: 65, maxInvestment: 200000, target: 10, stop: 10, maxProfit: 20000, onePositionPerSide: true, brokers: ['kite'] };
 let n = 0;
 function make(extra: any = {}) {
     const cfg = { ...baseCfg, userId: `SHC-${++n}`, ...extra };
@@ -101,7 +101,7 @@ const ceRoot = (s: any, entry = 180) => {
         assert(ltp === 175 ? buys().length === 0 : !!b && b.args[1] === 'N23900PE' && b.args[3] === want, `CE 180 -> ${ltp}: ${ltp === 175 ? 'no hedge yet (drop 5 < 10)' : `PE hedge qty ${want} (got ${b?.args[3]})`}`);
     }
 
-    console.log('the hedge leg records how many priceDiff the CE had fallen');
+    console.log('the hedge leg records how many `stop` steps the CE had fallen');
     s = make({ hedgeStepPoints: 2 });
     ceRoot(s);
     await s.processOptionQuote(tick('CE23900', 160));

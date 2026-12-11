@@ -7,7 +7,6 @@ import AppConfig, { StrategyInstanceConfig } from './AppConfig';
 import { normalizePercentFields, formatPercentFields } from './percentConfig';
 import { validateConfigFile, coerceMaxInvestment } from './configValidation';
 import { expandStrategyInstances } from '../util/strategyInstances';
-import { withCanonicalSettings } from './configVocabulary';
 
 class ConfigService {
   private configPath = process.env.CONFIG_PATH || './config.yml';
@@ -200,7 +199,7 @@ class ConfigService {
       if (!o) return o;
       return normalizePercentFields(o.maxInvestment !== undefined ? { ...o, maxInvestment: coerceMaxInvestment(o.maxInvestment) } : o);
     };
-    parsed.settings = withCanonicalSettings(normalizeBlock(parsed.settings));
+    parsed.settings = normalizeBlock(parsed.settings);
     if (Array.isArray(parsed.strategies)) {
       parsed.strategies = parsed.strategies.map((s: any) => normalizeBlock(s));
     }

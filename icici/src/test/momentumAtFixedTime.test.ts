@@ -43,7 +43,7 @@ function make(cfg: any): any {
     const s: any = new MomentumAtFixedTimeStrategy(cfg.userId);
     s.enabled = true;
     s.cfg = () => cfg;
-    // Exits are read through Strategy.setting(): this block's own target/stopLoss, else settings (the same lookup the strategy uses).
+    // Exits are read through Strategy.setting(): this block's own target/completeStop, else settings (the same lookup the strategy uses).
     s.setting = (key: string) => settingFor(cfg, configService.getConfig().settings as any, key);
     s.stateFile = () => `/tmp/momentum-at-fixed-time-test-${cfg.userId}-${process.pid}.json`;
     s.momentum.readDepth = async (_strategy: any, tokens: string[]) => {
@@ -69,7 +69,7 @@ MomentumAtFixedTimeStrategy.processStartedAt = moment().subtract(1, 'hour');
 async function runTwoSlots(userId: string, refLtp: number, ltp: number, ce: { tbq: number; tsq: number } | null, pe: { tbq: number; tsq: number } | null) {
     calls = [];
     depth = ce && pe ? { 'CE-T': ce, 'PE-T': pe } : null;
-    const cfg: any = { type: 'MomentumAtFixedTimeStrategy', userId, times: [slotA], maxInvestment: 100000, target: 3, stopLoss: 'none', entryTimeoutMinutes: 5, brokers: ['kite'] };
+    const cfg: any = { type: 'MomentumAtFixedTimeStrategy', userId, times: [slotA], maxInvestment: 100000, target: 3, completeStop: 'none', entryTimeoutMinutes: 5, brokers: ['kite'] };
     const s = make(cfg);
     await s.processNiftyQuote({ ltp: refLtp, prevClose: 22000 });
     cfg.times = [slotA, slotB];
@@ -109,7 +109,7 @@ async function runTwoSlots(userId: string, refLtp: number, ltp: number, ce: { tb
 
     console.log('  first slot of the day');
     calls = [];
-    const cfgFirst: any = { type: 'MomentumAtFixedTimeStrategy', userId: 'MAT-first', times: [slotA], maxInvestment: 100000, target: 3, stopLoss: 'none', brokers: ['kite'] };
+    const cfgFirst: any = { type: 'MomentumAtFixedTimeStrategy', userId: 'MAT-first', times: [slotA], maxInvestment: 100000, target: 3, completeStop: 'none', brokers: ['kite'] };
     depth = { 'CE-T': { tbq: 900, tsq: 100 }, 'PE-T': { tbq: 300, tsq: 200 } };
     const first = make(cfgFirst);
     await first.processNiftyQuote({ ltp: 22010, prevClose: 21000 });
@@ -156,7 +156,7 @@ async function runTwoSlots(userId: string, refLtp: number, ltp: number, ce: { tb
 
     console.log('  restart keeps a stop-protected leg watched');
     s = await runTwoSlots('MAT-restart', 22000, 22010, { tbq: 900, tsq: 100 }, { tbq: 300, tsq: 200 });
-    s.cfg().stopLoss = '25%';
+    s.cfg().completeStop = '25%';
     await s.updateTrade(fill('NIFTY22050CE', 'Buy', 975, 100));
     s.legs()[0].stop = 75; // a self-managed stop (no broker-side protection): the tick watch must survive a restart
     s.save();
@@ -168,14 +168,14 @@ async function runTwoSlots(userId: string, refLtp: number, ltp: number, ce: { tb
     console.log('  30% stop is sent with the target');
     s = await runTwoSlots('MAT-stop30', 22000, 22010, { tbq: 900, tsq: 100 }, { tbq: 300, tsq: 200 });
     s.cfg().target = 5;
-    s.cfg().stopLoss = '30%';
+    s.cfg().completeStop = '30%';
     calls = [];
     await s.updateTrade(fill('NIFTY22050CE', 'Buy', 975, 100));
     const prot = last('attachProtection');
     assert(!!prot && prot.args[1].targetPrice === 105 && prot.args[1].stopLossPrice === 70, `fill 100: target 105 and a 30% stop at 70 go in together (got ${prot?.args[1].targetPrice} / ${prot?.args[1].stopLossPrice})`);
 
     console.log('  no-gain timeout');
-    const ngCfg = (id: string, extra: any = {}) => ({ type: 'MomentumAtFixedTimeStrategy', userId: id, times: [slotA], maxInvestment: 100000, target: 3, stopLoss: 'none', entryTimeoutMinutes: 5, brokers: ['kite'], noGainTimeoutMinutes: 30, ...extra });
+    const ngCfg = (id: string, extra: any = {}) => ({ type: 'MomentumAtFixedTimeStrategy', userId: id, times: [slotA], maxInvestment: 100000, target: 3, completeStop: 'none', entryTimeoutMinutes: 5, brokers: ['kite'], noGainTimeoutMinutes: 30, ...extra });
     const filledLeg = async (id: string, extra: any = {}, minutesOld = 31) => {
         calls = [];
         depth = { 'CE-T': { tbq: 900, tsq: 100 }, 'PE-T': { tbq: 300, tsq: 200 } };
@@ -260,7 +260,7 @@ async function runTwoSlots(userId: string, refLtp: number, ltp: number, ce: { tb
     optionLtp = 100;
 
     console.log('  config validation of noGainTimeoutMinutes');
-    const baseCfg = (extra: any) => ({ settings: { target: 10, stopLoss: 'none', eodCloseTime: '15:50' }, strategies: [{ type: 'MomentumAtFixedTimeStrategy', enabled: true, userId: 'MAT-v', times: ['10:10'], maxInvestment: 50000, minMovePoints: 10, target: 5, stopLoss: '30%', index: 'NIFTY', brokers: ['kite'], ...extra }] });
+    const baseCfg = (extra: any) => ({ settings: { target: 10, completeStop: 'none', eodCloseTime: '15:50' }, strategies: [{ type: 'MomentumAtFixedTimeStrategy', enabled: true, userId: 'MAT-v', times: ['10:10'], maxInvestment: 50000, minMovePoints: 10, target: 5, completeStop: '30%', index: 'NIFTY', brokers: ['kite'], ...extra }] });
     // The validator skips disabled blocks by design (a stale value in a block that is not running must not stop startup), so test an enabled one.
     const errs = (extra: any) => validateConfigFile(baseCfg(extra)).filter((e: string) => e.includes('noGainTimeoutMinutes'));
     assert(errs({ noGainTimeoutMinutes: 30 }).length === 0, '30 is accepted');
@@ -272,7 +272,7 @@ async function runTwoSlots(userId: string, refLtp: number, ltp: number, ce: { tb
 
     console.log('  disabled strategy');
     calls = [];
-    const off = make({ type: 'MomentumAtFixedTimeStrategy', userId: 'MAT-off', times: [slotA], maxInvestment: 100000, target: 3, stopLoss: 'none', brokers: ['kite'] });
+    const off = make({ type: 'MomentumAtFixedTimeStrategy', userId: 'MAT-off', times: [slotA], maxInvestment: 100000, target: 3, completeStop: 'none', brokers: ['kite'] });
     off.enabled = false;
     depth = { 'CE-T': { tbq: 900, tsq: 100 }, 'PE-T': { tbq: 300, tsq: 200 } };
     await off.processNiftyQuote({ ltp: 22010, prevClose: 22000 });

@@ -693,17 +693,34 @@ class Kite {
         lastPrice = roundToTick(lastPrice);
         Kite.assertGttPrices(stopLossPrice, lastPrice, targetPrice);
         Log.log(`[Kite] Modifying GTT ${triggerId} for ${tradingSymbol}: stopLoss=${stopLossPrice} target=${targetPrice}`);
-        await runOrderWrite('kite', `modifyGTT ${triggerId}`, () => this.kc.modifyGTT(triggerId, {
-            trigger_type: 'two-leg',
-            tradingsymbol: tradingSymbol,
-            exchange,
-            last_price: lastPrice,
-            trigger_values: [stopLossPrice, targetPrice],
-            orders: [
-                { transaction_type: 'SELL', quantity, order_type: 'LIMIT', product: 'NRML', price: stopLimitAtTrigger ? stopLossPrice : stopLimitPrice(stopLossPrice) },
-                { transaction_type: 'SELL', quantity, order_type: 'LIMIT', product: 'NRML', price: targetPrice },
-            ],
-        }));
+        const orders = [
+            { transaction_type: 'SELL' as const, quantity, order_type: 'LIMIT' as const, product: 'NRML' as const, price: stopLimitAtTrigger ? stopLossPrice : stopLimitPrice(stopLossPrice) },
+            { transaction_type: 'SELL' as const, quantity, order_type: 'LIMIT' as const, product: 'NRML' as const, price: targetPrice },
+        ];
+        try {
+            await runOrderWrite('kite', `modifyGTT ${triggerId}`, () => this.kc.modifyGTT(triggerId, {
+                trigger_type: 'two-leg',
+                tradingsymbol: tradingSymbol,
+                exchange,
+                last_price: lastPrice,
+                trigger_values: [stopLossPrice, targetPrice],
+                orders,
+            }));
+        } catch (e: any) {
+            // Kite refuses a modify that changes nothing (live 2026-12-10 12:25:23, split GTTs re-attached at the same levels). That is a success
+            // only when the GTT book shows the live GTT already as asked, quantities included; anything else stays a failure.
+            if (!/no changes detected/i.test(String(e?.message)) || !(await this.gttAlreadyAs(triggerId, [stopLossPrice, targetPrice], orders))) throw e;
+            Log.log(`[Kite] GTT ${triggerId} for ${tradingSymbol} already has these levels and quantity - nothing to modify`);
+        }
+    }
+
+    private async gttAlreadyAs(triggerId: number, triggers: number[], orders: { quantity: number; price: number }[]): Promise<boolean> {
+        let gtt: any;
+        try { gtt = (await this.getGTTs()).find((g) => g.id === triggerId); } catch { return false; }
+        const same = (a: unknown, b: number) => Math.abs(Number(a) - b) < 0.001;
+        const values = gtt?.condition?.trigger_values;
+        return gtt?.status === 'active' && values?.length === triggers.length && triggers.every((t, i) => same(values[i], t))
+            && gtt.orders?.length === orders.length && orders.every((o, i) => same(gtt.orders[i].quantity, o.quantity) && same(gtt.orders[i].price, o.price));
     }
 
     // Cancels a plain (non-GTT) order, e.g. a resting root-refill LIMIT buy

@@ -15,7 +15,7 @@ import { isPastTime } from '../util/marketHours';
 //   Breakout: BreakoutData.from(c1, c2) - c2 closes above its open and above c1's high = call; below its open and below c1's low = put.
 //   Entry:    when a candle closes and BOTH agree: one limit buy per broker of the ATM option (call = CE, put = PE) at the central order price (best bid, rounded down),
 //             `quantity` units (config), next-week expiry. Otherwise nothing.
-//   Exit:     target / stopLoss (block or settings), else the EOD close - see CandleEntryStrategy.
+//   Exit:     target / completeStop (block or settings), else the EOD close - see CandleEntryStrategy.
 // One position at a time. A candle is evaluated once (persisted key), so a restart never re-fires it.
 //
 // History: the 50 EMA needs 50 closed candles. At the first tick of the day the previous days' candles come from Yahoo Finance (^NSEI, one call
@@ -28,7 +28,7 @@ import { isPastTime } from '../util/marketHours';
 //
 // Config (config.yml):
 //   quantity: 65            - per broker, whole lots
-//   target: 20 / stopLoss: 12 - exit rules (block or settings)
+//   target: 20 / completeStop: 12 - exit rules (block or settings)
 //   lastEntryTime: '15:00'  - no entry at or after this time (default 15:00)
 //   index: NIFTY, brokers: [kite]
 const BUCKET_SECONDS = 900;

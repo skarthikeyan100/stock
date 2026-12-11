@@ -12,13 +12,13 @@ import ScaledHedgeBase from './ScaledHedgeBase';
 // (`hedgeStepPoints`, ContinuousHedgeBase.targetOf / stopDistance), not by quantity.
 // ScaledHedgedStrategy: derived from SimpleContinuousStrategy (a separate class, SimpleContinuousStrategy is unchanged apart from rule E). Differences:
 //   A. The root buys `initialQuantity` (e.g. 65), never the whole maxInvestment (onePositionPerSide no longer sizes the root).
-//   B. A hedge buys initialQuantity x (hedge level + 1) (level 1 = 2x, level 2 = 3x; level = floor(fall / priceDiff), min 1; 2026-12-09, was the continuous initialQuantity + fall / priceDiff * initialQuantity), floored to whole lots (never below
-//      initialQuantity): a CE that fell by priceDiff gets a PE of 2 x initialQuantity (65 + 10/10 x 65 = 130). A hedge opened by a target
+//   B. A hedge buys initialQuantity x (hedge level + 1) (level 1 = 2x, level 2 = 3x; level = floor(fall / stop), min 1; 2026-12-09, was the continuous initialQuantity + fall / stop * initialQuantity), floored to whole lots (never below
+//      initialQuantity): a CE that fell by stop gets a PE of 2 x initialQuantity (65 + 10/10 x 65 = 130). A hedge opened by a target
 //      fill (the leg is at or above its entry) buys initialQuantity.
-//   C. NO double-up. Instead, when a leg falls by priceDiff the OPPOSITE option is bought again (a hedge leg that falls buys the CE again).
+//   C. NO double-up. Instead, when a leg falls by stop the OPPOSITE option is bought again (a hedge leg that falls buys the CE again).
 //   D. Only ONE CE contract and ONE PE contract are used per cycle: the root's contract and the contract of the first hedge (ATM at that time).
 //      Every later buy of a right uses that same contract: if its leg is open NOTHING is bought (no add; one leg per contract per cycle, the
-//      resting sell stays at the original average + priceDiff, nothing is re-armed; user's rule 2026-11-17); if it is closed a new leg opens.
+//      resting sell stays at the original average + target, nothing is re-armed; user's rule 2026-11-17); if it is closed a new leg opens.
 //   F. maxInvestment is honoured by EVERY buy (root, hedge, add): a buy is cut to the whole lots that still fit under the cap (cost basis of the open
 //      legs + the new buy at the contract's latest price), or skipped (held back and retried) when not even one lot fits.
 //   G. A same-direction re-buy (after a target fill) is skipped when that contract already has an open leg.
@@ -30,16 +30,16 @@ import ScaledHedgeBase from './ScaledHedgeBase';
 // the code win: the root is `initialQuantity` (item 1's onePositionPerSide sizing is gone), item 5's double-up add no longer happens (a hedge's
 // profitable sell does not add to the parent), maxInvestment gates EVERY buy (item 6), and `onePositionPerSide` is ignored (item 7's first mode:
 // one open leg per right is always enforced).
-// ScaledHedgedStrategy (config keys: initialQuantity, maxInvestment, priceDiff, plus enabled/brokers):
+// ScaledHedgedStrategy (config keys: initialQuantity, maxInvestment, target, stop, plus enabled/brokers):
 //   1. PCR gives the direction of the ROOT entry (PCR > 1 -> PE, else CE), `initialQuantity` at market. There is ONE root per day;
 //      every later order is a hedge or a double-up. With `onePositionPerSide: true` `initialQuantity` is IGNORED: the root buys as many whole
 //      lots as the free part of `maxInvestment` pays for at the picked premium (capped at the NIFTY freeze quantity).
-//   2. Right after the fill a resting limit sell is placed at entry + priceDiff.
+//   2. Right after the fill a resting limit sell is placed at entry + target.
 //   3. A hedge buys the opposite option, sized as in B, and has its own resting sell; the chain is unlimited.
 //   4. There is no stop loss: a leg ends only through its resting sell (or the EOD close).
 //   5. When a hedge leg's sell fills at a profit and the leg that caused it (its parent) is still open, the parent is doubled ONCE
 //      per leg (the same contract is bought again for the parent's quantity, its resting sell is re-placed for the new total at the
-//      new average + priceDiff). maxInvestment does not gate it (2026-11-11).
+//      new average + target). maxInvestment does not gate it (2026-11-11).
 //   5b. `maxProfit` (REQUIRED, rupees, per broker, no default in code): when the day's realized + unrealized P&L of this broker's legs, CE and PE
 //      together, reaches it, every open leg is closed and the strategy stays idle for the rest of the day until reset() (persisted in the state file). The
 //      total is measured from the start of counting (first load of a state file without the fields, or reset()), not from the morning: a leg
@@ -84,14 +84,15 @@ export default class ScaledHedgedStrategy extends ScaledHedgeBase {
         if (this.exits.awaiting(leg)) return; // an exit sell is out: nothing else until its fill is booked
         const why = this.exitReason(leg, quote.ltp);
         if (why) { await this.exits.run(this.exitHost(), leg, why); return; }
+        if (leg.reprice) await this.repriceSell(leg);
         // A leg whose sell never got placed (placement failed, or a restart found none resting) is retried.
         if (leg.sellQty === 0 && !this.busy.has(leg.id) && Date.now() - (this.lastSellAttempt.get(leg.id) ?? 0) > SELL_RETRY_MS && this.brokerRetry.due(`sell:${leg.id}`)) {
             await this.placeSell(leg);
         } else if ((leg.sellShortfall ?? 0) > 0 && leg.sellQty > 0 && !this.busy.has(leg.id) && Date.now() - (this.lastSellAttempt.get(leg.id) ?? 0) > SELL_RETRY_MS && this.brokerRetry.due(`sell:${leg.id}`)) {
             await this.placeShortfall(leg);
         }
-        if (leg.status === 'open' && !this.hedging.has(leg.id) && !leg.pendingHedge && quote.ltp <= leg.entry - this.priceDiff() && this.needsHedge(leg)) {
-            // Down priceDiff with no live opposite leg (SimpleContinuousStrategy's rule).
+        if (leg.status === 'open' && !this.hedging.has(leg.id) && !leg.pendingHedge && quote.ltp <= leg.entry - this.stopGap() && this.needsHedge(leg)) {
+            // Down `stop` with no live opposite leg (SimpleContinuousStrategy's rule).
             const reason = leg.hedged ? 'no open opposite leg' : 'adverse move';
             leg.hedged = false;
             await this.hedge(leg, reason);
@@ -128,6 +129,7 @@ export default class ScaledHedgedStrategy extends ScaledHedgeBase {
         leg.hedged = true; // synchronous, before any await: a second tick must not buy a second hedge
         if (this.onePerSide()) this.pendingSides.add(right); // same synchronous section as the sideBlocked check above
         this.hedging.add(leg.id);
+        leg.levelReset = undefined;
         this.save();
         try {
             const ops = brokerLegOps(() => this.cfg()?.broker);
@@ -138,7 +140,8 @@ export default class ScaledHedgedStrategy extends ScaledHedgeBase {
             this.setPair({ ...(this.state.pair ?? {}), [right]: { tradingSymbol: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, premium: contract.premium } });
             this.save();
             // 2026-12-09: with an opposite leg open the buy is a hedge: initialQuantity x (step + 1); with none open it is initialQuantity.
-            const wanted = this.openLegs().some((l) => l.right === opposite(right)) ? this.hedgeQuantity(leg, level) : Number(this.cfg()?.initialQuantity);
+            // The first hedge after a completeStop restart is the ladder quantity (initialQuantity); later ones follow the level formula again.
+            const wanted = leg.ladderQty ?? (this.openLegs().some((l) => l.right === opposite(right)) ? this.hedgeQuantity(leg, level) : Number(this.cfg()?.initialQuantity));
             const hedgeQty = this.capQuantity(wanted, contract);
             if (hedgeQty <= 0) {
                 // Scaled (F): not even one lot fits under maxInvestment: held back, retried (own ticks / Nifty ticks) when room appears.
@@ -211,6 +214,12 @@ export default class ScaledHedgedStrategy extends ScaledHedgeBase {
             this.pendingSides.delete(right);
             this.hedging.delete(leg.id);
         }
+    }
+
+
+    // ScaledHedged sizes from the level (hedgeQuantity): only the first hedge after a restart of the steps is fixed.
+    protected ladderAfter(_bought: number): number | undefined {
+        return undefined;
     }
 
 

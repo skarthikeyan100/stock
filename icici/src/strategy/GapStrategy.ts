@@ -253,8 +253,8 @@ export default class GapStrategy extends Strategy {
                 niftyLtp: quote.ltp,
                 right,
                 quantity: config.quantity,
-                targetPoints: config.targetPrice,
-                stopLossPoints: config.stopLossPrice,
+                target: config.target,
+                completeStop: config.completeStop,
             });
             this.contract!.contract = trade.tsym;
             this.contract!.token = trade.token;

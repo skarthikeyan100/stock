@@ -18,7 +18,7 @@ import { ExBroker, ExState, MAX_ENTRY_RETRIES, PENDING_MAX_AGE_MS, Right, atmStr
 // trigger instead of PCR + order-book surplus: when the block's index (NIFTY or SENSEX) moves by more than `rocThreshold` index points over the last
 // `rocSeconds` seconds, buy the ATM option of the move's direction (up CE, down PE) at the best bid. After any exit (target, stop, lock) the next
 // entry needs a fresh trigger measured only on ticks after that exit. The stop is a plain stop (no signal gate). Config: rocSeconds, rocThreshold,
-// maxInvestment, target, stopLoss, driftPoints, index (NIFTY | SENSEX), brokers. The tick history is in memory: after a restart a trigger needs rocSeconds of fresh ticks.
+// maxInvestment, target, completeStop, driftPoints, index (NIFTY | SENSEX), brokers. The tick history is in memory: after a restart a trigger needs rocSeconds of fresh ticks.
 const SIGNAL_CHECK_MS = 0; // the rate-of-change signal is cheap: read on every tick
 const HARD_STOP_MULTIPLE = 2;
 const ADOPT_CHECK_MS = 60_000; // how often an unknown-outcome entry is looked for at the broker
@@ -105,15 +105,15 @@ export default class ExpiryRocStrategy extends LimitEntryStrategy {
     // ---- exits (target AND stop, from this block or settings; same rules as the other limit-entry strategies) ----
 
     protected exitRules(): ExitRules {
-        return exitRulesFrom(this.setting('target'), this.setting('stopLoss'), this.logTag);
+        return exitRulesFrom(this.setting('target'), this.setting('completeStop'), this.logTag);
     }
 
     private exitFor(avg: number): { target: number; stop: number } {
         const rules = this.exitRules();
-        if (!rules.target || !rules.stop) throw new Error('target and stopLoss must both be set (not none) for this strategy');
+        if (!rules.target || !rules.stop) throw new Error('target and completeStop must both be set (not none) for this strategy');
         const target = roundToTick(avg + exitDistance(rules.target, avg));
         const stopDist = exitDistance(rules.stop, avg);
-        if (avg - stopDist <= 0) throw new Error(`stopLoss of ${stopDist} points is not below zero for a fill of ${avg}`);
+        if (avg - stopDist <= 0) throw new Error(`completeStop of ${stopDist} points is not below zero for a fill of ${avg}`);
         return { target, stop: Math.max(roundToTick(avg - stopDist), 0.05) };
     }
 
@@ -175,7 +175,7 @@ export default class ExpiryRocStrategy extends LimitEntryStrategy {
         }
     }
 
-    // The stop is a limit sell at the calculated stop price (average entry - stopLoss), never priced from the market (util/calculatedStop.ts).
+    // The stop is a limit sell at the calculated stop price (average entry - completeStop), never priced from the market (util/calculatedStop.ts).
     protected stopRestsAtPrice(): boolean { return true; }
 
     // A stop sell already resting for this leg (placed by the order side, or before a reset / re-enable) is taken over as the leg's exit: no
@@ -474,7 +474,7 @@ export default class ExpiryRocStrategy extends LimitEntryStrategy {
         if (this.pastEntryWindow()) return drop('the end-of-day close has passed');
         try {
             const rules = this.exitRules();
-            if (!rules.target || !rules.stop) return drop('target and stopLoss must both be set (not none)', true);
+            if (!rules.target || !rules.stop) return drop('target and completeStop must both be set (not none)', true);
         } catch (e: any) { return drop(String(e?.message ?? e), true); }
         if (await isGlobalMaxProfitLatched(this.userId, normalizeBrokerName(broker))) return drop(`the global max profit is hit today on ${broker}`);
         if (b.pending !== p || this.legBusy(broker) || this.placingNext) return; // changed while awaiting

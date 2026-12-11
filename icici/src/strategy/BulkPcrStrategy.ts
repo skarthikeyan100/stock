@@ -206,7 +206,7 @@ interface BrokerPosition {
     // Hedge trail exit (config hedgeTrailDistance). trail = persisted peak/armed state of the current cycle;
     // exitLimitPrice is set once the trail has fired and a limit exit is resting (undefined = nothing resting yet).
     trail?: { peak: number; armed: boolean };
-    // Trail parameters fixed when this cycle's exit was set up (hedgeTrailDistance / ceil(slDistance/2) then). Their
+    // Trail parameters fixed when this cycle's exit was set up (hedgeTrailDistance / ceil(stop/2) then). Their
     // presence is what makes the slot a trailing one, so a later config change cannot flip a live hedge between a
     // resting sell and the trail (double sell, or no sell at all).
     trailDistance?: number;
@@ -315,7 +315,7 @@ function isStillWithinSameTradingSession(epochMs: number): boolean {
 // has filled. Each broker's exit sell is placed the same way via
 // squareOffLimitChunked/chunkedSquareOffLimit, as soon as that broker's own
 // buy resolves (see placeExitSell below) - as a resting LIMIT sell at that
-// broker's own (entryAvg + targetPoints) price, NOT a market order. A blind
+// broker's own (entryAvg + target) price, NOT a market order. A blind
 // market square-off is what caused the 2026-09-22 loss above (a single
 // bad/stale tick falsely read as "target hit" sold straight into a loss,
 // since a market order has no price floor); a resting LIMIT order can only
@@ -404,8 +404,9 @@ export default class BulkPcrStrategy extends Strategy {
         return this.cfg().index as 'NIFTY' | 'SENSEX'; // validated at config load (validateConfigFile)
     }
 
-    private slDistance(): number {
-        return this.cfg().slDistance;
+    // stop (points): NOT an exit. The adverse move of a lone slot that opens the opposite side.
+    private stopGap(): number {
+        return this.cfg().stop;
     }
 
     // Config `driftCancelPoints` (default 10, 0 = off): how far price may run from a limit order of ours before the strategy acts. One key
@@ -417,7 +418,7 @@ export default class BulkPcrStrategy extends Strategy {
     }
 
     // Hedge trail exit (docs/status/scope.md): config `hedgeTrailDistance` (points below the peak). Unset / 0 = off, and the hedge
-    // keeps its fixed targetPoints resting sell exactly as before.
+    // keeps its fixed target resting sell exactly as before.
     private hedgeTrailDistance(): number {
         const n = Number(this.cfg().hedgeTrailDistance);
         return Number.isFinite(n) && n > 0 ? n : 0;
@@ -430,10 +431,10 @@ export default class BulkPcrStrategy extends Strategy {
     }
 
     // Target of a trailing hedge: hedgeTargetFraction (default half) of the points the opposite leg is below its entry, rounded up
-    // (CE bought 100, at 90 -> 5; at 80 -> 10 with the default). Falls back to slDistance when that leg's price is unknown. It arms the trail.
+    // (CE bought 100, at 90 -> 5; at 80 -> 10 with the default). Falls back to stop when that leg's price is unknown. It arms the trail.
     private hedgeTarget(pos?: BrokerPosition): number {
         const adverse = pos?.hedgeAdverse;
-        return Math.ceil((adverse !== undefined && adverse > 0 ? adverse : this.slDistance()) * this.hedgeTargetFraction());
+        return Math.ceil((adverse !== undefined && adverse > 0 ? adverse : this.stopGap()) * this.hedgeTargetFraction());
     }
 
     // How far the broker's other open leg is below its entry right now (0 when unknown or not below).
@@ -448,9 +449,9 @@ export default class BulkPcrStrategy extends Strategy {
         return pos.hedge === true && isPairBroker(pos.broker) && (pos.trailDistance ?? 0) > 0;
     }
 
-    // Points above entry the slot's exit is anchored to: the trailing hedge's target, else the fixed targetPoints.
+    // Points above entry the slot's exit is anchored to: the trailing hedge's target, else the fixed target.
     private targetPointsFor(pos: BrokerPosition): number {
-        return this.isTrailSlot(pos) ? pos.trailTarget ?? this.hedgeTarget(pos) : this.cfg().targetPoints;
+        return this.isTrailSlot(pos) ? pos.trailTarget ?? this.hedgeTarget(pos) : this.cfg().target;
     }
 
     // One TrailStop per slot (never shared), restored from the persisted peak the first time it is needed.
@@ -1272,7 +1273,7 @@ export default class BulkPcrStrategy extends Strategy {
 
         // entryAvg is a multi-chunk weighted average (buyChunked's
         // filledValue/filledQty) and essentially never lands on an exact
-        // multiple of NFO's 0.05 tick size, so entryAvg + targetPoints must
+        // multiple of NFO's 0.05 tick size, so entryAvg + target must
         // be rounded before it's used as an order price - confirmed live
         // 2026-09-23: an unrounded price was REJECTED by Kite on all 8
         // resting sell chunks, leaving the full position with no exit order
@@ -1338,7 +1339,7 @@ export default class BulkPcrStrategy extends Strategy {
             });
             Log.log(`[BulkPcrStrategy] [${broker}] Limit sell chunks resting for ${pos.heldTsym} @ ${targetPrice} - waiting for fills`);
             // Watch the held token so its option ticks reach processOptionQuote - a pair slot needs
-            // them for the slDistance check that opens the opposite side (tokenRouter only routes
+            // them for the stop-distance check that opens the opposite side (tokenRouter only routes
             // ticks for watched/registered tokens).
             this.watchSlot(pos);
         } catch (e) {
@@ -1503,7 +1504,7 @@ export default class BulkPcrStrategy extends Strategy {
     }
 
     // Momentum-only tick consumer PLUS every pair slot's own token - a pair slot is ticked
-    // so processOptionQuote can observe the slDistance adverse move that opens its opposite side.
+    // so processOptionQuote can observe the `stop` adverse move that opens its opposite side.
     canHandleOptionQuote(quote: OptionQuote): boolean {
         const token = String(quote.token);
         if (this.momentum.isTracking(token)) return true;
@@ -1511,7 +1512,7 @@ export default class BulkPcrStrategy extends Strategy {
     }
 
     // The opposite-direction pair (see the file header), run independently by each pair broker:
-    // at most one slot per side per broker. A lone slot that falls slDistance below its entry opens
+    // at most one slot per side per broker. A lone slot that falls `stop` below its entry opens
     // that broker's opposite side, once. From then on each side re-buys its own side the moment its
     // +2 sell fills, while the other side is still active - so each broker never has more than two
     // open trades, one per direction. All brokers hold the same ATM token, so one tick is offered
@@ -1610,19 +1611,19 @@ export default class BulkPcrStrategy extends Strategy {
     }
 
     // Why the opposite side should open now, or null. Two rules, either one is enough:
-    //  - points: the slot is slDistance below its entry (the original rule);
+    //  - points: the slot is `stop` below its entry (the original rule);
     //  - rupees: its open loss reached hedgeAtPercentOfStop % of its own rupee loss stop. The stop is in rupees but the hedge was
     //    only in points, and with quantity sized as cap / premium the stop works out to about 10% of the premium in points (9 at a
     //    91 premium), so below ~100 the stop always fired before a 10-point hedge could open (live 2026-10-29).
     private hedgeRule(slot: BrokerPosition, ltp: number): 'points' | 'rupees' | null {
-        if (ltp <= slot.entryAvg - this.slDistance()) return 'points';
+        if (ltp <= slot.entryAvg - this.stopGap()) return 'points';
         const pct = Number(this.cfg().hedgeAtPercentOfStop ?? 50);
         const stop = this.lossStopRupees(slot.broker);
         if (!(pct > 0) || stop === null) return null;
         return this.slotUnrealized(slot) <= -(pct / 100) * stop ? 'rupees' : null;
     }
 
-    // Opens the opposite side against a lone slot that moved slDistance against its entry. Sized to
+    // Opens the opposite side against a lone slot that moved `stop` against its entry. Sized to
     // the lone slot's still-open quantity. The lone slot's own +2 sell is never cancelled.
     private async openOppositeSide(slot: BrokerPosition, rule: 'points' | 'rupees' = 'points'): Promise<void> {
         if (this.isBrokerStopped(slot.broker)) return;
@@ -1638,7 +1639,7 @@ export default class BulkPcrStrategy extends Strategy {
             entryAvg: 0, targetQuantity: 0, soldQty: 0, soldValue: 0, entryQuantity: remaining, hedge: true,
         });
         const stopRupees = this.lossStopRupees(slot.broker);
-        Log.log(`[BulkPcrStrategy] [${slot.broker}] ${slot.heldTsym} ${rule === 'points' ? `is ${this.slDistance()} points below its entry ${slot.entryAvg}` : `open loss ${Math.round(-this.slotUnrealized(slot))} reached hedgeAtPercentOfStop=${this.cfg().hedgeAtPercentOfStop ?? 50}% of its ${Math.round(stopRupees ?? 0)} stop (entry ${slot.entryAvg})`} - opening ${right} qty=${remaining} against it`);
+        Log.log(`[BulkPcrStrategy] [${slot.broker}] ${slot.heldTsym} ${rule === 'points' ? `is ${this.stopGap()} points below its entry ${slot.entryAvg}` : `open loss ${Math.round(-this.slotUnrealized(slot))} reached hedgeAtPercentOfStop=${this.cfg().hedgeAtPercentOfStop ?? 50}% of its ${Math.round(stopRupees ?? 0)} stop (entry ${slot.entryAvg})`} - opening ${right} qty=${remaining} against it`);
         await this.buyAndExit(key);
     }
 
@@ -2896,7 +2897,7 @@ export default class BulkPcrStrategy extends Strategy {
                 // Same reason placeExitSellAtTargetPrice does this on its own success
                 // path - ticks must reach processOptionQuote regardless of which path
                 // confirmed the exit is in place, or the opposite-side hedge trigger can
-                // never evaluate even once price has already moved past slDistance.
+                // never evaluate even once price has already moved past `stop`.
                 this.watchSlot(pos);
                 Log.log(`[BulkPcrStrategy] [${broker}] reconcile: found an already-resting exit sell for ${brokerTrade.tsym} (qty=${alreadyResting}) - resuming fill watch instead of placing a duplicate`);
                 continue;

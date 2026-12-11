@@ -150,7 +150,7 @@ export abstract class LimitEntryStrategy extends Strategy {
     // broker's entry refused). Nothing by default; RecommendationStrategy disables its block in config.yml here.
     protected async onCycleEnded(): Promise<void> {}
     // Minutes an entry may stay open before it is cancelled: settings.entryTimeoutMinutes is the global, a block's own entryTimeoutMinutes
-    // overrides it (same lookup as target / stopLoss). 0 / unset = no timeout. RecommendationStrategy returns 0 (it logs instead, below).
+    // overrides it (same lookup as target / completeStop). 0 / unset = no timeout. RecommendationStrategy returns 0 (it logs instead, below).
     protected entryTimeoutMinutes(): number {
         return Number(this.setting('entryTimeoutMinutes'));
     }
@@ -1133,7 +1133,7 @@ export abstract class LimitEntryStrategy extends Strategy {
     }
 
     private async entryComplete(leg: Leg): Promise<void> {
-        if (leg.exit || leg.closing || leg.exitRetryAt === -1) return;
+        if (leg.exit || leg.closing || leg.exitRetryAt === -1 || this.toppingUp.has(leg)) return;
         leg.exitRetryAt = -1; // placement in flight: housekeeping must not start a second one
         await this.tryPlaceExit(leg);
     }
@@ -1157,7 +1157,8 @@ export abstract class LimitEntryStrategy extends Strategy {
     }
 
     private exitDue(leg: Leg, now: number): boolean {
-        if (leg.exitRetryAt === -1 || leg.exitRetryAt === Number.MAX_SAFE_INTEGER) return false;
+        // A top-up that replaces the exit clears leg.exit while it runs: a second placement beside it would attach twice (live 2026-12-10 12:25:23).
+        if (this.toppingUp.has(leg) || leg.exitRetryAt === -1 || leg.exitRetryAt === Number.MAX_SAFE_INTEGER) return false;
         const key = `exit:${leg.broker}|${leg.tsym}`;
         return this.retry.failures(key) > 0 ? this.retry.due(key) : (leg.exitRetryAt ?? 0) <= now;
     }

@@ -47,7 +47,7 @@ let clock = 1_700_000_000_000;
 Date.now = () => clock;
 const files: string[] = [];
 function make(userId: string, extra: any = {}): any {
-    const cfg: any = { type: 'ExpiryRocStrategy', userId, right: 'CE', rocSeconds: 60, rocThreshold: 8, maxInvestment: 13000, target: 10, stopLoss: 10, driftPoints: 10, brokers: ['kite'], index: 'NIFTY', ...extra };
+    const cfg: any = { type: 'ExpiryRocStrategy', userId, right: 'CE', rocSeconds: 60, rocThreshold: 8, maxInvestment: 13000, target: 10, completeStop: 10, driftPoints: 10, brokers: ['kite'], index: 'NIFTY', ...extra };
     const s: any = new ExpiryRocStrategy(userId);
     s.enabled = true;
     s.isTimeInRange = () => true;

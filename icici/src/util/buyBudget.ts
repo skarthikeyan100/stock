@@ -4,13 +4,18 @@
 import Log from './Log';
 import { lotSizeOfTsym } from './realizedReconcile';
 
+const OVER_BUDGET = 'left under maxInvestment';
+
+// Was a buy refused by fitToBudget? Read from the message: the order IPC carries no error fields.
+export const isOverBudget = (e: unknown): boolean => String((e as any)?.message ?? e).includes(OVER_BUDGET);
+
 export function fitToBudget(tsym: string, quantity: number, price: number, maxCost?: number): number {
     if (maxCost == null || !Number.isFinite(maxCost)) return quantity;
     const lot = lotSizeOfTsym(tsym);
     const lots = price > 0 ? Math.max(0, Math.floor((maxCost + 1e-6) / (price * lot))) : 0;
     const fitted = Math.min(quantity, lots * lot);
     if (fitted <= 0) {
-        throw Object.assign(new Error(`buy of ${tsym} not placed: one lot (${lot}) at ${price} does not fit in the ${Math.floor(maxCost)} left under maxInvestment`), { orderNotPlaced: true, overBudget: true });
+        throw Object.assign(new Error(`buy of ${tsym} not placed: one lot (${lot}) at ${price} does not fit in the ${Math.floor(maxCost)} ${OVER_BUDGET}`), { orderNotPlaced: true, overBudget: true });
     }
     if (fitted < quantity) Log.log(`[order] buy of ${tsym} cut ${quantity} -> ${fitted}: ${quantity} at the order price ${price} would cost more than the ${Math.floor(maxCost)} left under maxInvestment`);
     return fitted;

@@ -48,7 +48,7 @@ const tripSells = () => calls.filter((c) => c.fn === 'chunkedSquareOffLimit' && 
 
 let n = 0;
 function make(Cls: any, cap = 5000) {
-    const cfg: any = { type: Cls.name, userId: `RCV-${++n}`, initialQuantity: 65, maxInvestment: 900000, priceDiff: 10, maxProfit: cap, brokers: ['kite'], broker: 'kite' };
+    const cfg: any = { type: Cls.name, userId: `RCV-${++n}`, initialQuantity: 65, maxInvestment: 900000, target: 10, stop: 10, maxProfit: cap, brokers: ['kite'], broker: 'kite' };
     const s: any = new Cls(cfg.userId);
     s.enabled = true; s.stateLoaded = true;
     s.cfg = () => cfg;

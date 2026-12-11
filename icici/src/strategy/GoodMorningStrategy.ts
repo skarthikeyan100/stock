@@ -233,8 +233,8 @@ export default class GoodMorningStrategy extends Strategy {
                 niftyLtp,
                 right: direction,
                 quantity: config.quantity,
-                targetPoints: config.targetPoints,
-                stopLossPoints: config.stopLossPoints,
+                target: config.target,
+                completeStop: config.completeStop,
             });
 
             this.entered = true;

@@ -125,7 +125,7 @@ async function main() {
     const handler = layer.route.stack[layer.route.stack.length - 1].handle;
     const reply: any = {};
     const res: any = { status: (c: number) => { reply.status = c; return res; }, json: (b: any) => { reply.body = b; return res; }, sendStatus: (c: number) => { reply.status = c; return res; } };
-    await handler({ body: { token: 'x', targetPoints: 0, stopLossPoints: 1 }, headers: {}, query: {} }, res);
+    await handler({ body: { token: 'x', target: 0, completeStop: 1 }, headers: {}, query: {} }, res);
     await sleep(50);
     assert(reply.status === 409 && /sell at once/.test(reply.body?.error ?? ''), `the reason reaches the page (${reply.status} ${JSON.stringify(reply.body)})`);
     process.exit(process.exitCode ?? 0);

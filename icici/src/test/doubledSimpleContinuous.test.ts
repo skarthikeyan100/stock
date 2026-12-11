@@ -36,8 +36,11 @@ function make(id: string, maxInvestment: number, extra: any = {}, others: any[] 
     s.watch = () => {}; s.unwatch = () => {}; s.placeSell = async () => {};
     s.enabled = true;
     s.isStopped = () => false;
-    s.cfg = () => ({ priceDiff: 20, maxInvestment, onePositionPerSide: true, maxProfit: 1_000_000, broker: 'paper' });
+    s.cfg = () => ({ target: 20, stop: 20, maxInvestment, onePositionPerSide: true, maxProfit: 1_000_000, broker: 'paper' });
     s.ensureLoaded();
+    // A hedge of an open leg is bought only on a recent tick (updateOptionPrice records it before legTick): record it here too.
+    const legTick = s.legTick.bind(s);
+    s.legTick = (l: any, ltp: number) => { s.ticks.set(l, { ltp, at: Date.now() }); return legTick(l, ltp); };
     s.lastNiftyLtp = 25000;
     picks = 0; buys = [];
     return s;
@@ -101,6 +104,7 @@ function make(id: string, maxInvestment: number, extra: any = {}, others: any[] 
 
     console.log('leg closed at target with one leg open: the open leg is protected, twice ITS quantity');
     s = make('F', 100_000, closedAt(120, { hedged: true }), [{ id: 'L2', right: 'PE', token: '2', tsym: 'NPE2', role: 'hedge', status: 'open', qty: 130, soldQty: 0, soldValue: 0, hedged: false }]);
+    s.ticks.set(s.state.legs.L2, { ltp: 79, at: Date.now() });
     await s.afterLegClosed(s.state.legs.L1);
     assert(buys.join() === '260' && s.state.legs.L3?.right === 'CE' && s.state.legs.L3?.parentId === 'L2', `260 CE for L2 (got ${buys})`);
 
@@ -111,6 +115,7 @@ function make(id: string, maxInvestment: number, extra: any = {}, others: any[] 
 
     console.log('hedge side occupied: waits, then bought once the side is free');
     s = make('H', 100_000, {}, [{ id: 'L2', right: 'PE', token: '2', tsym: 'NPE2', hedged: true }]);
+    s.ticks.set(s.state.legs.L1, { ltp: 79, at: Date.now() });
     await s.hedge(s.state.legs.L1, 'adverse move');
     assert(buys.length === 0 && s.state.legs.L1.hedgeWaiting === true, 'held back by onePositionPerSide');
     s.state.legs.L2.status = 'closed';
@@ -120,7 +125,7 @@ function make(id: string, maxInvestment: number, extra: any = {}, others: any[] 
     console.log('registered type, with its required keys validated');
     assert(createStrategy({ type: 'DoubledSimpleContinuousStrategy', userId: 'reg' } as any) instanceof DoubledSimpleContinuousStrategy, 'factory creates it');
     const errors = validateConfigFile({ settings: {}, strategies: [{ type: 'DoubledSimpleContinuousStrategy' }] }).join('\n');
-    for (const key of ['initialQuantity', 'maxInvestment', 'priceDiff', 'maxProfit']) assert(errors.includes(key), `missing ${key} is reported`);
+    for (const key of ['initialQuantity', 'maxInvestment', 'target', 'stop', 'maxProfit']) assert(errors.includes(key), `missing ${key} is reported`);
 
     fs.rmSync(dir, { recursive: true, force: true });
     process.exit(process.exitCode ?? 0);

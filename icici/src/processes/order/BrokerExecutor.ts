@@ -363,8 +363,8 @@ export interface BuyRequest {
     //   Prism: places a native cover order (product_type 'H') at entry.
     // Omit both for an unprotected/"bare" buy (ContinuousStrategy's use case -
     // it self-monitors every leg's target/adverse-level thresholds itself).
-    targetPoints?: number;
-    stopLossPoints?: number;
+    target?: number;
+    completeStop?: number;
     // Kite-only (for now): when set, each chunk's resting limit buy is
     // cancelled early if live LTP drifts this many points above that chunk's
     // own limit price, rather than waiting out getFillPrice's full timeout.

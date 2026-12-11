@@ -321,6 +321,8 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
             trade.status = 'COMPLETE';
             trade.user = order.userId;
             trade.broker = broker;
+            const product = (order as { product?: Trade['product'] }).product; // ANT only
+            if (product) trade.product = product;
             trade.brokerOrderId = orderId;
             // Deliberately not time-bounded: an abandoned recordFill keeps running with its fill id claimed, so a retry would see it as
         // booked and untrack the order even if the original then failed. A stuck recordFill is the bookkeeping layer's to bound.

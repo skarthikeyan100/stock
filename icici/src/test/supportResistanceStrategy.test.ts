@@ -112,7 +112,7 @@ function installMock() {
 
 const SR_HYPOTHESIS = {
     confirmWindowMin: 3, maxJump: 15, maxRangeWidth: 25, buffer: 8,
-    target: 8, stopLoss: 15, breachBuffer: 5, breachConfirmSec: 15,
+    target: 8, completeStop: 15, breachBuffer: 5, breachConfirmSec: 15,
     heldMinSec: 407, heldMaxSec: 651, csvOutput: false,
 };
 const CONFIRM_WINDOW_MS = SR_HYPOTHESIS.confirmWindowMin * 60_000; // 180000
@@ -127,8 +127,8 @@ function setConfig(overrides: Record<string, any> = {}) {
         quantity: 65,
         minPremium: 50,
         maxInvestment: 10_000_000 as number | undefined,
-        slDistance: 10,
-        squareOffDistance: 100,
+        stop: 10,
+        completeStop: 100,
         maxLevels: 4,
         spawnQuantityMode: '1',
         averageQuantityMode: 'same',

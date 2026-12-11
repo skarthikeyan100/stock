@@ -13,7 +13,7 @@ import { entryStopPrice, minMovePoints } from './entryStop';
 // its LTP at the previous slot today, from the live tick; the first slot of the day compares with the previous day's close): up -> CE,
 // down -> PE, flat -> nothing. The LTP seen at each slot is kept in memory as the reference for the next one. The order is a LIMIT buy at the option's best bid (the central order price; limitOffset is no longer used) on every
 // configured broker, sized from maxInvestment (the amount PER broker, see investmentForBroker; maxInvestmentByBroker overrides one broker). When it fills, a resting limit sell goes in at
-// (fill price + targetPoints), and when stopLossPercent / stopLossPoints (and/or maxLossPerLeg, rupees per leg) is set a stop below the fill is attached with it
+// (fill price + target), and when completeStop (and/or maxLossPerLeg, rupees per leg) is set a stop below the fill is attached with it
 // (attachProtection: Kite GTT, ANT in-app exitMonitor, Breeze resting sell + tick stop). An unfilled entry is cancelled after entryTimeoutMinutes, and a position still held at
 // settings.eodCloseTime is closed at market.
 //
@@ -31,9 +31,8 @@ import { entryStopPrice, minMovePoints } from './entryStop';
 //   maxInvestment: 100000     - the amount PER broker
 //   minMovePoints: 10       - skip a slot whose |Nifty move| is below this (0 / omitted: any non-zero move trades)
 //   limitOffset: 0          - no longer used: the entry limit is the best bid (central order price); the key is still readable
-//   targetPoints: 5
-//   stopLossPercent: 10     - stop = fill * (1 - 10%); wins over stopLossPoints when set
-//   stopLossPoints: 8       - stop = fill - stopLossPoints (used only without stopLossPercent; omit both for no stop)
+//   target: 5
+//   completeStop: "10%"     - stop = fill * (1 - 10%); a number is points below the fill; omit (or 'none') for no stop
 //   maxLossPerLeg: 15000    - optional rupee cap per leg: the stop is never further than this loss
 //   entryTimeoutMinutes: 5  - cancel an unfilled entry after this long
 //   brokers: [kite]
@@ -126,9 +125,9 @@ export default class NiftyChangeStrategy extends LimitEntryStrategy {
         const minMove = minMovePoints(cfg);
         if (Math.abs(change) < minMove) { Log.log(`[${this.logTag}] ${timeStr}: Nifty ${ltp} vs ${referenceLabel} ${reference}: move ${change > 0 ? '+' : ''}${change.toFixed(2)} is below minMovePoints ${minMove} - not trading`); return; }
         const budget = resolveMaxInvestment(cfg);
-        const targetPoints = Number(cfg.targetPoints);
+        const targetPoints = Number(cfg.target);
         if (!(budget > 0) || !(targetPoints > 0)) {
-            Log.log(`[${this.logTag}] ALERT: ${timeStr}: maxInvestment (${budget}) or targetPoints (${cfg.targetPoints}) invalid - not trading`);
+            Log.log(`[${this.logTag}] ALERT: ${timeStr}: maxInvestment (${budget}) or target (${cfg.target}) invalid - not trading`);
             return;
         }
         const right: 'CE' | 'PE' = change > 0 ? 'CE' : 'PE';
@@ -137,15 +136,15 @@ export default class NiftyChangeStrategy extends LimitEntryStrategy {
         await this.startCycle(key, { index: 'NIFTY', strike, right }, (b) => investmentForBroker(cfg, b), undefined); // the entry limit is the central order price (the best bid); limitOffset no longer prices it
     }
 
-    // Stop price for a filled leg (stopLossPercent, else stopLossPoints, tightened to maxLossPerLeg when that is nearer); see entryStop.ts.
+    // Stop price for a filled leg (completeStop, points or "N%", tightened to maxLossPerLeg when that is nearer); see entryStop.ts.
     // undefined = no stop configured (the old behaviour: a resting target sell only).
     private stopFor(leg: Leg): number | undefined {
         return entryStopPrice(this.cfg(), this.avgPrice(leg), leg.filledQty);
     }
 
     protected async topUpExit(leg: Leg, delta: number): Promise<void> {
-        const targetPoints = Number((this.cfg() as any).targetPoints);
-        if (!(targetPoints > 0)) throw new Error(`targetPoints (${(this.cfg() as any).targetPoints}) invalid`);
+        const targetPoints = Number((this.cfg() as any).target);
+        if (!(targetPoints > 0)) throw new Error(`target (${(this.cfg() as any).target}) invalid`);
         if (leg.exit === 'exitMonitor' || leg.exit === 'none') return; // sized off the position when it triggers: later fills are covered already
         if (leg.exit === 'gtt') {
             // A GTT is sized when placed: drop it and attach a new one over the whole filled quantity. If the re-attach throws, exit is
@@ -164,8 +163,8 @@ export default class NiftyChangeStrategy extends LimitEntryStrategy {
     }
 
     protected async placeExit(leg: Leg): Promise<void> {
-        const targetPoints = Number((this.cfg() as any).targetPoints);
-        if (!(targetPoints > 0)) throw new Error(`targetPoints (${(this.cfg() as any).targetPoints}) invalid`);
+        const targetPoints = Number((this.cfg() as any).target);
+        if (!(targetPoints > 0)) throw new Error(`target (${(this.cfg() as any).target}) invalid`);
         const target = roundToTick(this.avgPrice(leg) + targetPoints);
         const stop = this.stopFor(leg);
         if (stop !== undefined) {

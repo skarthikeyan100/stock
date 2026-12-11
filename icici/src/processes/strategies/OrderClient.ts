@@ -231,7 +231,7 @@ class OrderClient {
         return res.result as T;
     }
 
-    async buyIndex(userId: string, payload: { niftyLtp: number; right: string; quantity: number; index?: 'NIFTY' | 'SENSEX'; targetPoints?: number; stopLossPoints?: number; strike?: number; expiry?: string; skipIfOpenPositionType?: 'CE' | 'PE' }): Promise<any> {
+    async buyIndex(userId: string, payload: { niftyLtp: number; right: string; quantity: number; index?: 'NIFTY' | 'SENSEX'; target?: number; completeStop?: number; strike?: number; expiry?: string; skipIfOpenPositionType?: 'CE' | 'PE' }): Promise<any> {
         return this.call('buyIndex', userId, payload, buyRequestTimeoutMs(payload.quantity));
     }
 
@@ -280,7 +280,7 @@ class OrderClient {
     }
 
     // The trading page's orders at the clicked price (see orderProtocol.ts).
-    async manualBuyLocked(userId: string, payload: { index?: 'NIFTY' | 'SENSEX'; right?: string; contract?: string; strikePrice?: number; token?: string; limitPrice: number; targetPoints?: number; stopLossPoints?: number }): Promise<{ results: Array<{ broker: string; ok: boolean; tsym?: string; quantity?: number; limitPrice?: number; orderIds?: string[]; error?: string }> }> {
+    async manualBuyLocked(userId: string, payload: { index?: 'NIFTY' | 'SENSEX'; right?: string; contract?: string; strikePrice?: number; token?: string; limitPrice: number; target?: number; completeStop?: number }): Promise<{ results: Array<{ broker: string; ok: boolean; tsym?: string; quantity?: number; limitPrice?: number; orderIds?: string[]; error?: string }> }> {
         return this.call('manualBuyLocked', userId, payload);
     }
 
@@ -296,13 +296,13 @@ class OrderClient {
         return this.call('userOrderState', '', {}, timeoutMs);
     }
 
-    async manualBuy(userId: string, payload: { index?: 'NIFTY' | 'SENSEX'; right?: string; contract?: string; strikePrice?: number; price?: number; quantity?: number; targetPoints?: number; stopLossPoints?: number; limitPrice?: number; broker?: string; contractorBudget?: { amount: number; strict?: boolean } }): Promise<any> {
+    async manualBuy(userId: string, payload: { index?: 'NIFTY' | 'SENSEX'; right?: string; contract?: string; strikePrice?: number; price?: number; quantity?: number; target?: number; completeStop?: number; limitPrice?: number; broker?: string; contractorBudget?: { amount: number; strict?: boolean } }): Promise<any> {
         // A resting limit entry returns at once; every other buy waits for its fill.
         return this.call('manualBuy', userId, payload, payload.limitPrice !== undefined ? undefined : buyRequestTimeoutMs(payload.quantity));
     }
 
-    async setTargetStopLoss(userId: string, token: string, targetPoints: number, stopLossPoints: number, broker?: string): Promise<void> {
-        const res = await this.request('setTargetStopLoss', userId, { token, targetPoints, stopLossPoints, broker });
+    async setTargetStopLoss(userId: string, token: string, target: number, completeStop: number, broker?: string): Promise<void> {
+        const res = await this.request('setTargetStopLoss', userId, { token, target, completeStop, broker });
         if (!res.ok) throw new Error(res.error);
     }
 
@@ -349,7 +349,7 @@ class OrderClient {
         return this.call('chunkedSquareOffLimit', userId, payload, OrderClient.CHUNKED_ORDER_TIMEOUT_MS);
     }
 
-    async antPlaceCoverOrder(userId: string, payload: { tradingSymbol: string; instrumentId: string; quantity: number; exchange: 'NFO' | 'BFO'; transactionType: 'BUY' | 'SELL'; stopLossPoints: number }): Promise<any> {
+    async antPlaceCoverOrder(userId: string, payload: { tradingSymbol: string; instrumentId: string; quantity: number; exchange: 'NFO' | 'BFO'; transactionType: 'BUY' | 'SELL'; completeStop: number }): Promise<any> {
         return this.call('antPlaceCoverOrder', userId, payload, payload.transactionType === 'BUY' ? buyRequestTimeoutMs(payload.quantity) : undefined);
     }
 
@@ -469,7 +469,7 @@ class OrderClient {
 
 
 
-    async updateUserSettings(userId: string, settings: { lossLimit: number; lotLimit?: number; maxInvestment?: number; investmentMode?: string; accountCapital?: number; useGTT?: boolean; broker?: 'kite' | 'ant' | 'breeze'; brokers?: string[]; perOrderCap?: number; strategyCapital?: number; targetPoints?: number; stopLossPoints?: number; accountClosed?: boolean; proficiencyLevel?: "beginner" | "advanced"; contractor?: boolean }): Promise<void> {
+    async updateUserSettings(userId: string, settings: { lossLimit: number; lotLimit?: number; maxInvestment?: number; investmentMode?: string; accountCapital?: number; useGTT?: boolean; broker?: 'kite' | 'ant' | 'breeze'; brokers?: string[]; perOrderCap?: number; strategyCapital?: number; manualTarget?: number; manualCompleteStop?: number; accountClosed?: boolean; proficiencyLevel?: "beginner" | "advanced"; contractor?: boolean }): Promise<void> {
         const res = await this.request('updateUserSettings', userId, settings);
         if (!res.ok) throw new Error(res.error);
     }

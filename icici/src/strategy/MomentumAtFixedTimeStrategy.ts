@@ -19,7 +19,7 @@ import { exitDistance, exitRulesFrom, legacyExitKeysIn, ExitRules } from './exit
 //      least minMovePoints in size (config; 0 / omitted = any move). Otherwise no trade. The first slot of the day has no previous slot
 //      and never trades.
 //   3. Entry: one LIMIT buy per broker at the central order price (best bid, rounded down), sized from maxInvestment (per broker) at runtime.
-//   4. Exit: target and stop come from the global settings `target` / `stopLoss` (points, "N%" of the fill, or 'none'), overridable in this
+//   4. Exit: target and stop come from the global settings `target` / `completeStop` (points, "N%" of the fill, or 'none'), overridable in this
 //      block with the same keys (see exitRules.ts). With a target: a resting LIMIT sell at the target is placed as soon as the entry fills,
 //      and the stop goes in with it when one is set (protectLeg). Without a target but with a stop: the stop is watched on ticks. With
 //      neither: the position leaves only at the EOD close (settings.eodCloseTime).
@@ -38,7 +38,7 @@ import { exitDistance, exitRulesFrom, legacyExitKeysIn, ExitRules } from './exit
 //   maxInvestment: 100000   - per broker; the lot count is computed at runtime (no quantity key)
 //   minMovePoints: 10       - skip a slot whose |Nifty move since the previous slot| is below this (0 / omitted: any move)
 //   target: 5               - take-profit: points above the fill, or "5%" (overrides settings.target; 'none' = no target)
-//   stopLoss: "30%"         - stop: points below the fill, or "25%" (overrides settings.stopLoss; 'none' = no stop)
+//   completeStop: "30%"         - stop: points below the fill, or "25%" (overrides settings.completeStop; 'none' = no stop)
 //   noGainTimeoutMinutes: 30 - no-gain timeout: a filled leg whose entry is this old, and whose option LTP is NOT above its average fill,
 //                             is closed at market. A leg above its fill is kept. 'none' or absent = off.
 //   upDownSampleMinutes: 1  - interval of the logged up/down sampling
@@ -67,8 +67,8 @@ export default class MomentumAtFixedTimeStrategy extends LimitEntryStrategy {
 
     constructor(userId?: string) {
         super(userId);
-        const legacy = legacyExitKeysIn(this.instanceConfig() as any, ['targetPoints', 'stopLossPoints', 'stopLossPercent', 'maxLossPerLeg']);
-        if (legacy.length > 0) Log.log(`[${this.logTag}] ALERT: ${legacy.join(', ')} ignored - exits come from target / stopLoss (this block or settings)`);
+        const legacy = legacyExitKeysIn(this.instanceConfig() as any, ['maxLossPerLeg']);
+        if (legacy.length > 0) Log.log(`[${this.logTag}] ALERT: ${legacy.join(', ')} ignored - exits come from target / completeStop (this block or settings)`);
     }
 
     protected index(): 'NIFTY' {
@@ -217,7 +217,7 @@ export default class MomentumAtFixedTimeStrategy extends LimitEntryStrategy {
             return;
         }
         try {
-            this.exitRules(); // a missing or invalid target/stopLoss stops the slot here, before any order
+            this.exitRules(); // a missing or invalid target/completeStop stops the slot here, before any order
         } catch (e: any) {
             Log.log(`[${this.logTag}] ALERT: ${timeStr}: ${e?.message ?? e} - not trading`);
             return;
@@ -268,9 +268,9 @@ export default class MomentumAtFixedTimeStrategy extends LimitEntryStrategy {
         await super.processOptionQuote(quote);
     }
 
-    // target / stopLoss from this block, else the global settings. Throws when either is absent or invalid.
+    // target / completeStop from this block, else the global settings. Throws when either is absent or invalid.
     private exitRules(): ExitRules {
-        return exitRulesFrom(this.setting('target'), this.setting('stopLoss'), this.logTag);
+        return exitRulesFrom(this.setting('target'), this.setting('completeStop'), this.logTag);
     }
 
     // Absolute target and stop prices for a leg whose average fill is `avg`. Throws when the stop would not be above zero.
@@ -278,7 +278,7 @@ export default class MomentumAtFixedTimeStrategy extends LimitEntryStrategy {
         const rules = this.exitRules();
         const targetDist = rules.target ? exitDistance(rules.target, avg) : null;
         const stopDist = rules.stop ? exitDistance(rules.stop, avg) : null;
-        if (stopDist !== null && avg - stopDist <= 0) throw new Error(`stopLoss of ${stopDist} points is not below zero for a fill of ${avg}`);
+        if (stopDist !== null && avg - stopDist <= 0) throw new Error(`completeStop of ${stopDist} points is not below zero for a fill of ${avg}`);
         return {
             targetDist,
             target: targetDist === null ? null : roundToTick(avg + targetDist),

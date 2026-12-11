@@ -313,8 +313,8 @@ export interface BuyIndexOnBreezeRequest {
     right: string; // constants.CALL ('call') or PUT ('put')
     index?: 'NIFTY' | 'SENSEX'; // defaults to NIFTY
     quantity?: number; // defaults to the resolved contract's own lot size
-    targetPoints?: number;
-    stopLossPoints?: number;
+    target?: number;
+    completeStop?: number;
 }
 
 // Live spot for the underlying. NIFTY: its NSE cash quote. SENSEX: Breeze has no usable BSE cash
@@ -365,7 +365,7 @@ export async function buyIndexOnBreeze(req: BuyIndexOnBreezeRequest): Promise<Tr
     Log.log(`[order] Buying ${tsym} qty=${quantity} @ ${buyPrice} (limit at the best bid) for ${req.userId} via Breeze`);
     const { orderId } = await placeLimitOptionOrder(contract, 'buy', quantity, buyPrice);
     return awaitBreezeBuy({ orderId, userId: req.userId, tradingSymbol: tsym, antToken: contract.token, quantity, exchange: contract.exchange }, async () => {
-        const entryPrice = await waitForBreezeFillBooking(orderId, contract.exchange, { tsym, token: contract.token, action: 'Buy', right: req.right, user: req.userId, targetPoints: req.targetPoints }, (t) => bookkeeping.recordFill(t), true);
+        const entryPrice = await waitForBreezeFillBooking(orderId, contract.exchange, { tsym, token: contract.token, action: 'Buy', right: req.right, user: req.userId, targetPoints: req.target }, (t) => bookkeeping.recordFill(t), true);
         Log.log(`[order] Filled ${tsym} at ${entryPrice} for ${req.userId} via Breeze`);
 
         const trade = new Trade();
@@ -380,14 +380,14 @@ export async function buyIndexOnBreeze(req: BuyIndexOnBreezeRequest): Promise<Tr
         trade.user = req.userId;
         trade.broker = 'breeze';
         trade.brokerOrderId = orderId;
-        trade.targetPoints = req.targetPoints;
+        trade.targetPoints = req.target;
 
         // Breeze has no broker-side bracket (see file header), so a requested target AND stop are enforced by the in-app exitMonitor off
         // live ticks (breeze feed, Breeze's own contract token). Without them the position is deliberately unprotected, as before.
-        const hasExit = (req.targetPoints ?? 0) > 0 && (req.stopLossPoints ?? 0) > 0;
+        const hasExit = (req.target ?? 0) > 0 && (req.completeStop ?? 0) > 0;
         if (hasExit) {
-            trade.targetPrice = roundToTick(entryPrice + (req.targetPoints as number));
-            trade.stopLossPrice = roundToTick(entryPrice - (req.stopLossPoints as number));
+            trade.targetPrice = roundToTick(entryPrice + (req.target as number));
+            trade.stopLossPrice = roundToTick(entryPrice - (req.completeStop as number));
         }
         await bookkeeping.recordFill(trade);
         if (hasExit && trade.token) exitMonitor.registerTrade(trade, exchangeForTsym(tsym), 'breeze');
@@ -1079,8 +1079,8 @@ export interface BreezeManualBuyRequest {
     strikePrice?: number;
     price?: number; // accepted for contract parity with Kite; the entry is always priced from the guarded quote
     quantity?: number;
-    targetPoints?: number;
-    stopLossPoints?: number;
+    target?: number;
+    completeStop?: number;
     mirror?: MirrorHook;
     contractorBudget?: { amount: number; strict?: boolean }; // contractors only (see bookkeeping.resolveManualBuyQuantity)
 }
@@ -1109,8 +1109,8 @@ async function breezeQuoteWithCrossCheck(contract: FnoRecord): Promise<{ bestBid
 function manualBuyExits(userId: string, targetPoints?: number, stopLossPoints?: number): { target: number; stop: number } {
     const settings = configService.getConfig().settings;
     return {
-        target: targetPoints ?? bookkeeping.getUserTargetPoints(userId) ?? settings.targetPoints ?? 0,
-        stop: stopLossPoints ?? bookkeeping.getUserStopLossPoints(userId) ?? settings.stopLossPoints ?? 0,
+        target: targetPoints ?? bookkeeping.getUserTargetPoints(userId) ?? settings.manualTarget ?? 0,
+        stop: stopLossPoints ?? bookkeeping.getUserStopLossPoints(userId) ?? settings.manualCompleteStop ?? 0,
     };
 }
 
@@ -1211,7 +1211,7 @@ export async function manualBuyOnBreeze(req: BreezeManualBuyRequest): Promise<Tr
     if (req.contract) {
         const canonical = parseCanonicalSymbol(req.contract);
         const contract = await master.findNearestExpiryOption(canonical.strike, canonical.optionType, canonical.symbol);
-        return enterManualBreezeBuy(req.userId, contract, req.quantity, req.targetPoints, req.stopLossPoints, req.mirror, req.contractorBudget);
+        return enterManualBreezeBuy(req.userId, contract, req.quantity, req.target, req.completeStop, req.mirror, req.contractorBudget);
     }
     if (!req.right) throw new Error('manualBuy requires either contract or right');
     const index = req.index === 'SENSEX' ? 'SENSEX' : 'NIFTY';
@@ -1219,7 +1219,7 @@ export async function manualBuyOnBreeze(req: BreezeManualBuyRequest): Promise<Tr
     if (req.strikePrice) {
         // findATMOption rounds its arg to the strike step: a listed strike lands exactly on itself.
         const contract = await master.findATMOption(req.strikePrice, optionType, index);
-        return enterManualBreezeBuy(req.userId, contract, req.quantity, req.targetPoints, req.stopLossPoints, req.mirror, req.contractorBudget);
+        return enterManualBreezeBuy(req.userId, contract, req.quantity, req.target, req.completeStop, req.mirror, req.contractorBudget);
     }
     // Index-ATM fallback: the entry strike every broker shares (ANT-sourced spot), then sized and entered like the strikePrice branch
     // (investmentAmount sizing applies; the default is one lot only when the user is not on investmentAmount).

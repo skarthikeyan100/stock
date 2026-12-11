@@ -33,7 +33,7 @@ export function lostFollowUp(legs: ChainLeg[]): LostFollowUp | null {
 }
 
 /**
- * The newest closed leg the strategy was selling itself (`exiting`: slDistance / sellDrift) whose follow-up never ran: a restart between the sell and its
+ * The newest closed leg the strategy was selling itself (`exiting`: completeStop / sellDrift) whose follow-up never ran: a restart between the sell and its
  * fill event, so a reconcile booked it. Only a whole platform-booked close counts. The caller decides whether the chain needs it (never hedged, or nothing
  * else is live) and clears the flags.
  */

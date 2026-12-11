@@ -35,7 +35,7 @@ export default class TargetReachStrategy extends Strategy {
         return path.join(__dirname, `../../.TargetReachStrategy.${this.userId.replace(/[^a-zA-Z0-9_-]/g, '_')}.fired.json`);
     }
     private firedKey(config: any): string {
-        return `${localDayKey()}|${config.symbol || 'NIFTY'}|${config.strike}|${config.expiry}|${config.optionType}|${config.targetPrice}`;
+        return `${localDayKey()}|${config.symbol || 'NIFTY'}|${config.strike}|${config.expiry}|${config.optionType}|${config.entryPrice}`;
     }
     private hasFiredToday(config: any): boolean {
         try { return JSON.parse(fs.readFileSync(this.firedFile(), 'utf8')) === this.firedKey(config); } catch { return false; }
@@ -114,12 +114,12 @@ export default class TargetReachStrategy extends Strategy {
         if (!this.enabled || this.fired || !quote?.ltp) return;
 
         const config = this.instanceConfig();
-        if (quote.ltp >= config.targetPrice) {
+        if (quote.ltp >= config.entryPrice) {
             this.fired = true;
             unwatchToken(this.token, this, this.exchange);
             this.watching = false;
             if (!this.recordFired(config)) return; // not persisted -> no buy
-            Log.log(`[TargetReach] Target reached: ${quote.ltp} >= ${config.targetPrice} - buying`);
+            Log.log(`[TargetReach] Target reached: ${quote.ltp} >= ${config.entryPrice} - buying`);
             await this.executeTrade(config);
         }
     }
@@ -131,8 +131,8 @@ export default class TargetReachStrategy extends Strategy {
                 index: this.symbol === 'SENSEX' ? 'SENSEX' : 'NIFTY',
                 right: this.optionType === 'CE' ? CALL : PUT,
                 quantity: config.quantity,
-                targetPoints: config.targetPoints,
-                stopLossPoints: config.stopLossPoints,
+                target: config.target,
+                completeStop: config.completeStop,
                 strike: this.strike,
                 expiry: this.expiry,
             });

@@ -75,7 +75,7 @@ router.post('/strategies/recommendation', requireAdmin, requireCsrfHeader, async
         Object.assign(block, parsed.values, { enabled: true });
         configService.writeConfig(configService.getConfig());
         configService.reloadNow();
-        Log.log(`[recommendation] ${REC_USER} set and enabled: ${next.index} ${next.contract} entry ${next.entryPrice} target ${next.targetPrice} stop ${next.stopLoss}`);
+        Log.log(`[recommendation] ${REC_USER} set and enabled: ${next.index} ${next.contract} entry ${next.entryPrice} target ${next.targetPrice} stop ${next.completeStopPrice}`);
     } catch (e: any) {
         Log.log('[frontend] /strategies/recommendation failed:', e);
         res.status(500).json({ error: e?.message ?? String(e) });
@@ -89,7 +89,7 @@ router.post('/strategies/recommendation', requireAdmin, requireCsrfHeader, async
     const offset = block.entryOffset == null ? 5 : Number(block.entryOffset);
     res.json({
         userId: REC_USER, enabled: block.enabled, index: block.index, contract: block.contract,
-        entryPrice: block.entryPrice, targetPrice: block.targetPrice, stopLoss: block.stopLoss,
+        entryPrice: block.entryPrice, targetPrice: block.targetPrice, completeStopPrice: block.completeStopPrice,
         orderPrice: Math.round((block.entryPrice - offset) * 100) / 100, brokers: block.brokers, maxInvestment: block.maxInvestment, startTime: block.startTime,
     });
 });

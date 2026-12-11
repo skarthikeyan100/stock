@@ -16,7 +16,7 @@ function assert(condition: boolean, message: string) {
 
 const mk = (trail: number, activation: number) => new TrailStop({ getTrailDistance: () => trail, getActivation: () => activation });
 
-// slDistance 10 -> target 5; trail 3; entry 40
+// stop 10 -> target 5; trail 3; entry 40
 let t = mk(3, 5);
 assert(t.onTick(40, 44).action === 'hold', 'below the target: hold');
 let d = t.onTick(40, 45);

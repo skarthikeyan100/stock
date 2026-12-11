@@ -76,7 +76,7 @@ function make<T>(Cls: new (id: string) => T, cfg: any): any {
     s.enabled = true;
     s.stateLoaded = true;
     s.cfg = () => cfg;
-    // Exits are read through Strategy.setting() (this block's target/stopLoss, else settings): point it at the stubbed block, as the strategy tests do.
+    // Exits are read through Strategy.setting() (this block's target/completeStop, else settings): point it at the stubbed block, as the strategy tests do.
     s.setting = (key: string) => settingFor(cfg, configService.getConfig().settings as any, key);
     s.stateFile = () => `/tmp/replay-fixes-test-${cfg.userId}-${process.pid}.json`;
     return s;
@@ -84,20 +84,18 @@ function make<T>(Cls: new (id: string) => T, cfg: any): any {
 
 (async () => {
     console.log('entryStopPrice / minMovePoints');
-    assert(entryStopPrice({ stopLossPercent: 10 }, 130, 780) === 117, 'stopLossPercent 10 on a 130 fill -> 117');
-    assert(entryStopPrice({ stopLossPercent: '10%' }, 130, 780) === 117, '"10%" string accepted');
-    assert(entryStopPrice({ stopLossPercent: 10, stopLossPoints: 8 }, 130, 780) === 117, 'stopLossPercent wins over stopLossPoints');
-    assert(entryStopPrice({ stopLossPoints: 8 }, 130, 780) === 122, 'stopLossPoints used without a percentage');
-    assert(entryStopPrice({ stopLossPercent: 20, maxLossPerLeg: 1000 }, 130, 100) === 120, 'maxLossPerLeg tightens a wider percentage stop (130 - 1000/100)');
+    assert(entryStopPrice({ completeStop: '10%' }, 130, 780) === 117, 'completeStop 10% on a 130 fill -> 117');
+    assert(entryStopPrice({ completeStop: ' 10% ' }, 130, 780) === 117, 'padded "10%" string accepted');
+    assert(entryStopPrice({ completeStop: 8 }, 130, 780) === 122, 'a number is points');
+    assert(entryStopPrice({ completeStop: '20%', maxLossPerLeg: 1000 }, 130, 100) === 120, 'maxLossPerLeg tightens a wider percentage stop (130 - 1000/100)');
     assert(entryStopPrice({}, 130, 780) === undefined, 'nothing configured -> no stop');
-    assert(entryStopPrice({ stopLossPercent: 100 }, 130, 780) === undefined, 'stopLossPercent 100 = no stop');
-    assert(entryStopPrice({ stopLossPercent: 100, stopLossPoints: 8 }, 130, 780) === 122, '100% is ignored, stopLossPoints still applies');
+    assert(entryStopPrice({ completeStop: '100%' }, 130, 780) === undefined, 'completeStop 100% = no stop');
     assert(minMovePoints({ minMovePoints: 10 }) === 10 && minMovePoints({}) === 0 && minMovePoints({ minMovePoints: -3 }) === 0, 'minMovePoints: set / unset / negative');
 
     console.log('NiftyChangeStrategy');
     NiftyChangeStrategy.processStartedAt = moment().subtract(1, 'hour');
     const slot = moment().format('HH:mm');
-    const ncCfg = { type: 'NiftyChangeStrategy', userId: 'NCF-a', times: [slot], maxInvestment: 100000, targetPoints: 10, entryTimeoutMinutes: 5, brokers: ['kite'], minMovePoints: 10, stopLossPercent: 10, stopLossPoints: 8 };
+    const ncCfg = { type: 'NiftyChangeStrategy', userId: 'NCF-a', times: [slot], maxInvestment: 100000, target: 10, entryTimeoutMinutes: 5, brokers: ['kite'], minMovePoints: 10, completeStop: '10%' };
     calls = [];
     let nc = make(NiftyChangeStrategy, ncCfg);
     await nc.processNiftyQuote({ ltp: 22655, prevClose: 22650 });
@@ -109,7 +107,7 @@ function make<T>(Cls: new (id: string) => T, cfg: any): any {
     assert(!!b && b.args[4] === 100, `limit buy at the central order price (best bid 100) (got ${b?.args[4]})`);
     await nc.updateTrade(fill('NIFTY22750CE', 'Buy', 975, 100));
     const att = last('attachProtection');
-    assert(att?.args[1].targetPrice === 110 && att?.args[1].stopLossPrice === 90, `target 110 / stop 90 (10% of 100, not 8 points) (got ${att?.args[1].targetPrice}/${att?.args[1].stopLossPrice})`);
+    assert(att?.args[1].targetPrice === 110 && att?.args[1].stopLossPrice === 90, `target 110 / stop 90 (10% of 100) (got ${att?.args[1].targetPrice}/${att?.args[1].stopLossPrice})`);
     calls = [];
     nc = make(NiftyChangeStrategy, { ...ncCfg, userId: 'NCF-c', minMovePoints: undefined, limitOffset: 3 });
     await nc.processNiftyQuote({ ltp: 22651, prevClose: 22650 });
@@ -120,7 +118,7 @@ function make<T>(Cls: new (id: string) => T, cfg: any): any {
     const slotA = moment().subtract(3, 'minutes').format('HH:mm');
     const slotB = moment().subtract(1, 'minutes').format('HH:mm');
     const mom = (userId: string, extra: any = {}) => {
-        const cfg: any = { type: 'MomentumAtFixedTimeStrategy', userId, times: [slotA], maxInvestment: 100000, target: 10, stopLoss: 'none', entryTimeoutMinutes: 5, brokers: ['kite'], minMovePoints: 10, ...extra }; // exits are target / stopLoss (the old targetPoints / stopLossPercent keys are ignored)
+        const cfg: any = { type: 'MomentumAtFixedTimeStrategy', userId, times: [slotA], maxInvestment: 100000, target: 10, completeStop: 'none', entryTimeoutMinutes: 5, brokers: ['kite'], minMovePoints: 10, ...extra }; // exits are target / completeStop
         const s = make(MomentumAtFixedTimeStrategy, cfg);
         s.momentum.readDepth = async (_x: any, tokens: string[]) => new Map(tokens.map((t) => [t, t === 'PE-T' ? { tbq: 900, tsq: 100 } : { tbq: 300, tsq: 200 }]));
         return { s, cfg };
@@ -132,14 +130,14 @@ function make<T>(Cls: new (id: string) => T, cfg: any): any {
     await m.s.processNiftyQuote({ ltp: 21995, prevClose: 22000 });
     assert(!calls.some((c) => c.fn === 'placeLimitBuyBare') && !calls.some((c) => c.fn === 'resolveOptionContract'), 'a -5 move is below minMovePoints 10 -> no trade (and no order-book read)');
     calls = [];
-    m = mom('MF-b', { stopLoss: '25%' });
+    m = mom('MF-b', { completeStop: '25%' });
     await m.s.processNiftyQuote({ ltp: 22000, prevClose: 22000 });
     m.cfg.times = [slotA, slotB];
     await m.s.processNiftyQuote({ ltp: 21985, prevClose: 22000 });
     assert(!!last('placeLimitBuyBare'), 'a -15 move trades');
     await m.s.updateTrade(fill('NIFTY21950PE', 'Buy', 975, 100));
     const matt = last('attachProtection');
-    assert(matt?.args[1].targetPrice === 110 && matt?.args[1].stopLossPrice === 75, `stopLoss 25% -> target 110 / stop 75 attached (got ${matt?.args[1].targetPrice}/${matt?.args[1].stopLossPrice})`);
+    assert(matt?.args[1].targetPrice === 110 && matt?.args[1].stopLossPrice === 75, `completeStop 25% -> target 110 / stop 75 attached (got ${matt?.args[1].targetPrice}/${matt?.args[1].stopLossPrice})`);
     calls = [];
     m = mom('MF-c');
     await m.s.processNiftyQuote({ ltp: 22000, prevClose: 22000 });
@@ -158,7 +156,7 @@ function make<T>(Cls: new (id: string) => T, cfg: any): any {
     assert(c.ups === 1 && c.downs === 1 && c.flats === 1, `one sample per minute: up, down, flat (ups ${c.ups}, downs ${c.downs}, flats ${c.flats}); the 200s tick is inside the interval and ignored`);
 
     console.log('SimpleContinuousStrategy');
-    const scCfg: any = { type: 'SimpleContinuousStrategy', userId: 'SCF', initialQuantity: 65, maxInvestment: 100000, priceDiff: 10, brokers: ['kite'] };
+    const scCfg: any = { type: 'SimpleContinuousStrategy', userId: 'SCF', initialQuantity: 65, maxInvestment: 100000, target: 10, stop: 10, brokers: ['kite'] };
     const newSc = (userId: string, extra: any = {}) => {
         const cfg = { ...scCfg, userId, ...extra };
         const s = make(SimpleContinuousStrategy, cfg);

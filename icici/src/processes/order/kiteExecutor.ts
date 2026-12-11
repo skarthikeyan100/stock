@@ -198,8 +198,8 @@ export interface BuyIndexRequest {
     niftyLtp: number;
     right: string; // CALL | PUT
     quantity: number;
-    targetPoints?: number;
-    stopLossPoints?: number;
+    target?: number;
+    completeStop?: number;
     // Exact-contract selection (TargetReachStrategy: a specific strike/expiry
     // chosen up front) - takes precedence over ATM-by-LTP when both are set.
     strike?: number;
@@ -217,8 +217,8 @@ export async function buyIndexOnKite(req: BuyIndexRequest): Promise<Trade> {
     }
 
     const settings = configService.getConfig().settings;
-    const targetPoints = req.targetPoints ?? bookkeeping.getUserTargetPoints(req.userId) ?? settings.targetPoints;
-    const stopLossPoints = req.stopLossPoints ?? bookkeeping.getUserStopLossPoints(req.userId) ?? settings.stopLossPoints;
+    const targetPoints = req.target ?? bookkeeping.getUserTargetPoints(req.userId) ?? settings.manualTarget;
+    const stopLossPoints = req.completeStop ?? bookkeeping.getUserStopLossPoints(req.userId) ?? settings.manualCompleteStop;
     const optionType = req.right === CALL ? 'CE' : 'PE';
     const index = req.index ?? 'NIFTY';
 
@@ -285,8 +285,8 @@ export interface ManualBuyRequest {
     strikePrice?: number;
     price?: number;
     quantity?: number;
-    targetPoints?: number;
-    stopLossPoints?: number;
+    target?: number;
+    completeStop?: number;
     mirror?: MirrorHook; // set by orderProcess for a frontend user's buy: the admin mirrors it (mirror.ts)
     /** A resting LIMIT entry at exactly this price (a contractor's recommendation), with target/stop attached on the fill. `contract` only. Returns {orderId}, not a Trade. */
     limitPrice?: number;
@@ -317,11 +317,11 @@ export async function manualBuyOnKite(req: ManualBuyRequest): Promise<Trade | { 
         const canonical = parseCanonicalSymbol(req.contract);
         const resolved = await KiteContractMaster.getInstance().findNearestExpiryOption(canonical.strike, canonical.optionType, canonical.symbol);
         const commonToken = AntContractMaster.getInstance().resolveCommonToken(canonical.symbol, canonical.optionType, { strike: canonical.strike });
-        const quantity = bookkeeping.resolveManualBuyQuantity(req.userId, resolved.tradingSymbol, req.limitPrice, req.quantity, resolved.lotSize, req.stopLossPoints, req.contractorBudget, true, 'kite');
-        const placed = await restingLimitBuyOnKite(req.userId, resolved.tradingSymbol, commonToken, quantity, resolved.exchange, req.limitPrice, req.targetPoints, req.stopLossPoints);
+        const quantity = bookkeeping.resolveManualBuyQuantity(req.userId, resolved.tradingSymbol, req.limitPrice, req.quantity, resolved.lotSize, req.completeStop, req.contractorBudget, true, 'kite');
+        const placed = await restingLimitBuyOnKite(req.userId, resolved.tradingSymbol, commonToken, quantity, resolved.exchange, req.limitPrice, req.target, req.completeStop);
         // The mirror starts only once the user's own order is in (a resting order cannot be "undone" like a fill): the admin rests the same limit with the same exits.
         req.mirror?.({ userId: req.userId, broker: 'kite', tsym: resolved.tradingSymbol, token: commonToken, exchange: resolved.exchange, quantity, resting: true,
-            place: (adminId, qty) => restingLimitBuyOnKite(adminId, resolved.tradingSymbol, commonToken, qty, resolved.exchange, req.limitPrice as number, req.targetPoints, req.stopLossPoints) });
+            place: (adminId, qty) => restingLimitBuyOnKite(adminId, resolved.tradingSymbol, commonToken, qty, resolved.exchange, req.limitPrice as number, req.target, req.completeStop) });
         return { orderId: placed.orderId, resting: true, tsym: resolved.tradingSymbol, quantity, limitPrice: req.limitPrice };
     }
     if (req.contract) {
@@ -329,9 +329,9 @@ export async function manualBuyOnKite(req: ManualBuyRequest): Promise<Trade | { 
         const resolved = await KiteContractMaster.getInstance().findNearestExpiryOption(canonical.strike, canonical.optionType, canonical.symbol);
         const commonToken = AntContractMaster.getInstance().resolveCommonToken(canonical.symbol, canonical.optionType, { strike: canonical.strike });
         const price = await estimateOptionPrice(canonical.symbol, canonical.strike, canonical.optionType);
-        const quantity = bookkeeping.resolveManualBuyQuantity(req.userId, resolved.tradingSymbol, price, req.quantity, resolved.lotSize, req.stopLossPoints, req.contractorBudget, false, 'kite');
-        const stopPoints = bookkeeping.lossBudgetStopPoints(req.userId, 'kite', resolved.tradingSymbol, quantity, price, req.stopLossPoints, req.quantity);
-        return buyContractOnKite(req.userId, resolved.tradingSymbol, commonToken, quantity, resolved.exchange, req.targetPoints, stopPoints, req.mirror);
+        const quantity = bookkeeping.resolveManualBuyQuantity(req.userId, resolved.tradingSymbol, price, req.quantity, resolved.lotSize, req.completeStop, req.contractorBudget, false, 'kite');
+        const stopPoints = bookkeeping.lossBudgetStopPoints(req.userId, 'kite', resolved.tradingSymbol, quantity, price, req.completeStop, req.quantity);
+        return buyContractOnKite(req.userId, resolved.tradingSymbol, commonToken, quantity, resolved.exchange, req.target, stopPoints, req.mirror);
     }
 
     if (!req.right) throw new Error('manualBuy requires either contract or right');
@@ -346,9 +346,9 @@ export async function manualBuyOnKite(req: ManualBuyRequest): Promise<Trade | { 
         const contract = await KiteContractMaster.getInstance().findATMOption(req.strikePrice, optionType, index);
         const commonToken = AntContractMaster.getInstance().resolveCommonToken(index, optionType, { atmLtp: req.strikePrice });
         const price = await estimateOptionPrice(index, req.strikePrice, optionType);
-        const quantity = bookkeeping.resolveManualBuyQuantity(req.userId, contract.tradingSymbol, price, req.quantity, contract.lotSize, req.stopLossPoints, req.contractorBudget, false, 'kite');
-        const stopPoints = bookkeeping.lossBudgetStopPoints(req.userId, 'kite', contract.tradingSymbol, quantity, price, req.stopLossPoints, req.quantity);
-        return buyContractOnKite(req.userId, contract.tradingSymbol, commonToken, quantity, contract.exchange, req.targetPoints, stopPoints, req.mirror);
+        const quantity = bookkeeping.resolveManualBuyQuantity(req.userId, contract.tradingSymbol, price, req.quantity, contract.lotSize, req.completeStop, req.contractorBudget, false, 'kite');
+        const stopPoints = bookkeeping.lossBudgetStopPoints(req.userId, 'kite', contract.tradingSymbol, quantity, price, req.completeStop, req.quantity);
+        return buyContractOnKite(req.userId, contract.tradingSymbol, commonToken, quantity, contract.exchange, req.target, stopPoints, req.mirror);
     }
 
     // Index-ATM path: resolve the entry strike every broker shares (ANT-sourced spot), then size and enter exactly like the strike branch
@@ -368,8 +368,8 @@ async function buyContractOnKite(userId: string, tradingSymbol: string, commonTo
     mirror?.({ userId, broker: 'kite', tsym: tradingSymbol, token: commonToken, exchange, quantity,
         // The admin leg gets the user's RESOLVED exit points (request, else the user's own, else settings), not the admin's defaults.
         place: (adminId, qty) => buyContractOnKite(adminId, tradingSymbol, commonToken, qty, exchange,
-            targetPoints ?? bookkeeping.getUserTargetPoints(userId) ?? configService.getConfig().settings.targetPoints,
-            stopLossPoints ?? bookkeeping.getUserStopLossPoints(userId) ?? configService.getConfig().settings.stopLossPoints) });
+            targetPoints ?? bookkeeping.getUserTargetPoints(userId) ?? configService.getConfig().settings.manualTarget,
+            stopLossPoints ?? bookkeeping.getUserStopLossPoints(userId) ?? configService.getConfig().settings.manualCompleteStop) });
     return manualBuyChunked({
         broker: 'kite', label: 'manualBuyChunked', userId, tradingSymbol, exchange, quantity,
         placeOne: (qty, inAppExit) => buyOneContractOnKite(userId, tradingSymbol, commonToken, qty, exchange, targetPoints, stopLossPoints, inAppExit),
@@ -392,8 +392,8 @@ async function buyOneContractOnKite(userId: string, tradingSymbol: string, commo
                 t,
                 userId,
                 exchange,
-                targetPoints ?? bookkeeping.getUserTargetPoints(userId) ?? configService.getConfig().settings.targetPoints,
-                stopLossPoints ?? bookkeeping.getUserStopLossPoints(userId) ?? configService.getConfig().settings.stopLossPoints,
+                targetPoints ?? bookkeeping.getUserTargetPoints(userId) ?? configService.getConfig().settings.manualTarget,
+                stopLossPoints ?? bookkeeping.getUserStopLossPoints(userId) ?? configService.getConfig().settings.manualCompleteStop,
                 inAppExit
             ), BUY_FILL_WAIT.ms
         );
@@ -411,8 +411,8 @@ async function buyOneContractOnKite(userId: string, tradingSymbol: string, commo
         trade.brokerOrderId = orderId;
 
         const settings = configService.getConfig().settings;
-        const finalTargetPoints = targetPoints ?? bookkeeping.getUserTargetPoints(userId) ?? settings.targetPoints;
-        const finalStopLossPoints = stopLossPoints ?? bookkeeping.getUserStopLossPoints(userId) ?? settings.stopLossPoints;
+        const finalTargetPoints = targetPoints ?? bookkeeping.getUserTargetPoints(userId) ?? settings.manualTarget;
+        const finalStopLossPoints = stopLossPoints ?? bookkeeping.getUserStopLossPoints(userId) ?? settings.manualCompleteStop;
         await finalizeEntry(trade, userId, exchange, finalTargetPoints, finalStopLossPoints, inAppExit);
         return trade;
     });
@@ -685,14 +685,14 @@ export async function buyResolvedOnKite(request: BuyRequest): Promise<Trade> {
             if (e?.driftCancelled && e.filledQuantity > 0) {
                 const partialTrade = buildTrade(e.filledQuantity, e.averagePrice, orderId);
                 if (e.orderMayBeLive) partialTrade.partOfLiveOrder = true; // the cancel failed: the poller books what fills after this
-                await finalizeEntry(partialTrade, request.userId, exchange, request.targetPoints ?? 0, request.stopLossPoints ?? 0);
+                await finalizeEntry(partialTrade, request.userId, exchange, request.target ?? 0, request.completeStop ?? 0);
             }
             throw e;
         }
 
         const trade = buildTrade(request.quantity, entryPrice, orderId);
 
-        await finalizeEntry(trade, request.userId, exchange, request.targetPoints ?? 0, request.stopLossPoints ?? 0);
+        await finalizeEntry(trade, request.userId, exchange, request.target ?? 0, request.completeStop ?? 0);
         return trade;
     });
 }

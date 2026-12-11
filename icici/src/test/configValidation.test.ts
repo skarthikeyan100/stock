@@ -1,7 +1,7 @@
 /**
  * Verifies POST /config's server-side validation (src/prism/configValidation.ts)
  * rejects a negative lossLimit, a non-positive quantity, and an inverted
- * stopLossPoints/targetPoints pair, while still accepting a valid config
+ * completeStop/target pair, while still accepting a valid config
  * update - and that the target/stop-loss cross-field check grandfathers an
  * already-persisted (pre-validation) bad pair left unchanged, but still
  * rejects a request that actively introduces a new bad pair.
@@ -36,45 +36,62 @@ async function main() {
     const zeroQuantityErrors = validateNumericRanges('testStrategy', { quantity: 0 });
     assert(zeroQuantityErrors.length > 0, `zero quantity is rejected (errors: ${JSON.stringify(zeroQuantityErrors)})`);
 
-    // --- stopLossPoints >= targetPoints is rejected ---
-    const invertedErrors = validateTargetVsStopLoss('testStrategy', { targetPoints: 10, stopLossPoints: 10 });
-    assert(invertedErrors.length > 0, `stopLossPoints >= targetPoints (10 >= 10) is rejected (errors: ${JSON.stringify(invertedErrors)})`);
+    // --- completeStop >= target is rejected ---
+    const invertedErrors = validateTargetVsStopLoss('GoodMorningStrategy', { target: 10, completeStop: 10 });
+    assert(invertedErrors.length > 0, `completeStop >= target (10 >= 10) is rejected (errors: ${JSON.stringify(invertedErrors)})`);
 
-    const invertedErrors2 = validateTargetVsStopLoss('testStrategy', { targetPoints: 10, stopLossPoints: 15 });
-    assert(invertedErrors2.length > 0, `stopLossPoints > targetPoints (15 > 10) is rejected (errors: ${JSON.stringify(invertedErrors2)})`);
+    const invertedErrors2 = validateTargetVsStopLoss('GoodMorningStrategy', { target: 10, completeStop: 15 });
+    assert(invertedErrors2.length > 0, `completeStop > target (15 > 10) is rejected (errors: ${JSON.stringify(invertedErrors2)})`);
 
     // --- a valid config update passes ---
     const validRangeErrors = validateNumericRanges('testStrategy', { lossLimit: 15000, quantity: 65, minPrice: 20, maxPrice: 150 });
     assert(validRangeErrors.length === 0, `a valid range-only config passes (errors: ${JSON.stringify(validRangeErrors)})`);
 
-    const validPairErrors = validateTargetVsStopLoss('testStrategy', { targetPoints: 10, stopLossPoints: 5 });
-    assert(validPairErrors.length === 0, `a valid targetPoints > stopLossPoints pair passes (errors: ${JSON.stringify(validPairErrors)})`);
+    const validPairErrors = validateTargetVsStopLoss('GoodMorningStrategy', { target: 10, completeStop: 5 });
+    assert(validPairErrors.length === 0, `a valid target > completeStop pair passes (errors: ${JSON.stringify(validPairErrors)})`);
+
+    assert(validateTargetVsStopLoss('settings', { manualTarget: 2, manualCompleteStop: 10 }).length === 1, 'the manual-order defaults are a pair');
+    assert(validateTargetVsStopLoss('settings', { target: 10, completeStop: 20 }).length === 0, 'the global exits are not a pair');
+
+    // --- renamed keys are refused, each naming its replacement ---
+    for (const [label, key, now] of [
+        ['SimpleContinuousStrategy', 'priceDiff', 'target and stop'], ['SimpleContinuousStrategy', 'slDistance', 'completeStop'], ['ContinuousStrategy', 'slDistance', 'stop'],
+        ['ContinuousStrategy', 'squareOffDistance', 'completeStop'], ['ContinuousStrategy', 'targetDistance', 'target'], ['BulkPcrStrategy', 'targetPoints', 'target'],
+        ['settings', 'targetPoints', 'manualTarget'], ['settings', 'stopLossPriceDiff', 'manualCompleteStop'], ['settings', 'stopLoss', 'completeStop'],
+        ['RecommendationStrategy', 'stopLoss', 'completeStopPrice'], ['TargetReachStrategy', 'targetPrice', 'entryPrice'], ['GapStrategy', 'coverOrderStopLossPoints', 'coverOrderCompleteStop'],
+    ]) {
+        const errors = validateNumericRanges(label, { [key]: 10 });
+        assert(errors.some((e) => e.includes(`${label}.${key} was renamed to ${now}`)), `${label}.${key} is refused (${JSON.stringify(errors)})`);
+    }
+    assert(validateNumericRanges('RecommendationStrategy', { targetPrice: 150, entryPrice: 120, completeStopPrice: 95 }).length === 0, 'the absolute-price keys are accepted');
+    assert(validateNumericRanges('SimpleContinuousStrategy', { target: 10, stop: 10, completeStop: '20%' }).length > 0, 'a percent completeStop on a hedge block is refused');
+    assert(validateNumericRanges('SimpleContinuousStrategy', { target: 10, stop: 10, completeStop: 'none' }).length === 0, "completeStop 'none' on a hedge block is accepted");
 
     // --- validateFlatConfig: grandfathers an unchanged legacy bad pair ---
     // Mirrors this repo's actual config.yml today: GoodMorningStrategy has
-    // targetPoints:10, stopLossPoints:10 (equal, technically invalid) already
+    // target:10, completeStop:10 (equal, technically invalid) already
     // persisted before this validation existed. Re-posting it UNCHANGED
     // (e.g. the Admin UI's full-object autosave after an unrelated edit
     // elsewhere) must not be blocked.
     const currentFlat = {
         settings: { minPrice: 20, maxPrice: 30000 },
-        goodMorningStrategy: { type: 'GoodMorningStrategy', enabled: false, quantity: 65, targetPoints: 10, stopLossPoints: 10 },
+        goodMorningStrategy: { type: 'GoodMorningStrategy', enabled: false, quantity: 65, target: 10, completeStop: 10 },
     };
     const repostUnchanged = validateFlatConfig(currentFlat, currentFlat);
-    assert(repostUnchanged.length === 0, `re-posting an unchanged legacy bad target/stopLoss pair is grandfathered, not rejected (errors: ${JSON.stringify(repostUnchanged)})`);
+    assert(repostUnchanged.length === 0, `re-posting an unchanged legacy bad target/completeStop pair is grandfathered, not rejected (errors: ${JSON.stringify(repostUnchanged)})`);
 
     // --- validateFlatConfig: still rejects a NEW bad pair introduced by this request ---
     const newBadPairFlat = {
         settings: { minPrice: 20, maxPrice: 30000 },
-        goodMorningStrategy: { type: 'GoodMorningStrategy', enabled: false, quantity: 65, targetPoints: 5, stopLossPoints: 10 },
+        goodMorningStrategy: { type: 'GoodMorningStrategy', enabled: false, quantity: 65, target: 5, completeStop: 10 },
     };
     const rejectedNewChange = validateFlatConfig(newBadPairFlat, currentFlat);
-    assert(rejectedNewChange.length > 0, `a request that CHANGES targetPoints/stopLossPoints into a bad pair is rejected (errors: ${JSON.stringify(rejectedNewChange)})`);
+    assert(rejectedNewChange.length > 0, `a request that CHANGES target/completeStop into a bad pair is rejected (errors: ${JSON.stringify(rejectedNewChange)})`);
 
     // --- validateFlatConfig: a fully valid full-payload update passes cleanly ---
     const validFullFlat = {
         settings: { minPrice: 20, maxPrice: 30000, maxDailyDrawdownPercent: 40 },
-        goodMorningStrategy: { type: 'GoodMorningStrategy', enabled: true, quantity: 65, targetPoints: 10, stopLossPoints: 5 },
+        goodMorningStrategy: { type: 'GoodMorningStrategy', enabled: true, quantity: 65, target: 10, completeStop: 5 },
     };
     const validFullErrors = validateFlatConfig(validFullFlat, currentFlat);
     assert(validFullErrors.length === 0, `a fully valid full config payload passes with no errors (errors: ${JSON.stringify(validFullErrors)})`);
@@ -84,11 +101,11 @@ async function main() {
         'toPercentNumber accepts 2, "2", "2%" and " 2.5 % "');
     assert(toPercentNumber('abc%') === null && toPercentNumber('2 pct') === null && toPercentNumber(undefined) === null,
         'toPercentNumber returns null for unparseable values');
-    const normalized: Record<string, any> = normalizePercentFields({ maxLoss: '6%', targetPoints: '10' } as Record<string, any>);
-    assert(normalized.maxLoss === 6 && normalized.targetPoints === '10',
+    const normalized: Record<string, any> = normalizePercentFields({ maxLoss: '6%', target: '10' } as Record<string, any>);
+    assert(normalized.maxLoss === 6 && normalized.target === '10',
         'normalizePercentFields converts only percent keys');
-    const formatted: Record<string, any> = formatPercentFields({ maxLoss: 6, targetPoints: 10 } as Record<string, any>);
-    assert(formatted.maxLoss === '6%' && formatted.targetPoints === 10,
+    const formatted: Record<string, any> = formatPercentFields({ maxLoss: 6, target: 10 } as Record<string, any>);
+    assert(formatted.maxLoss === '6%' && formatted.target === 10,
         'formatPercentFields writes percent keys with % and leaves others alone');
     const rupees: Record<string, any> = formatPercentFields({ type: 'SimpleContinuousStrategy', maxProfit: 20000 } as Record<string, any>);
     assert(rupees.maxProfit === 20000, 'formatPercentFields leaves SimpleContinuousStrategy.maxProfit (rupees) without a % sign');
@@ -123,15 +140,15 @@ async function main() {
     assert(validateConfigFile({ settings: {}, strategies: [{ type: 'A', enabled: true, brokers: ['kite'], maxInvestment: '1,00,000' }] }).length > 0,
         'a non-numeric maxInvestment is rejected (would otherwise NaN-disable the stops)');
     // An enabled BulkPcr block must state its own size and distances: a missing quantity once fell back to a hidden live default.
-    const bulk = (over: Record<string, any>) => ({ settings: {}, strategies: [{ type: 'BulkPcrStrategy', enabled: true, brokers: ['kite'], quantity: -1, targetPoints: 2, slDistance: 10, index: 'NIFTY', ...over }] });
-    assert(validateConfigFile(bulk({})).length === 0, 'an enabled BulkPcr block with quantity/targetPoints/slDistance is accepted');
-    for (const missing of ['quantity', 'targetPoints', 'slDistance']) {
+    const bulk = (over: Record<string, any>) => ({ settings: {}, strategies: [{ type: 'BulkPcrStrategy', enabled: true, brokers: ['kite'], quantity: -1, target: 2, stop: 10, index: 'NIFTY', ...over }] });
+    assert(validateConfigFile(bulk({})).length === 0, 'an enabled BulkPcr block with quantity/target/stop is accepted');
+    for (const missing of ['quantity', 'target', 'stop']) {
         assert(validateConfigFile(bulk({ [missing]: undefined })).some((e) => e.includes(missing)), `an enabled BulkPcr block without ${missing} is rejected`);
     }
-    assert(validateConfigFile(bulk({ enabled: false, quantity: undefined, targetPoints: undefined, slDistance: undefined })).length === 0,
+    assert(validateConfigFile(bulk({ enabled: false, quantity: undefined, target: undefined, stop: undefined })).length === 0,
         'a disabled BulkPcr block is not required to carry them');
     assert(validateConfigFile(bulk({ index: 'BANKNIFTY' })).some((e) => e.includes('index')), 'an unknown BulkPcr index is rejected, not treated as NIFTY');
-    for (const [type, extra] of [['HourlyStrategy', {}], ['ButterflyStrategy', { targetPoints: 10, stopLossPoints: 15 }]] as [string, object][]) {
+    for (const [type, extra] of [['HourlyStrategy', {}], ['ButterflyStrategy', { target: 10, completeStop: 15 }]] as [string, object][]) {
         assert(validateConfigFile({ settings: {}, strategies: [{ type, enabled: true, brokers: ['kite'], quantity: 65, ...extra }] }).length === 0, `an enabled ${type} block with its required fields is accepted`);
         assert(validateConfigFile({ settings: {}, strategies: [{ type, enabled: true, brokers: ['kite'], ...extra }] }).some((e) => e.includes('quantity')), `an enabled ${type} block without quantity is rejected (no hidden default size)`);
         assert(validateConfigFile({ settings: {}, strategies: [{ type, enabled: false }] }).length === 0, `a disabled ${type} block is not required to carry them`);
@@ -167,8 +184,8 @@ async function main() {
         assert(validateConfigFile(blk({ type: 'RecommendationStrategy', [key]: 'yes' }, {})).some((e) => e.includes(`RecommendationStrategy.${key} must be true or false`)), `RecommendationStrategy.${key}: 'yes' is rejected`);
     }
     {
-        const ex = (over: Record<string, any>, settings: Record<string, any> = { target: 10, stopLoss: 8 }) => validateConfigFile(blk({ type: 'ExpiryStrategy', right: 'CE', maxInvestment: 100000, driftPoints: 10, ...over }, settings));
-        assert(ex({}).length === 0, 'an enabled ExpiryStrategy block with right, maxInvestment, driftPoints and target/stopLoss (settings) is accepted');
+        const ex = (over: Record<string, any>, settings: Record<string, any> = { target: 10, completeStop: 8 }) => validateConfigFile(blk({ type: 'ExpiryStrategy', right: 'CE', maxInvestment: 100000, driftPoints: 10, ...over }, settings));
+        assert(ex({}).length === 0, 'an enabled ExpiryStrategy block with right, maxInvestment, driftPoints and target/completeStop (settings) is accepted');
         assert(ex({ right: undefined }).some((e) => e.includes('right must be CE or PE')), 'ExpiryStrategy without right is rejected');
         assert(ex({ right: 'XX' }).some((e) => e.includes('right must be CE or PE')), 'ExpiryStrategy with right XX is rejected');
         assert(ex({ driftPoints: undefined }).some((e) => e.includes('driftPoints')), 'ExpiryStrategy without driftPoints is rejected');
@@ -177,8 +194,8 @@ async function main() {
         assert(ex({ quantity: 65 }).some((e) => e.includes('quantity is not used')), 'ExpiryStrategy with a quantity key is rejected');
         assert(ex({ index: 'SENSEX' }).length === 0, 'ExpiryStrategy with index SENSEX is accepted');
         assert(ex({ index: 'BANKNIFTY' }).some((e) => e.includes('index must be NIFTY or SENSEX')), 'ExpiryStrategy with an index other than NIFTY/SENSEX is rejected');
-        assert(ex({}, {}).some((e) => e.includes('target is not set')) && ex({}, {}).some((e) => e.includes('stopLoss is not set')), 'ExpiryStrategy with no target / stopLoss anywhere is rejected');
-        assert(ex({ stopLoss: 'none' }).some((e) => e.includes("stopLoss must not be 'none'")), "ExpiryStrategy with stopLoss 'none' is rejected");
+        assert(ex({}, {}).some((e) => e.includes('target is not set')) && ex({}, {}).some((e) => e.includes('completeStop is not set')), 'ExpiryStrategy with no target / completeStop anywhere is rejected');
+        assert(ex({ completeStop: 'none' }).some((e) => e.includes("completeStop must not be 'none'")), "ExpiryStrategy with completeStop 'none' is rejected");
         assert(ex({ target: 'none' }).some((e) => e.includes("target must not be 'none'")), "ExpiryStrategy with target 'none' is rejected");
         assert(ex({ enabled: false, right: undefined, brokers: undefined }).length === 0, 'a disabled ExpiryStrategy block is exempt');
     }
@@ -222,7 +239,7 @@ async function main() {
     assert((configService.getConfig().settings as any).maxDailyDrawdownPercent === 40, 'an invalid file on reload keeps the previous config');
 
     // --- settings.entryStartTime: global only, 'HH:mm' ---
-    const startErrs = (settings: any, block: any = {}) => validateConfigFile({ settings, strategies: [{ type: 'HighLowStrategy', enabled: true, userId: 'H', brokers: ['kite'], quantity: 130, target: 10, stopLoss: 8, ...block }] });
+    const startErrs = (settings: any, block: any = {}) => validateConfigFile({ settings, strategies: [{ type: 'HighLowStrategy', enabled: true, userId: 'H', brokers: ['kite'], quantity: 130, target: 10, completeStop: 8, ...block }] });
     assert(startErrs({ entryStartTime: '10:00' }).length === 0, "settings.entryStartTime '10:00' is valid");
     assert(startErrs({ entryStartTime: '9:5' }).some((e) => /entryStartTime must be 'HH:mm'/.test(e)), 'a malformed settings.entryStartTime is refused');
     assert(startErrs({}, { entryStartTime: '10:00' }).some((e) => /entryStartTime is a global setting/.test(e)), 'entryStartTime on a strategy block is refused');
