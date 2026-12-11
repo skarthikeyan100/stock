@@ -6,6 +6,7 @@
 // With a 4th argument every variant runs once with the same caps (maxInvestment 200000, no maxProfit trip). SimpleDoubled is SimpleContinuous with hedge quantity x2, patched in memory only.
 // STRATEGY=Doubled|Simple|ScaledHedged (no 4th argument) replays that type's own config.yml instances. The root entry's order-book surplus is
 // read from the tbq/tsq columns of the stored option ticks (a strike that was not stored gives no entry).
+// INVEST=<rupees> runs one kite instance only (the type's first block, its own maxProfit) with that maxInvestment.
 // csvDir holds Quote.csv, OptionQuote.csv (one expiry only) and Pcr.csv; logs and the replay state file are written there.
 const fs = require('fs'), path = require('path');
 const { parse } = require('csv-parse/sync');
@@ -58,6 +59,7 @@ const t = (ms) => new RealDate(ms).toTimeString().slice(0, 8);
     const OrderClient = dist('processes/strategies/OrderClient').default;
     let instances = config.getInstances().filter((s) => s.type === type);
     if (variant) instances = [{ ...instances[0], broker: 'kite', maxInvestment: 200000, maxProfit: 1e9 }];
+    if (process.env.INVEST) instances = [{ ...instances[0], broker: 'kite', maxInvestment: Number(process.env.INVEST) }];
 
     for (const inst of instances) {
         // broker is cleared so every instance takes the same (default) contract path; its own caps stay.
