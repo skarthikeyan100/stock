@@ -7,4 +7,4 @@ Backtest: `~/tools/momentum_weekly.py --lookback 2 --weighting reverse` (Nifty 1
 - **Monday:** on the first NIFTY tick after 09:15 the strategy buys `stocks` on every broker as market delivery orders, only if `picksWeek` is that Monday's date (stale picks never trade). A broker that already bought the week is skipped; a failed order is not retried.
 - **Friday:** at 15:00 IST (a clock check every second, not tick-driven; a restart before 15:30 still sells) it sells what Monday bought (kept in `data/momentum-weekly/positions.json`).
 - **Order path:** new IPC request `equityOrder` -> `src/momentum/equityDelivery.ts` (Kite `CNC`, `ANT.placeEquityOrder`, `Breeze.placeOrder` cash, `Prism.placeEquityDelivery`). **Not live-verified** for any broker: check the first order on each in its order book.
-- A stock whose price is above its share of `investment` gets quantity 0 and is not written.
+- A stock whose price is above its share of `investment` gets quantity 0: it stays listed (TopStockOptions reads all the picks for its Monday CE buys) but no shares are bought.

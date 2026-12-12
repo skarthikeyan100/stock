@@ -88,13 +88,13 @@ def main():
     keep = [l for l in lines[start:end] if not re.match(r"\s+(picksWeek|stocks):", l) and not re.match(r"\s{6}[A-Za-z0-9&_-]+:\s*\d+\s*$", l)]
     while keep and not keep[-1].strip():
         keep.pop()
-    new = keep + [f"    picksWeek: '{monday}'", "    stocks:"] + [f"      {s}: {q}" for s, _, _, _, q in picks if q >= 1]
+    new = keep + [f"    picksWeek: '{monday}'", "    stocks:"] + [f"      {s}: {q}" for s, _, _, _, q in picks]  # a 0 quantity stays listed: TopStockOptions reads all the picks
     lines[start:end] = new
     tmp = a.config + ".tmp"
     with open(tmp, "w") as f:
         f.write("\n".join(lines))
     os.replace(tmp, a.config)
-    print(f"momentum_picks: wrote picksWeek {monday} and {sum(1 for p in picks if p[4] >= 1)} stocks to {a.config}")
+    print(f"momentum_picks: wrote picksWeek {monday} and {len(picks)} stocks to {a.config}")
 
 
 if __name__ == "__main__":

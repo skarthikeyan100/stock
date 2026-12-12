@@ -837,10 +837,16 @@ call (`getOpenAndPrevClose`) over a static Nifty-100 universe
 (`data/nifty100_symbols.txt`, snapshotted from NSE's index-constituent CSVs —
 re-run the fetch by hand every few months to refresh it; not wired to a
 cron), ranks by `|Gap %|` descending, takes the configured rank window
-(default ranks 3–5, i.e. `rankStart: 3`, `rankCount: 3`), and for each one
+(default ranks 3–5, i.e. `rankStart: 3`, `rankCount: 3`), adds on Mondays the weekly momentum picks (below), and for each one
 buys the nearest-strike CE (gap up) or PE (gap down) option — one leg per
 (stock, broker) pair, isolated via `Promise.allSettled` so one leg's
 contract-resolution/order failure doesn't abort the others.
+**Monday weekly momentum picks**: on a Monday, every stock in the
+`WeeklyMomentumStrategy` block's `stocks` whose own open is above the previous
+close (any size of gap) also gets a CE, provided `picksWeek` is that day's date.
+A pick already in the rank window is bought once. So a Monday buys up to 8
+options (3 gap + 5 picks), other days 3. `WeeklyMomentumStrategy` need not be
+enabled; `scripts/momentum_picks.py` (run by `login.sh`) writes the picks.
 **Product (overnight, not intraday)**: the position is meant to be held
 past the session. Kite places `NRML` and Breeze `options` (both carry
 forward). ANT's buy and resting target sell pass `product: 'LONGTERM'`
@@ -891,10 +897,10 @@ strategy-side from the real fill, with the identical formula ANT's
 the broker-dispatched `brokerPlaceLimitSellBare` IPC
 (`placeLimitSellBareOnKite`/`placeLimitSellBareOnBreeze`).
 **All brokers**: the resting target-only exit is a separate limit sell
-placed after the real fill, at `min(0.0025 * stockOpen, fillPrice)` points
-above the fill price (0.25 assumed delta × 1% of the underlying's open,
-capped at 100% of the premium paid) — exit is self-managed (one resting
-limit sell per leg, no re-place-on-cancel, no reconcile), not broker-owned;
+placed after the real fill, at the price where the filled quantity earns
+`targetAmount` rupees (default 1000) per position: `fill + targetAmount /
+quantity`, rounded up to the tick. There is no stop. It is one resting limit
+sell per leg and exit is self-managed (no re-place-on-cancel, no reconcile), not broker-owned;
 `getMonitorConfig()` returns `null` and `canHandleOptionQuote()` is always
 `false` accordingly. `exitMonitor.ts`'s `SELF_MANAGED_STRATEGY_TYPES` lists
 this strategy's type so a restart's `reconcileFromTrades()` never
@@ -911,7 +917,7 @@ marker (namespaced by `userId`, same pattern as `BulkPcrAutoStartStrategy`'s
 prevents a process restart inside the trading window from re-entering all
 legs a second time the same day.
 **Config keys** (`config.yml`): `enabled`, `brokers` (or legacy single
-`broker`), `rankStart`, `rankCount`, `marketProtectionPercent`, `lots`,
+`broker`), `rankStart`, `rankCount`, `marketProtectionPercent`, `lots`, `targetAmount`,
 `logEnabled`. This places real option orders across up to `rankCount`
 stocks × `brokers.length` brokers at once; a dry run of the log output
 (rank selection, resolved contracts) should be reviewed before changing the

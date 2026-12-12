@@ -294,8 +294,9 @@ strategies:
     brokers:
       - kite
     rankStart: 3
-    rankCount: 2
-    lots: 3
+    rankCount: 3
+    lots: 1
+    targetAmount: 1000
     logEnabled: true
   - type: ButterflyStrategy
     enabled: false

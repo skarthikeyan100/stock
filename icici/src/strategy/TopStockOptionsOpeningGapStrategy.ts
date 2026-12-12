@@ -7,7 +7,7 @@ import AntContractMaster from '../ant/AntContractMaster';
 import ANT from '../ant/ANT';
 import KiteContractMaster from '../kite/KiteContractMaster';
 import BreezeContractMaster, { breezeTsym } from '../breeze/BreezeContractMaster';
-import { roundToTick } from '../util/tick';
+import { ceilToTick } from '../util/tick';
 import OrderClient from '../processes/strategies/OrderClient';
 import { Strategy } from './strategy';
 import { localDayKey } from './dayKey';
@@ -63,6 +63,7 @@ type OptionContract = { token: string; exch: string; tradingSymbol: string; lotS
 type BrokerName = 'kite' | 'breeze' | 'ant';
 
 const ATTEMPT_THROTTLE_MS = 15_000;
+const DEFAULT_TARGET_AMOUNT = 1000; // rupees of profit per option position
 
 // One resolved, broker-specific tradable contract for a ranked stock -
 // `instrumentToken` is always the ANT-native common token (see
@@ -154,6 +155,32 @@ export default class TopStockOptionsOpeningGapStrategy extends Strategy {
             Log.log(`[${this.userId}] ALERT: could not persist firedToday record - NOT executing: ${e?.message ?? e}`);
             return false;
         }
+    }
+
+    protected today(): Date {
+        return new Date();
+    }
+
+    // Monday only: the week's WeeklyMomentumStrategy picks (config.yml `picksWeek` + `stocks`) that opened above the previous close and are not
+    // already in the rank window. Read from that block whether or not WeeklyMomentumStrategy itself is enabled.
+    private weeklyGapUpPicks(ranked: RankedStock[], selected: RankedStock[]): RankedStock[] {
+        const now = this.today();
+        if (now.getDay() !== 1) return [];
+        const weekly = configService.getStrategyConfig('WeeklyMomentumStrategy') as any;
+        if (String(weekly.picksWeek) !== localDayKey(now)) {
+            Log.log(`[${this.userId}] weekly momentum picks are for week '${weekly.picksWeek}', not ${localDayKey(now)} - only the gap stocks today`);
+            return [];
+        }
+        const taken = new Set(selected.map((s) => s.symbol));
+        const picks: RankedStock[] = [];
+        for (const symbol of Object.keys(weekly.stocks ?? {})) {
+            const stock = ranked.find((r) => r.symbol === symbol);
+            if (!stock) Log.log(`[${this.userId}] weekly pick ${symbol}: no open/prevClose data - not bought`);
+            else if (!(stock.gapPct > 0)) Log.log(`[${this.userId}] weekly pick ${symbol}: gap ${stock.gapPct}% is not up - not bought`);
+            else if (taken.has(symbol)) Log.log(`[${this.userId}] weekly pick ${symbol} is already in the gap selection - bought once`);
+            else picks.push(stock);
+        }
+        return picks;
     }
 
     receive(oldStats, newStats) {
@@ -260,6 +287,11 @@ export default class TopStockOptionsOpeningGapStrategy extends Strategy {
         const rankCount: number = config.rankCount ?? 3;
         const lots: number = config.lots ?? 1;
         const logEnabled: boolean = config.logEnabled ?? true;
+        const targetAmount = Number(config.targetAmount ?? DEFAULT_TARGET_AMOUNT);
+        if (!(targetAmount > 0)) {
+            Log.log(`[${this.userId}] ALERT: invalid targetAmount ${config.targetAmount} - not trading`);
+            return;
+        }
         const marketProtectionPercent: number = toPercentNumber(config.marketProtectionPercent) ?? 5;
 
         const universe = loadStockSymbols();
@@ -310,7 +342,9 @@ export default class TopStockOptionsOpeningGapStrategy extends Strategy {
             Log.log(`[${this.userId}] invalid rankStart=${rankStart}/rankCount=${rankCount}, skipping`);
             return;
         }
-        const selected = ranked.slice(rankStart - 1, rankStart - 1 + rankCount);
+        const gapSelected = ranked.slice(rankStart - 1, rankStart - 1 + rankCount);
+        const weeklyPicks = this.weeklyGapUpPicks(ranked, gapSelected);
+        const selected = [...gapSelected, ...weeklyPicks];
         if (selected.length === 0) {
             Log.log(`[${this.userId}] no stocks in rank window ${rankStart}-${rankStart + rankCount - 1} (${ranked.length} ranked rows), skipping`);
             return;
@@ -318,7 +352,8 @@ export default class TopStockOptionsOpeningGapStrategy extends Strategy {
 
         if (logEnabled) {
             Log.log(`[${this.userId}] selected ${selected.length} stock(s) for ranks ${rankStart}-${rankStart + rankCount - 1}: ` +
-                selected.map(s => `${s.symbol}(${s.gapPct}%)`).join(', '));
+                gapSelected.map(s => `${s.symbol}(${s.gapPct}%)`).join(', ') +
+                (weeklyPicks.length ? `; plus weekly momentum gap-up: ${weeklyPicks.map(s => `${s.symbol}(${s.gapPct}%)`).join(', ')}` : ''));
         }
 
         const brokers = this.configuredBrokers(config);
@@ -438,7 +473,7 @@ export default class TopStockOptionsOpeningGapStrategy extends Strategy {
         // restart cannot re-enter these legs. Aggregation/durablyDisable happen in the background.
         const tDispatch = Date.now();
         const legPromises = resolvedLegs.map((leg) =>
-            this.enterLeg(leg, lots, logEnabled, marketProtectionPercent));
+            this.enterLeg(leg, lots, logEnabled, marketProtectionPercent, targetAmount));
         void Promise.allSettled(legPromises).then((results) => {
             Log.log(`[${this.userId}] timing all ${resolvedLegs.length} leg(s) settled: ${Date.now() - tDispatch}ms after dispatch (total ${Date.now() - tStart}ms since executeTrade start)`);
             // Counts by whether the buy actually filled (enterLeg's `entered`
@@ -505,7 +540,8 @@ export default class TopStockOptionsOpeningGapStrategy extends Strategy {
         leg: BrokerLeg,
         lots: number,
         logEnabled: boolean,
-        marketProtectionPercent: number
+        marketProtectionPercent: number,
+        targetAmount: number
     ): Promise<{ entered: boolean }> {
         const { stock, optionType, broker } = leg;
         try {
@@ -540,13 +576,13 @@ export default class TopStockOptionsOpeningGapStrategy extends Strategy {
                 //
                 // No pre-trade option LTP any more: buys MARKET (with market
                 // protection), and the target is sized server-side (antExecutor)
-                // from the real fill price and stock.latestOpen.
+                // from the real fill price and quantity and targetAmount.
                 const trade = await OrderClient.getInstance().antBuyTargetOnly(this.userId, {
                     tradingSymbol: leg.tradingSymbol,
                     instrumentId: leg.instrumentToken,
                     quantity,
                     exchange: leg.exchange,
-                    underlyingOpen: stock.latestOpen,
+                    targetAmount,
                     marketProtectionPercent,
                     product: 'LONGTERM', // overnight (NRML-equivalent), not the INTRADAY default the broker squares off at ~3:20pm
                 });
@@ -586,8 +622,8 @@ export default class TopStockOptionsOpeningGapStrategy extends Strategy {
             // marketBuyBareOnKite/marketBuyBareOnBreeze's own header comments).
             // Mirrors the ant branch's own shape: buy -> real fill -> own resting
             // target-only limit sell, sized from the ACTUAL fill price exactly
-            // like antExecutor's marketEntry formula - min(0.25 delta x 1% of the
-            // underlying's open, the premium actually paid), tick-rounded.
+            // like antExecutor's marketEntry formula - targetAmount rupees over
+            // the filled quantity, rounded up to the tick.
             const trade = await OrderClient.getInstance().butterflyBuyLeg(this.userId, {
                 broker,
                 tradingSymbol: leg.tradingSymbol,
@@ -601,8 +637,7 @@ export default class TopStockOptionsOpeningGapStrategy extends Strategy {
                 Log.log(`[${this.userId}] ALERT: ${stock.symbol} ${leg.tradingSymbol} broker=${broker} qty=${trade.quantity} entry=${trade.price} FILLED but price is unusable - skipping sell placement, position is LIVE and UNPROTECTED (buy=${buyMs}ms)`);
                 return { entered: true };
             }
-            const targetPoints = Math.min(0.0025 * stock.latestOpen, trade.price);
-            const targetPrice = roundToTick(trade.price + targetPoints);
+            const targetPrice = ceilToTick(trade.price + targetAmount / trade.quantity);
             const tSell = Date.now();
             try {
                 await OrderClient.getInstance().brokerPlaceLimitSellBare(this.userId, {

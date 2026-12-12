@@ -360,8 +360,8 @@ class OrderClient {
     // ANT-specific (see orderProtocol.ts's comment) - plain MARKET buy (with
     // market protection), no broker-side bracket/cover, waits for the real
     // fill inside `order` and returns the resulting Trade (targetPrice set
-    // after the real fill from underlyingOpen).
-    async antBuyTargetOnly(userId: string, payload: { tradingSymbol: string; instrumentId: string; quantity: number; exchange: 'NFO' | 'BFO'; underlyingOpen: number; marketProtectionPercent: number; product?: 'INTRADAY' | 'LONGTERM' }): Promise<Trade> {
+    // after the real fill from targetAmount).
+    async antBuyTargetOnly(userId: string, payload: { tradingSymbol: string; instrumentId: string; quantity: number; exchange: 'NFO' | 'BFO'; targetAmount: number; marketProtectionPercent: number; product?: 'INTRADAY' | 'LONGTERM' }): Promise<Trade> {
         return this.call('antBuyTargetOnly', userId, payload, buyRequestTimeoutMs(payload.quantity));
     }
 

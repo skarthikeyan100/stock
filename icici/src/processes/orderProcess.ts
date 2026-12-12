@@ -980,11 +980,11 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
             // to actually execute inside `order`, where antExecutor.ts's
             // singletons live.
             case 'antBuyTargetOnly': {
-                const { tradingSymbol, instrumentId, quantity, exchange, underlyingOpen, marketProtectionPercent, product } = req.payload;
+                const { tradingSymbol, instrumentId, quantity, exchange, targetAmount, marketProtectionPercent, product } = req.payload;
                 // No pre-trade option LTP any more, so no value estimate (same as 'buyIndex').
                 return await placeOrderWithPendingGuard(req, undefined, () =>
                     antExecutor.enterPosition(req.userId, tradingSymbol, instrumentId, quantity, exchange, 0, 0, 'target-only', undefined,
-                        { underlyingOpen, marketProtectionPercent: String(marketProtectionPercent), product }),
+                        { targetAmount, marketProtectionPercent: String(marketProtectionPercent), product }),
                 );
             }
 

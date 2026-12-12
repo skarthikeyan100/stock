@@ -5,7 +5,7 @@ import Log from '../../util/Log';
 import { getSpotLtp } from './spotQuote';
 import ANT, { AntProduct } from '../../ant/ANT';
 import { cancelOrderWithFillRecheck, emptyExitTrade } from './BrokerExecutor';
-import { roundToTick } from '../../util/tick';
+import { ceilToTick, roundToTick } from '../../util/tick';
 import { orderPriceOf } from './orderPrice';
 import AntOrderNotifyStream from '../../ant/AntOrderNotifyStream';
 import AntContractMaster from '../../ant/AntContractMaster';
@@ -265,14 +265,14 @@ export async function enterPosition(
     stopLossPoints: number,
     orderMode: 'bracket' | 'cover' | 'target-only' = 'bracket',
     knownLtp?: { ltp: number; atMs: number },
-    marketEntry?: { underlyingOpen: number; marketProtectionPercent: string; product?: 'INTRADAY' | 'LONGTERM' },
+    marketEntry?: { targetAmount: number; marketProtectionPercent: string; product?: 'INTRADAY' | 'LONGTERM' },
     // One chunk of a split manual buy: no broker bracket (see enterManualPositionChunked), target/stop are watched in-app.
     inAppExit = false,
     // The plain (strategy) buy only: cut to the whole lots that fit in this cost at the order price (util/buyBudget.ts).
     maxCost?: number
 ): Promise<Trade> {
-    if (marketEntry && !(marketEntry.underlyingOpen > 0)) {
-        throw new Error(`enterPosition ${tradingSymbol}: invalid underlyingOpen ${marketEntry.underlyingOpen} - order not placed`);
+    if (marketEntry && !(marketEntry.targetAmount > 0)) {
+        throw new Error(`enterPosition ${tradingSymbol}: invalid targetAmount ${marketEntry.targetAmount} - order not placed`);
     }
     // marketEntry only makes sense for the plain (non-bracket/cover) MARKET-buy path -
     // a caller passing it together with orderMode 'bracket'/'cover' would have
@@ -461,8 +461,8 @@ export async function enterPosition(
             //
             // marketEntry callers pass no pre-trade targetPoints (no pre-trade option
             // LTP is fetched any more) - the target is instead sized here from the
-            // real fill price: 0.25 delta x 1% of the underlying's open, capped at 100%
-            // of the premium actually paid.
+            // real fill: the price at which the filled quantity earns targetAmount rupees,
+            // rounded up to the tick.
             //
             // entryPrice<=0 guard: resolveUnconfirmedAntBuy's trade-book fallback (above)
             // is documented elsewhere as an unverified best-guess shape - if it ever
@@ -475,11 +475,10 @@ export async function enterPosition(
             if (marketEntry && !(entryPrice > 0)) {
                 Log.log(`[order] ALERT: ${tradingSymbol} resolved entryPrice=${entryPrice} for ${userId} - buy filled but price is unusable; skipping target so no sell is placed at a bad price. Position is LIVE and UNPROTECTED - manual review required.`);
             } else {
-                const effectiveTargetPoints = marketEntry
-                    ? Math.min(0.0025 * marketEntry.underlyingOpen, entryPrice)
-                    : targetPoints;
-                trade.targetPoints = effectiveTargetPoints;
-                trade.targetPrice = roundToTick(entryPrice + effectiveTargetPoints);
+                trade.targetPrice = marketEntry
+                    ? ceilToTick(entryPrice + marketEntry.targetAmount / trade.quantity)
+                    : roundToTick(entryPrice + targetPoints);
+                trade.targetPoints = marketEntry ? Math.round((trade.targetPrice - entryPrice) * 100) / 100 : targetPoints;
                 if (trade.token) exitMonitor.registerTrade(trade, exchange, 'ant', true);
             }
         }
