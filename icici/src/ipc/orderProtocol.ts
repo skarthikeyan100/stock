@@ -8,6 +8,8 @@ export const ORDER_SOCKET_PATH = process.env.ORDER_IPC_SOCKET || '/tmp/icici-ord
 
 export type OrderRequestType =
     | 'buyContract'
+    // One NSE equity delivery order (WeeklyMomentumStrategy): { broker, symbol, qty, side: 'BUY'|'SELL', price? } -> { orderId }. Not booked as a position.
+    | 'equityOrder'
     | 'sellContract'
     | 'buyIndex'
     | 'squareOff'

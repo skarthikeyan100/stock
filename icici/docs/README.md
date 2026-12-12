@@ -14,7 +14,7 @@ Pending work lives in `../ToDo.md` (kept at the repo root because `CLAUDE.md` an
 - `onboarding-user.md` - open items for user onboarding
 - `RuleBasedStrategy.md` - rule-based strategy and its backtests
 - `RUN_MOCK_MODE.md` - running in mock mode
-- `momentum-amo.md` - weekly momentum AMO buys (Monday) / sells (Friday), started by `login.sh`
+- `momentum-weekly.md` - WeeklyMomentumStrategy: weekly momentum buys (Monday) / sells (Friday), picks written by `login.sh`
 
 ## status/ (open items, cited from code comments)
 - `bugs.md` - open bugs

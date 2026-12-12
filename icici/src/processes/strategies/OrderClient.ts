@@ -235,6 +235,10 @@ class OrderClient {
         return this.call('buyIndex', userId, payload, buyRequestTimeoutMs(payload.quantity));
     }
 
+    async equityOrder(userId: string, payload: { broker: string; symbol: string; qty: number; side: 'BUY' | 'SELL'; price?: number }): Promise<{ orderId: string }> {
+        return this.call('equityOrder', userId, payload);
+    }
+
     async squareOff(userId: string, payload: { tsym?: string; token?: string; quantity?: number; exchange?: 'NFO' | 'BFO'; broker?: string }): Promise<any> {
         return this.call('squareOff', userId, payload);
     }

@@ -23,6 +23,7 @@ import { ownSocketTracker } from '../ipc/ownSocket';
 import { verifyMasterFiles } from '../util/masterFiles';
 import { DataLink } from '../ipc/DataLink';
 import net from 'net';
+import { placeEquityDelivery } from '../momentum/equityDelivery';
 import fs from 'fs';
 import Log from '../util/Log';
 import Mongo from '../tools/mongo';
@@ -1137,6 +1138,13 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
             case 'getContractByPriceRange': {
                 const result = await prismExecutor.getContractByPriceRange(req.payload.right);
                 return { kind: 'response', id: req.id, ok: true, result };
+            }
+
+            case 'equityOrder': {
+                const { broker, symbol, qty, side, price } = req.payload;
+                const orderId = await placeEquityDelivery(broker, { symbol, qty: Number(qty), side, amo: false, price });
+                Log.log(`[order] equity ${side} ${qty} ${symbol} on ${broker} for ${req.userId}: order ${orderId}`);
+                return { kind: 'response', id: req.id, ok: true, result: { orderId } };
             }
 
             case 'getToken': {

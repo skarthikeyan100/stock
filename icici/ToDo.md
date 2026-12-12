@@ -5,7 +5,7 @@ This file is a snapshot of pending/in-progress work, kept current by hand (there
 
 ## Open decisions / unfinished work
 
-- **Weekly momentum AMO orders (2026-12-12, `scripts/momentum-amo.js`, guide `docs/guides/momentum-amo.md`):** `BROKERS` ships empty (no orders). Equity delivery / AMO order fields for Kite, ANT, Breeze and Prism are not live-verified: before filling `BROKERS`, test each broker with one share and check its order book. Open questions: Rs 1L is per broker; Breeze has no AMO flag; a Monday login after 09:15 places nothing.
+- **WeeklyMomentumStrategy (2026-12-12, guide `docs/guides/momentum-weekly.md`):** ships `enabled: false`. The equity delivery order fields for Kite, ANT, Breeze and Prism are not live-verified: before enabling, test each broker with one share and check its order book. `investment` is per broker; a stock above its share of it gets quantity 0.
 - **First live check of service candles (2026-12-08).** HighLow and OptimizedTrade read candles only from the data service (`later/data`, port 4000), which must be running; not live-verified. Compare a few candles in the HighLow log with the chart, and see that a just-closed candle arrives within the 8 s wait.
 - **No ANT bracket on manual buys (2026-11-27, item 184 in `open-review-items.md`; the server half loaded at the 2026-12-01 22:34 start):** the platform watches target / stop itself; no stop rests at AliceBlue. Not live-verified.
 - **Trading page: one card after Buy, editable target / stop (2026-11-27, item 183 in `open-review-items.md`; the page is deployed, the server half loaded at the 2026-12-01 22:34 start):** not seen in a browser, not live-verified. First-live check: one card after a buy; Edit a stop, confirm it (and a Kite GTT) changes.

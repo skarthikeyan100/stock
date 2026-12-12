@@ -575,6 +575,13 @@ strategies:
 forecast:
   company:
     name: Karthikeyan S
+  - type: WeeklyMomentumStrategy
+    enabled: false
+    brokers:
+      - kite
+    investment: 100000
+    picksWeek: ''
+    stocks: {}
   maxActiveContractors: 5
   sessionDays:
     individual: 365

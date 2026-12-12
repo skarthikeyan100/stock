@@ -27,6 +27,7 @@ import ExpiryStrategy from './ExpiryStrategy';
 import ExpiryRocStrategy from './ExpiryRocStrategy';
 import HighLowStrategy from './HighLowStrategy';
 import FrontendStrategy from './FrontendStrategy';
+import WeeklyMomentumStrategy from './WeeklyMomentumStrategy';
 import { StrategyInstanceConfig } from '../prism/AppConfig';
 import { expandRuleBasedConfig, expandStrategyInstances } from '../util/strategyInstances';
 
@@ -58,6 +59,7 @@ STRATEGY_REGISTRY.set('SimpleContinuousStrategy', SimpleContinuousStrategy);
 STRATEGY_REGISTRY.set('DoubledSimpleContinuousStrategy', DoubledSimpleContinuousStrategy);
 STRATEGY_REGISTRY.set('ScaledHedgedStrategy', ScaledHedgedStrategy);
 STRATEGY_REGISTRY.set('FrontendStrategy', FrontendStrategy);
+STRATEGY_REGISTRY.set('WeeklyMomentumStrategy', WeeklyMomentumStrategy);
 
 export function createStrategy(config: StrategyInstanceConfig): Strategy | null {
     const StrategyClass = STRATEGY_REGISTRY.get(config.type);
