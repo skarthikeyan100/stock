@@ -320,8 +320,8 @@ class NorenRestApi {
     // if (order.trigger_price !== undefined)
     //   values["trgprc"] = order.trigger_price.toString();
 
-    // if (order.amo !== undefined)
-    //   values["amo"] = order.amo;
+    // After-market order (equity delivery, scripts/momentum-amo.js): Noren's `amo` field. Unverified live - see Prism.placeEquityDelivery.
+    if (order.amo) values["amo"] = 'Yes';
 
     // Cover order (prd 'H') - book-loss price is required; unverified live
     // (never tested against a real Shoonya response - see prismExecutor.ts's

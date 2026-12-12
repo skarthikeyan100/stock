@@ -1251,6 +1251,22 @@ export default class Prism {
         brokerOrderAccepted('prism');
     }
 
+    // Equity delivery (NSE cash, prd 'C') order for scripts/momentum-amo.js. amo=true sets Noren's amo flag (after-market order). NOT yet verified
+    // against a live Shoonya response: tsym '<SYMBOL>-EQ' and the amo flag - check the first live order's logged reply.
+    placeEquityDelivery = async (params: { symbol: string; qty: number; side: 'B' | 'S'; amo: boolean; price?: number }): Promise<{ orderNo: string }> => {
+        if (!(params.qty > 0)) throw new Error(`Prism: refusing a zero/invalid-quantity order for ${params.symbol}`);
+        const order = {
+            trantype: params.side, prd: 'C', exch: 'NSE', tsym: `${params.symbol}-EQ`, qty: params.qty,
+            prctyp: params.price === undefined ? 'MKT' : 'LMT', prc: params.price ?? 0, amo: params.amo,
+        };
+        Log.log('[Prism] equity order', order);
+        const response = await NorenRestApi.place_order(order) as any;
+        Log.log('[Prism] equity order reply', response);
+        this._assertOrderAccepted(response, order);
+        this.placedOrderIds.add(String(response.norenordno));
+        return { orderNo: String(response.norenordno) };
+    }
+
     squareOffOrder = async (token, qty, user?: string, price?: number) => {
         let tsymForCleanup: string | undefined;
         try {

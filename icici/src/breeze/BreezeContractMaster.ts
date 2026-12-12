@@ -305,6 +305,12 @@ class BreezeContractMaster {
         return this.nseCache;
     }
 
+    // ICICI's stockCode (ShortName) of an NSE cash equity by its NSE trading symbol, e.g. 'VEDL' -> 'VEDLIM'; undefined when not listed.
+    async findCashShortName(symbol: string): Promise<string | undefined> {
+        await this.ensureLoaded();
+        return this.loadNse().find((r) => r.symbol === symbol && r.series === 'EQ')?.shortName;
+    }
+
     // The option list for one underlying - BFO for SENSEX, NFO otherwise. Callers pass either
     // an index name ('NIFTY'/'SENSEX') or an ICICI shortName; both normalize to the same list.
     private optionsFor(underlying: string): FnoRecord[] {

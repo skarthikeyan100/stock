@@ -742,6 +742,32 @@ class ANT {
         return this.submitOrder('placeOrder', body);
     }
 
+    // Equity delivery (NSE cash) order for scripts/momentum-amo.js; amo=true sends orderComplexity 'AMO' (after-market order). NOT yet verified
+    // against a live AliceBlue response: tradingSymbol '<SYMBOL>-EQ', product 'LONGTERM' (delivery) and complexity 'AMO' follow placeOrder's
+    // field names - check the logged request/response of the first live order and correct here if the broker rejects them.
+    async placeEquityOrder(params: {
+        instrumentId: string;
+        tradingSymbol: string;
+        quantity: number;
+        transactionType: 'BUY' | 'SELL';
+        price?: number; // omitted => MARKET
+        amo: boolean;
+    }): Promise<{ orderNo: string }> {
+        const body = [{
+            exchange: 'NSE',
+            instrumentId: params.instrumentId,
+            tradingSymbol: params.tradingSymbol,
+            transactionType: params.transactionType,
+            quantity: params.quantity,
+            product: 'LONGTERM',
+            orderType: orderTypeFor(params.price),
+            price: params.price ?? 0,
+            orderComplexity: params.amo ? 'AMO' : 'REGULAR',
+            validity: 'DAY',
+        }];
+        return this.submitOrder('placeEquityOrder', body);
+    }
+
     // NOTE ON targetLegPrice/slLegPrice: unlike Kite's GTT (placed AFTER
     // entry, once the fill price is known, with absolute trigger prices), a
     // Bracket Order on ANT IS the entry order itself - the fill price isn't
