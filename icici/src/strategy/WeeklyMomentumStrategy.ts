@@ -12,12 +12,12 @@ import { normalizeBrokerList } from '../util/brokerName';
 // smallest share).
 //   Monday, on the first NIFTY tick after the open: buy `stocks` (market delivery orders) on every broker, but only if `picksWeek` is this
 //     Monday's date - picks left over from an earlier week are never traded.
-//   Friday, on the first tick at or after 15:00 (skipped after 15:25): sell what Monday bought.
+//   Friday at 15:00 IST (a clock check every second, not a tick; a process that starts later still sells until 15:30): sell what Monday bought.
 //   Other days: nothing. `brokers: []` = no orders. A broker that already bought this week is skipped, so a restart or a second Monday tick
 //   never doubles an order; a failed order is not retried (its outcome may be unknown). What Monday bought is kept in LEDGER for Friday.
 const LEDGER = path.join(__dirname, '../../data/momentum-weekly/positions.json');
 const VALID = ['kite', 'breeze', 'ant', 'prism'];
-const OPEN_MIN = 9 * 60 + 15, SELL_FROM_MIN = 15 * 60, SELL_UNTIL_MIN = 15 * 60 + 25;
+const OPEN_MIN = 9 * 60 + 15, SELL_FROM_MIN = 15 * 60, SELL_UNTIL_MIN = 15 * 60 + 30;
 
 interface Buy { symbol: string; qty: number; orderId: string; sold: boolean }
 interface WeekRecord { week: string; brokers: Record<string, { buys: Buy[] }> }
@@ -32,11 +32,23 @@ function istNow(): { date: string; minutes: number; weekday: string } {
 
 export default class WeeklyMomentumStrategy extends Strategy {
     private running = false;
-    private doneKey: string | null = null; // `${date}:buy` / `${date}:sell`: that day's flow has run, do not run it again on the next tick
+    private doneKey: string | null = null; // `${date}:buy` / `${date}:sell`: that day's flow has run, do not run it again
 
     constructor(userId?: string) {
         super(userId);
         this.enabled = this.instanceConfig().enabled;
+        setInterval(() => { void this.fridaySell(); }, 1000).unref(); // the Friday sell is clock-driven, it does not wait for a tick
+    }
+
+    private async fridaySell(): Promise<void> {
+        if (!this.enabled || !this.stateLoaded || this.running) return;
+        const t = istNow();
+        if (t.weekday !== 'Fri' || t.minutes < SELL_FROM_MIN || t.minutes >= SELL_UNTIL_MIN || this.doneKey === `${t.date}:sell`) return;
+        const brokers = this.brokers();
+        if (!brokers.length) return; // brokers: [] - no orders
+        this.running = true;
+        this.doneKey = `${t.date}:sell`; // set before any order: a failure is logged, never retried
+        try { await this.sellFlow(t.date, brokers); } catch (e) { Log.log(`[${this.userId}] sell flow failed:`, e); } finally { this.running = false; }
     }
 
     receive(_oldStats: any, _newStats: any) {}
@@ -56,18 +68,15 @@ export default class WeeklyMomentumStrategy extends Strategy {
     async processNiftyQuote(_quote: NiftyQuote): Promise<void> {
         if (!this.enabled || this.running) return;
         const t = istNow();
-        let flow: 'buy' | 'sell' | null = null;
-        if (t.weekday === 'Mon' && t.minutes >= OPEN_MIN && t.minutes < SELL_FROM_MIN) flow = 'buy';
-        else if (t.weekday === 'Fri' && t.minutes >= SELL_FROM_MIN && t.minutes < SELL_UNTIL_MIN) flow = 'sell';
-        if (!flow || this.doneKey === `${t.date}:${flow}`) return;
+        if (t.weekday !== 'Mon' || t.minutes < OPEN_MIN || t.minutes >= SELL_FROM_MIN || this.doneKey === `${t.date}:buy`) return;
         const brokers = this.brokers();
         if (!brokers.length) return; // brokers: [] - no orders
         this.running = true;
-        this.doneKey = `${t.date}:${flow}`; // set before any order: a failure is logged, never retried on the next tick
+        this.doneKey = `${t.date}:buy`; // set before any order: a failure is logged, never retried on the next tick
         try {
-            if (flow === 'buy') await this.buyFlow(t.date, brokers); else await this.sellFlow(t.date, brokers);
+            await this.buyFlow(t.date, brokers);
         } catch (e) {
-            Log.log(`[${this.userId}] ${flow} flow failed:`, e);
+            Log.log(`[${this.userId}] buy flow failed:`, e);
         } finally {
             this.running = false;
         }
