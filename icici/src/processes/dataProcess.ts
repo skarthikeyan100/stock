@@ -18,6 +18,7 @@ import ANT from '../ant/ANT';
 import Breeze from '../breeze/Breeze';
 import { DataServer } from './data/DataServer';
 import { getTickStore } from './data/TickStore';
+import { PrismSubscribe } from './data/PrismSubscribe';
 import { FeedSource, DEFAULT_FEED_SOURCE } from '../ipc/feedSource';
 
 // Entry point for the `data` process. Owns every broker connection actually
@@ -56,13 +57,18 @@ async function main() {
         }
         op(stream, feed);
     };
+    // Every subscribed contract is also recorded by the Prism capture (~/later/data). Requests only: ticks still come from the streams above.
+    const prismCapture = new PrismSubscribe();
     // The exchange ('NFO'/'BFO') comes from DataLink callers (tokenRouter / exitMonitor); each DataStream defaults to 'NFO' when omitted.
     server = new DataServer({
-        subscribe: (kind, token, source, exchange) => withStream(source, (stream, feed) => {
-            if (kind === 'subscribe') stream.subscribeOption(token, exchange);
-            else if (stream.subscribeOptionDepth) stream.subscribeOptionDepth(token, exchange);
-            else Log.log(`[data] subscribeDepth: ${feed} stream does not support depth mode`);
-        }),
+        subscribe: (kind, token, source, exchange) => {
+            withStream(source, (stream, feed) => {
+                if (kind === 'subscribe') stream.subscribeOption(token, exchange);
+                else if (stream.subscribeOptionDepth) stream.subscribeOptionDepth(token, exchange);
+                else Log.log(`[data] subscribeDepth: ${feed} stream does not support depth mode`);
+            });
+            try { prismCapture.subscribe(token, exchange); } catch (e) { /* recording only, never the feed */ }
+        },
         unsubscribe: (kind, token, source, exchange) => withStream(source, (stream, feed) => {
             if (kind === 'subscribe') stream.unsubscribeOption(token, exchange);
             else if (stream.unsubscribeOptionDepth) stream.unsubscribeOptionDepth(token, exchange);
@@ -80,6 +86,7 @@ async function main() {
         },
     });
     server.start();
+    prismCapture.start();
     // Tick history of option contracts (settings.storeTicks): starts its own flush timer; Mongo may still be down (retried, never fatal).
     getTickStore().start();
     process.on('SIGTERM', () => {
