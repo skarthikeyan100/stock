@@ -244,6 +244,12 @@ async function main() {
     assert(startErrs({ entryStartTime: '9:5' }).some((e) => /entryStartTime must be 'HH:mm'/.test(e)), 'a malformed settings.entryStartTime is refused');
     assert(startErrs({}, { entryStartTime: '10:00' }).some((e) => /entryStartTime is a global setting/.test(e)), 'entryStartTime on a strategy block is refused');
 
+    // --- initialQuantity 0: SimpleContinuous sizes its root from maxInvestment; no other strategy, and no negative size ---
+    const simple = (type: string, initialQuantity: number) => validateConfigFile({ settings: {}, strategies: [{ type, enabled: true, brokers: ['ant'], initialQuantity, maxInvestment: 50000, target: 10, stop: 10, maxProfit: 10000 }] });
+    assert(simple('SimpleContinuousStrategy', 0).length === 0, 'SimpleContinuous initialQuantity 0 (size by maxInvestment) is accepted');
+    assert(simple('SimpleContinuousStrategy', -65).some((e) => e.includes('initialQuantity')), 'a negative SimpleContinuous initialQuantity is refused');
+    assert(simple('DoubledSimpleContinuousStrategy', 0).some((e) => e.includes('initialQuantity')), 'other strategies still need initialQuantity > 0');
+
     fs.rmSync(cfgDir, { recursive: true, force: true });
 
     if (process.exitCode === 1) {

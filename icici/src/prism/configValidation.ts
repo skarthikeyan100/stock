@@ -216,6 +216,8 @@ export function validateNumericRanges(label: string, obj: Record<string, any>): 
     for (const field of POSITIVE_QUANTITY_FIELDS) {
         if (isNum(obj[field]) && obj[field] <= 0) {
             if (field === 'quantity' && obj[field] === QUANTITY_SENTINEL_VALUE && QUANTITY_SENTINEL_TYPES.includes(label)) continue;
+            // SimpleContinuous sizes its root from maxInvestment when initialQuantity is 0 (ContinuousHedgeBase.openRoot).
+            if (field === 'initialQuantity' && obj[field] === 0 && label === 'SimpleContinuousStrategy') continue;
             errors.push(`${label}.${field} must be > 0 (got ${obj[field]})`);
         }
     }
