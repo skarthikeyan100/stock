@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Spinner } from 'react-bootstrap';
 import { apiFetch } from '../utils/api';
 import LockProfitsButton from './LockProfitsButton';
+import StatusReport from './StatusReport';
 
-// The console's `status net` and `status` (GET /admin/status/net, /admin/status): the server returns the console text, shown here as it is,
-// in a fixed-width block that scrolls sideways on a narrow screen. Read when the tab is opened and on Refresh; no polling.
+// The console's `status net` and `status` (GET /admin/status/net, /admin/status): the server returns the console text, shown here as tables
+// (StatusReport); a failed run is shown as the text itself. Read when the tab is opened and on Refresh; no polling.
 const REPORTS = [
   { url: '/admin/status/net', title: 'status net' },
   { url: '/admin/status', title: 'status' },
@@ -59,7 +60,7 @@ export default function AdminStatus() {
             ) : report.failed ? (
               <Alert variant="warning" className="py-2 mb-0"><pre className="mb-0 small" style={{ overflowX: 'auto' }}>{report.text}</pre></Alert>
             ) : (
-              <pre className="border rounded p-2 mb-0 bg-body-tertiary" style={{ overflowX: 'auto', fontSize: '0.75rem' }}>{report.text}</pre>
+              <StatusReport text={report.text} />
             )}
           </div>
         );
