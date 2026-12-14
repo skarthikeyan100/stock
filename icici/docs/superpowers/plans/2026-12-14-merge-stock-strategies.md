@@ -9,18 +9,21 @@ over from a Friday holiday are sold on the next Monday unless picked again.
 ## Decisions
 1. The merged strategy is the class `TopStockOptionsOpeningGapStrategy` (same type name, userId, reset button).
 2. `enabled` on its config block is the only on/off switch. The automatic self-disable is removed.
-3. ASSUMPTION (user did not answer): gap options are bought **every trading day** at the opening while enabled.
+3. Gap options are bought **every trading day** at the opening while enabled (confirmed by the user).
 4. User rule: **if Monday is a holiday, skip** the Monday job (no share buys, no weekly CEs, nothing moved to Tuesday).
    Shares still held are then sold by that week's Friday sell. The same applies if Monday is missed.
 5. All settings move into the TopStock block (Step 4). The share brokers are a separate key `shareBrokers`
-   (`[]` = no share orders). The `WeeklyMomentumStrategy` block is kept, not deleted (project rule), and does nothing.
+   (`[]` = no share orders). The old `WeeklyMomentumStrategy` block is **removed** from config.yml (the user
+   allowed this, although the project rule is never to delete a block).
 6. A failed or unknown sell is not retried (it could sell twice): it is logged as ALERT for manual action.
 
 ## Rules for the implementer
 - Commit on the current branch `main`. No new branch, no worktree.
 - Run `git status --short` first. `docs/guides/strategies.md`, `frontend/src/pages/AdminPage.tsx` and
-  `config.yml` already hold someone else's uncommitted changes. Edit these three files as below, but
-  **do not commit them**, and do not run the frontend build. Report this to the user.
+  `config.yml` already hold earlier uncommitted changes. The user allows committing these three files,
+  earlier changes included. The committed `AdminPage.tsx` imports the untracked
+  `frontend/src/components/LossBudgetPanel.tsx`, so commit that file with it. Leave all other changes alone.
+- Do not run the frontend build (it deploys, and other uncommitted frontend work would ship with it).
 - Do Steps 1-5 together (the code, config and picks script depend on each other), after 15:30 IST.
 - Do not run the full test suite. Do not start or restart the platform.
 
@@ -199,12 +202,12 @@ const SELL_FROM_MIN = 15 * 60, SELL_UNTIL_MIN = 15 * 60 + 30;
    delete the line `if (enteredCount > 0) this.durablyDisable(...)` and the two comment lines above it.
    In comments that mention `durablyDisable`, drop that mention.
 
-## Step 3: retire the old class
+## Step 3: remove the old class
 - Delete `src/strategy/WeeklyMomentumStrategy.ts`.
 - `src/strategy/StrategyFactory.ts`: delete its `import` and `STRATEGY_REGISTRY.set('WeeklyMomentumStrategy', ...)`.
-  Add above `createStrategy`: `const RETIRED = ['WeeklyMomentumStrategy']; // retired: merged into TopStockOptionsOpeningGapStrategy`
-  and as the first line inside `createStrategy`: `if (RETIRED.includes(config.type)) return null;`
-- Leave `src/util/strategyInstances.ts` unchanged (the block must stay in `MULTI_BROKER_TYPES`).
+- `src/util/strategyInstances.ts`: delete the `'WeeklyMomentumStrategy', // ...` line from `MULTI_BROKER_TYPES`.
+- `src/ipc/orderProtocol.ts`: in the `equityOrder` comment, replace `WeeklyMomentumStrategy` with
+  `TopStockOptionsOpeningGapStrategy`.
 
 ## Step 4: update the config blocks and the picks script
 `config.yml`: change only these two blocks (use the Edit tool). Copy `investment`, `picksWeek` and `stocks`
@@ -230,13 +233,8 @@ const SELL_FROM_MIN = 15 * 60, SELL_UNTIL_MIN = 15 * 60 + 30;
       BANKBARODA: 73
       GAIL: 128
 ```
-```yaml
-  # Retired: merged into TopStockOptionsOpeningGapStrategy. Kept because blocks are never deleted; it does nothing.
-  - type: WeeklyMomentumStrategy
-    enabled: false
-    brokers:
-      - kite
-```
+Then delete the whole `- type: WeeklyMomentumStrategy` block, down to the next top-level key (`forecast:`).
+
 `scripts/momentum_picks.py`:
 - `BLOCK = "  - type: TopStockOptionsOpeningGapStrategy"`
 - Replace `WeeklyMomentumStrategy` with `TopStockOptionsOpeningGapStrategy` in its docstring and its two error messages.
@@ -298,10 +296,10 @@ const take = () => { const s = sent.sort(); sent = []; return s; };
   match "Decisions": settings are in the TopStock block, `shareBrokers` chooses the share brokers, its `enabled`
   switches shares too, a Monday holiday skips the week's buys.
 - `docs/guides/strategies.md`, TopStock section: add that it also runs the weekly shares, no longer
-  disables itself, and needs a tick stamped today. Do not commit (see Rules).
+  disables itself, and needs a tick stamped today.
 - `frontend/src/pages/AdminPage.tsx`, key `'topStockOptionsOpeningGapStrategy.enabled'`: set description to
   `'Turn the stock strategy on/off: opening-gap options every trading day, plus the weekly momentum shares (buy Monday, sell Friday 15:00). It does not disable itself.'`
-  Do not commit (see Rules).
+ 
 
 ## Step 7: verify
 ```bash
@@ -309,22 +307,22 @@ npx tsc
 node ./dist/test/equityWeek.test.js
 node ./dist/test/topStockOpeningGap.test.js
 node ./dist/test/frontendStrategy.test.js
-grep -rn "WeeklyMomentumStrategy'" src/strategy   # only the RETIRED line
+grep -rn "WeeklyMomentum" src config.yml scripts/momentum_picks.py scripts/login.sh   # nothing
 git check-ignore data/momentum-weekly/positions.json || echo "add it to .gitignore"
 ```
 `dist/strategy/WeeklyMomentumStrategy.js` may remain from an old build; nothing imports it.
 
 Commit by path (never `git add -A`): `equityWeek.ts`, `TopStockOptionsOpeningGapStrategy.ts`,
 `StrategyFactory.ts`, the deleted file, both tests, `momentum-weekly.md`, `momentum_picks.py`,
-`login.sh`, the plan file (and `.gitignore` if changed). Then push.
+`login.sh`, `StrategyFactory.ts`'s neighbours `strategyInstances.ts` and `orderProtocol.ts`, `config.yml`,
+`strategies.md`, `AdminPage.tsx`, `LossBudgetPanel.tsx`, the plan file (and `.gitignore` if changed). Then push.
 
 ## Tell the user after implementing
-- Assumption 3 above (gap options every trading day).
 - Daily gap options have no stop loss; unsold stock options near expiry are physically settled.
 - Share orders are not live-verified on any broker: check the first ones in the order book. A rejected
   buy still counts as held in the ledger, so a later sell of it must be checked too.
 - Unverified: what the NIFTY feed sends on a holiday, and that every NIFTY tick carries a timestamp.
 - A combined max-profit trip disables the strategy, so the Friday share sell will not run until re-enabled.
-- Uncommitted: `config.yml`, `strategies.md` and `AdminPage.tsx` edits. Until `config.yml` is committed, the
-  committed picks script does not match the committed config; the frontend is not built or deployed.
+- The commit of `config.yml`, `strategies.md` and `AdminPage.tsx` also carried their earlier changes.
+- The frontend is not built or deployed, so the new help text is not live.
 - The change takes effect after the platform restarts.
