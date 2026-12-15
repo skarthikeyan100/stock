@@ -15,8 +15,6 @@ export interface AuthUser {
   lossLimit: number;
   // Canonical names (lotLimit / accountCapital / strategyCapital); the server still sends the old ones too during the migration.
   lotLimit: number;
-  /** Lots in one buy in lot mode (default 1; never above lotLimit). */
-  lotsPerTrade?: number;
   /** @deprecated use lotLimit */
   lotCount?: number;
   accountCapital: number;

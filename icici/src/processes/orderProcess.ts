@@ -1433,7 +1433,6 @@ async function loadUserLimits() {
         bookkeeping.updateUserSettings(user.email, {
             lossLimit: user.lossLimit,
             lotLimit: user.lotLimit ?? user.lotCount,
-            lotsPerTrade: user.lotsPerTrade,
             investmentMode: user.investmentMode,
             accountCapital: user.accountCapital ?? user.investmentAmount,
             useGTT: user.useGTT,

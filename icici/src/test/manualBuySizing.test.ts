@@ -66,10 +66,10 @@ async function main() {
 
         bookkeeping.updateUserSettings(`${name}-lot`, { ...base, investmentMode: 'lotCount', accountCapital: 100000 });
         assert(await sizeOn(name, () => buy(`${name}-lot`)) === 65, 'lotCount: one lot');
-        bookkeeping.updateUserSettings(`${name}-lots3`, { ...base, investmentMode: 'lotCount', accountCapital: 100000, lotsPerTrade: 3, lotLimit: 10 });
-        assert(await sizeOn(name, () => buy(`${name}-lots3`)) === 195, 'lotCount with lotsPerTrade 3: three lots');
-        bookkeeping.updateUserSettings(`${name}-lots30`, { ...base, investmentMode: 'lotCount', accountCapital: 100000, lotsPerTrade: 4, lotLimit: 2 });
-        assert(await sizeOn(name, () => buy(`${name}-lots30`)) === 260, 'lotCount: 4 lots with a lot limit of 2 is not cut');
+        bookkeeping.updateUserSettings(`${name}-lots3@t.test`, { ...base, investmentMode: 'lotCount', accountCapital: 100000, lotLimit: 3 });
+        assert(await sizeOn(name, () => buy(`${name}-lots3@t.test`)) === 195, 'lotCount: Lot Count 3 buys three lots');
+        bookkeeping.updateUserSettings(`${name}-lots4@t.test`, { ...base, investmentMode: 'lotCount', accountCapital: 100000, lotLimit: 4 });
+        assert(await sizeOn(name, () => buy(`${name}-lots4@t.test`)) === 260, 'lotCount: Lot Count 4 buys four lots');
 
         bookkeeping.updateUserSettings(`${name}-cap`, { ...base, investmentMode: 'investmentAmount', accountCapital: 100000, perOrderCap: 30000 });
         assert(await sizeOn(name, () => buy(`${name}-cap`)) === 3 * 65, 'per-order cap 30000 clamps to 3 lots');

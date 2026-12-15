@@ -20,7 +20,7 @@ export function levelTableRows(settings: Record<string, any> | undefined): Level
         { label: 'Target & stop-loss', beginner: fixedExits, advanced: 'Your own (defaults pre-filled, up to the per-trade loss cap)' },
         { label: 'Max loss on one trade', beginner: pctOf(b.maxLossPerTradePercent, b.capital), advanced: `Up to ${pctOf(a.maxLossPerTradePercent, a.capital)}` },
         { label: 'Position sizing', beginner: 'Fixed lots (1 lot every time)', advanced: 'Your choice: investment amount or fixed lots' },
-        { label: 'Trades per day', beginner: 'No trade cap; the lot limit applies', advanced: '3 (investment-amount mode only; fixed-lot mode has no trade cap)' },
+        { label: 'Trades per day', beginner: 'No trade cap', advanced: '3 (investment-amount mode only; fixed-lot mode has no trade cap)' },
         { label: 'Capital', beginner: inr(b.capital), advanced: `${inr(a.capital)}; more on request after 2 successful weeks` },
         { label: 'Daily loss limit', beginner: pctOf(b.maxDailyDrawdownPercent, b.capital), advanced: pctOf(a.maxDailyDrawdownPercent, a.capital) },
         { label: 'Weekly loss limit', beginner: pctOf(b.maxWeeklyDrawdownPercent, b.capital), advanced: pctOf(a.maxWeeklyDrawdownPercent, a.capital) },

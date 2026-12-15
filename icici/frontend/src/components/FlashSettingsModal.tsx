@@ -36,7 +36,7 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
   useEffect(() => {
     if (!show) return;
     setMode(user?.investmentMode ?? 'investmentAmount');
-    setLots(String(user?.lotsPerTrade ?? 1));
+    setLots(String(user?.lotLimit ?? user?.lotCount ?? 1));
     const t = user?.manualTarget ?? user?.defaultManualTarget ?? defaultTarget;
     setTarget(t != null ? String(t) : '');
     const sl = user?.manualCompleteStop ?? user?.defaultManualCompleteStop ?? defaultStopLoss;
@@ -55,7 +55,7 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
     if (fixed) {
       setSaving(true); setError(null);
       try {
-        const res = await apiFetch(`/users/${encodeURIComponent(user!.email)}/settings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lotsPerTrade: lotCount }) });
+        const res = await apiFetch(`/users/${encodeURIComponent(user!.email)}/settings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lotCount }) });
         if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? 'Failed to save');
         await refreshUser();
         onHide();
@@ -75,7 +75,7 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
       const res = await apiFetch(`/users/${encodeURIComponent(user!.email)}/settings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...(user?.investmentModeLocked ? {} : { investmentMode: mode }), manualTarget: tp, manualCompleteStop: sl, lotsPerTrade: lotCount }),
+        body: JSON.stringify({ ...(user?.investmentModeLocked ? {} : { investmentMode: mode }), manualTarget: tp, manualCompleteStop: sl, lotCount }),
       });
       if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? 'Failed to save');
       await refreshUser();

@@ -23,7 +23,6 @@ export function pushUserToOrderProcess(user: any, context: string): Promise<void
     return orderClient.updateUserSettings(user.email, {
         lossLimit: user.lossLimit,
         lotLimit: user.lotLimit ?? user.lotCount,
-        lotsPerTrade: user.lotsPerTrade,
         investmentMode: user.investmentMode,
         accountCapital: user.accountCapital ?? user.investmentAmount,
         useGTT: user.useGTT,

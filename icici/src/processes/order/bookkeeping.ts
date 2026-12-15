@@ -9,6 +9,7 @@ import Breeze from '../../breeze/Breeze';
 import BreezeContractMaster, { indexNameFor, breezeTsym, breezeLegacyTsym } from '../../breeze/BreezeContractMaster';
 import { Trade } from '../../model/model';
 import { UserContext, closeUserAccount } from '../../user';
+import { isRealUser } from '../../util/realUser';
 import { PUT, CALL, UNKNOWN_USER_LOSS_LIMIT, DEFAULT_LOT_LIMIT, DEFAULT_MAX_INVESTMENT, INDEX_LOT_SIZE, NIFTY_FREEZE_QUANTITY, SENSEX_FREEZE_QUANTITY } from '../../constants';
 import * as exitMonitor from './exitMonitor';
 import { collapseFillsByOrderId, netFifoLots, pairFillsFifo, netWithShortCover } from './fillNetting';
@@ -106,7 +107,6 @@ type DrawdownBreachListener = (userId: string) => void;
 interface UserSettings {
     lossLimit: number;
     lotLimit?: number;
-    lotsPerTrade?: number; // lotCount mode: lots in one manual buy (default 1, at most 10); lotLimit still stops new buys once the day's lots reach it
     maxInvestment?: number;
     // Per-broker investment caps (BulkPcr `maxInvestmentByBroker`, keyed by canonical broker name). A broker without an entry uses maxInvestment.
     maxInvestmentByBroker?: Record<string, number>;
@@ -570,9 +570,8 @@ class OrderBookkeeping {
         if (this.isContractorUser(userId)) return this.resolveContractorQuantity(userId, tsym, price, lotSize, contractorBudget);
         const ctx = this.getUserContext(userId);
         if (ctx.investmentMode !== 'investmentAmount') {
-            const perTrade = this.userSettingsCache.get(userId)?.lotsPerTrade ?? 1;
-            if (!(perTrade > 1)) return lotSize;
-            return lotSize * Math.floor(perTrade);
+            // Lot count is the size of ONE order (not a daily cap): a real user buys that many lots each time.
+            return isRealUser(userId) ? lotSize * Math.max(1, Math.floor(this.userSettingsCache.get(userId)?.lotLimit ?? 1)) : lotSize;
         }
         if (!(price > 0)) {
             Log.log(`[order] manual buy sizing for ${userId} ${tsym}: no usable price (${price}) - falling back to one lot (${lotSize})`);
@@ -1208,7 +1207,8 @@ class OrderBookkeeping {
             if (!(capitalLeft > 0)) {
                 return { allowed: false, reason: `User '${user}' has no capital left (account capital ${ctx.accountCapital}, in use ${ctx.accountCapital - capitalLeft}).` };
             }
-        } else {
+        } else if (!isRealUser(user)) {
+            // Only a strategy has a daily lot cap; a real user's Lot Count is the size of one order (resolveManualBuyQuantity).
             const scope = this.limitScope(user, broker);
             const tradedLots = this.getTradedLots(user, scope) + this.pendingLots(user, scope);
             const lotLimit = this.getUserLotLimit(user);

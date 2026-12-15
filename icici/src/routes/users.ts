@@ -126,19 +126,20 @@ router.get('/admin/erasure-log', requireAdmin, async function (_req, res) {
 router.post('/users/:email/settings', requireSelfOrAdmin('email'), async function (req, res) {
     try {
         const { email } = req.params;
-        const { lossLimit, investmentMode, useGTT, broker, brokers, perOrderCap, manualTarget, manualCompleteStop, profitSplitPercent, enabled, investmentModeLocked, proficiencyLevel, lotsPerTrade } = req.body;
+        const { lossLimit, investmentMode, useGTT, broker, brokers, perOrderCap, manualTarget, manualCompleteStop, profitSplitPercent, enabled, investmentModeLocked, proficiencyLevel } = req.body;
         // Renamed 2026-12-11: refused rather than silently ignored.
         if (req.body.targetPoints !== undefined || req.body.stopLossPoints !== undefined) { res.status(400).json({ error: 'targetPoints / stopLossPoints were renamed to manualTarget / manualCompleteStop - reload the page' }); return; }
         // Canonical names win; the old ones (lotCount / investmentAmount / allottedCapital) are still accepted (REFACTOR_PLAN.md section 3).
         const lotCount = req.body.lotLimit ?? req.body.lotCount;
         const investmentAmount = req.body.accountCapital ?? req.body.investmentAmount;
         const allottedCapital = req.body.strategyCapital !== undefined ? req.body.strategyCapital : req.body.allottedCapital;
-        // Self-service is limited to the investment mode and the personal target / stop-loss points (the Flash Trade settings popup); limits, capital (investmentAmount is the base the daily/weekly loss limits are
+        // Self-service is limited to the investment mode, the number of lots per order (lotCount, 1 to 10) and the personal target / stop-loss points (the Flash Trade settings popup); limits, capital (investmentAmount is the base the daily/weekly loss limits are
         // measured against), exit mode (useGTT), broker, profit split and the enabled flag are admin-controlled (a trader must not be able to raise their own loss limit or re-enable a disabled account).
         if (!requestIsLoopback(req)) {
             const caller = await getUser(resolveUser(req) ?? '');
             if (caller?.role !== 'admin') {
-                const restricted = { lossLimit, lotCount, investmentAmount, useGTT, broker, brokers, perOrderCap, allottedCapital, profitSplitPercent, enabled, investmentModeLocked, proficiencyLevel };
+                if (lotCount !== undefined && !(Number.isInteger(lotCount) && lotCount >= 1 && lotCount <= 10)) { res.status(400).json({ error: 'Number of lots must be a whole number from 1 to 10' }); return; }
+                const restricted = { lossLimit, investmentAmount, useGTT, broker, brokers, perOrderCap, allottedCapital, profitSplitPercent, enabled, investmentModeLocked, proficiencyLevel };
                 const attempted = Object.entries(restricted).filter(([, v]) => v !== undefined).map(([k]) => k);
                 if (attempted.length > 0) {
                     res.status(403).json({ error: `Only an admin can change: ${attempted.join(', ')}` });
@@ -161,10 +162,6 @@ router.post('/users/:email/settings', requireSelfOrAdmin('email'), async functio
         const finite = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
         if (lossLimit !== undefined && !(finite(lossLimit) && lossLimit >= 0)) return bad('lossLimit must be a number >= 0');
         if (lotCount !== undefined && !(Number.isInteger(lotCount) && lotCount > 0)) return bad('lotCount must be a positive integer');
-        if (lotsPerTrade !== undefined) {
-            if (!(Number.isInteger(lotsPerTrade) && lotsPerTrade > 0)) return bad('lotsPerTrade must be a positive integer');
-            if (lotsPerTrade > 10) return bad('lotsPerTrade cannot be more than 10');
-        }
         if (investmentMode !== undefined && investmentMode !== 'lotCount' && investmentMode !== 'investmentAmount') return bad("investmentMode must be 'lotCount' or 'investmentAmount'");
         if (investmentAmount !== undefined && !(finite(investmentAmount) && investmentAmount > 0 && investmentAmount <= MAX_INVESTMENT_AMOUNT)) return bad(`investmentAmount must be a number in (0, ${MAX_INVESTMENT_AMOUNT}]`);
         if (useGTT !== undefined && typeof useGTT !== 'boolean') return bad('useGTT must be a boolean');
@@ -180,7 +177,7 @@ router.post('/users/:email/settings', requireSelfOrAdmin('email'), async functio
         if (profitSplitPercent !== undefined && !(finite(profitSplitPercent) && profitSplitPercent >= 0)) return bad('profitSplitPercent must be a number >= 0');
         if (proficiencyLevel !== undefined && proficiencyLevel !== 'beginner' && proficiencyLevel !== 'advanced') return bad("proficiencyLevel must be 'beginner' or 'advanced'");
         if (profitSplitPercent !== undefined && profitSplitPercent > 100) return bad('profitSplitPercent must be <= 100');
-        if (Object.values({ lossLimit, lotCount, investmentMode, investmentAmount, useGTT, broker, brokers, perOrderCap, allottedCapital, manualTarget, manualCompleteStop, profitSplitPercent, enabled, investmentModeLocked, proficiencyLevel, lotsPerTrade }).every((v) => v === undefined)) return bad('No settings supplied');
+        if (Object.values({ lossLimit, lotCount, investmentMode, investmentAmount, useGTT, broker, brokers, perOrderCap, allottedCapital, manualTarget, manualCompleteStop, profitSplitPercent, enabled, investmentModeLocked, proficiencyLevel }).every((v) => v === undefined)) return bad('No settings supplied');
         if (broker !== undefined && !isUserBroker(broker)) {
             res.status(400).json({ error: `Invalid broker '${broker}' (expected ${USER_BROKERS_TEXT})` });
             return;
@@ -218,7 +215,7 @@ router.post('/users/:email/settings', requireSelfOrAdmin('email'), async functio
             if (!change.allowed) { res.status(403).json({ error: change.error }); return; }
             if (proficiencyLevel === 'advanced' && normalizeLevel(target.proficiencyLevel) !== 'advanced') await applyAdvanced(email);
         }
-        const user = await updateUserSettings(email, { lossLimit, lotLimit: lotCount, lotsPerTrade, investmentMode, investmentModeLocked, accountCapital: investmentAmount, useGTT, broker, brokers, perOrderCap, strategyCapital: allottedCapital, manualTarget, manualCompleteStop, profitSplitPercent, enabled, proficiencyLevel: levelToWrite });
+        const user = await updateUserSettings(email, { lossLimit, lotLimit: lotCount, investmentMode, investmentModeLocked, accountCapital: investmentAmount, useGTT, broker, brokers, perOrderCap, strategyCapital: allottedCapital, manualTarget, manualCompleteStop, profitSplitPercent, enabled, proficiencyLevel: levelToWrite });
         if (!user) {
             res.status(404).json({ error: 'User not found' });
             return;

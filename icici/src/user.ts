@@ -37,8 +37,6 @@ export interface User {
     // names (lotCount / investmentAmount / allottedCapital) are the stored fields older builds read, so for now BOTH are written and
     // either is accepted on read (withCanonicalFields); the old ones are dropped in a later release once nothing reads them.
     lotLimit: number;
-    /** Lots in one buy while the mode is lotCount (default 1; the user sets it, never above lotLimit). */
-    lotsPerTrade?: number;
     /** @deprecated use lotLimit */
     lotCount: number;
     investmentMode: 'lotCount' | 'investmentAmount';
@@ -308,12 +306,11 @@ export async function getAllUsers(): Promise<User[]> {
     return docs.map((d) => withCanonicalFields(d as unknown as User));
 }
 
-export async function updateUserSettings(email: string, settings: { lossLimit?: number; lotLimit?: number; lotCount?: number; lotsPerTrade?: number; investmentMode?: string; investmentModeLocked?: boolean; accountCapital?: number; investmentAmount?: number; useGTT?: boolean; broker?: 'kite' | 'ant' | 'breeze'; brokers?: string[]; enabled?: boolean; perOrderCap?: number | null; strategyCapital?: number | null; allottedCapital?: number | null; manualTarget?: number | null; manualCompleteStop?: number | null; profitSplitPercent?: number; proficiencyLevel?: 'beginner' | 'advanced' }): Promise<User | null> {
+export async function updateUserSettings(email: string, settings: { lossLimit?: number; lotLimit?: number; lotCount?: number; investmentMode?: string; investmentModeLocked?: boolean; accountCapital?: number; investmentAmount?: number; useGTT?: boolean; broker?: 'kite' | 'ant' | 'breeze'; brokers?: string[]; enabled?: boolean; perOrderCap?: number | null; strategyCapital?: number | null; allottedCapital?: number | null; manualTarget?: number | null; manualCompleteStop?: number | null; profitSplitPercent?: number; proficiencyLevel?: 'beginner' | 'advanced' }): Promise<User | null> {
     const update: any = {};
     if (settings.lossLimit !== undefined) update.lossLimit = settings.lossLimit;
     const lotLimit = settings.lotLimit ?? settings.lotCount;
     if (lotLimit !== undefined) { update.lotLimit = lotLimit; update.lotCount = lotLimit; }
-    if (settings.lotsPerTrade !== undefined) update.lotsPerTrade = settings.lotsPerTrade;
     if (settings.investmentMode !== undefined) update.investmentMode = settings.investmentMode;
     if (settings.investmentModeLocked !== undefined) update.investmentModeLocked = settings.investmentModeLocked;
     const accountCapital = settings.accountCapital ?? settings.investmentAmount;
