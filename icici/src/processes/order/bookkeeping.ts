@@ -1,4 +1,5 @@
 import Log from '../../util/Log';
+import { ceilToTick, roundToTick } from '../../util/tick';
 import { randomUUID } from 'crypto';
 import { AsyncLocalStorage } from 'async_hooks';
 import Mongo from '../../tools/mongo';
@@ -105,6 +106,7 @@ type DrawdownBreachListener = (userId: string) => void;
 interface UserSettings {
     lossLimit: number;
     lotLimit?: number;
+    lotsPerTrade?: number; // lotCount mode: lots in one manual buy (default 1), never more than the lots still free under lotLimit
     maxInvestment?: number;
     // Per-broker investment caps (BulkPcr `maxInvestmentByBroker`, keyed by canonical broker name). A broker without an entry uses maxInvestment.
     maxInvestmentByBroker?: Record<string, number>;
@@ -567,7 +569,13 @@ class OrderBookkeeping {
         const lotSize = contractLotSize && contractLotSize > 0 ? contractLotSize : this.getInstrumentLotSize(tsym);
         if (this.isContractorUser(userId)) return this.resolveContractorQuantity(userId, tsym, price, lotSize, contractorBudget);
         const ctx = this.getUserContext(userId);
-        if (ctx.investmentMode !== 'investmentAmount') return lotSize;
+        if (ctx.investmentMode !== 'investmentAmount') {
+            const perTrade = this.userSettingsCache.get(userId)?.lotsPerTrade ?? 1;
+            if (!(perTrade > 1)) return lotSize;
+            const scope = this.limitScope(userId, broker);
+            const free = this.getUserLotLimit(userId) - this.getTradedLots(userId, scope) - this.pendingLots(userId, scope);
+            return lotSize * Math.max(1, Math.min(Math.floor(perTrade), Math.floor(free)));
+        }
         if (!(price > 0)) {
             Log.log(`[order] manual buy sizing for ${userId} ${tsym}: no usable price (${price}) - falling back to one lot (${lotSize})`);
             return lotSize;
@@ -1131,7 +1139,7 @@ class OrderBookkeeping {
     // already guard against for their OWN config reads; this is the same
     // mistake, just inside the shared risk gate instead of a strategy's own
     // config lookup.
-    private static readonly CAPITAL_ONLY_EXEMPT_TYPES = ['ContinuousStrategy', 'SimpleContinuousStrategy', 'DoubledSimpleContinuousStrategy', 'ScaledHedgedStrategy', 'BulkPcrStrategy', 'HourlyStrategy', 'ExpiryStrategy', 'ExpiryRocStrategy',
+    private static readonly CAPITAL_ONLY_EXEMPT_TYPES = ['ContinuousStrategy', 'SimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledSimpleContinuousStrategy', 'ScaledHedgedStrategy', 'BulkPcrStrategy', 'HourlyStrategy', 'ExpiryStrategy', 'ExpiryRocStrategy',
         // The other LimitEntryStrategy types: sized by their own maxInvestment / quantity and freeze-split like ExpiryStrategy, so the default
         // 10-lot limit refused later parts (live 2026-12-08, GammaBurst-NIFTY part 7/7 at 136/10 lots).
         'GammaBurstStrategy', 'HighLowStrategy', 'BreakoutStrategy', 'NextWeekStrategy', 'MomentumAtFixedTimeStrategy', 'NiftyChangeStrategy', 'OptimizedTradeStrategy', 'RecommendationStrategy'];
@@ -3614,8 +3622,9 @@ class OrderBookkeeping {
             trade.user = user;
             trade.broker = broker;
             trade.open = true;
-            trade.targetPrice = row.targetPrice;
-            trade.stopLossPrice = row.stopLossPrice;
+            // An old row may hold an off-tick level (averaged price + points): put it on the tick (target up, stop to nearest).
+            trade.targetPrice = row.targetPrice != null ? ceilToTick(row.targetPrice) : row.targetPrice;
+            trade.stopLossPrice = row.stopLossPrice != null ? roundToTick(row.stopLossPrice) : row.stopLossPrice;
             this.capRestoredStop(trade);
             // Every surviving lot may carry its own GTT (separate buys): keep them ALL so each is released on the exit, not just the newest lot's.
             const gttIds = Array.from(new Set(rows.flatMap((r: any) => [r.gttTriggerId, ...(r.extraGttTriggerIds ?? [])]).filter((g: any) => g != null)));

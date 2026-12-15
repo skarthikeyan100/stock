@@ -180,6 +180,12 @@ exitMonitor.onExit('breeze', async (trade, exchange, minSellPrice) => {
     await squareOffChunked(getBrokerExecutor(trade.user, 'breeze'), trade.user, trade.tsym, trade.quantity, exchange, undefined, minSellPrice);
 });
 exitMonitor.onStopRest(async (trade, broker, price) => { await restStopSell(trade.user, broker, trade.tsym, price); });
+exitMonitor.setLockSellResolver((t, broker) => {
+    const locked = (TRACKERS[broker as keyof typeof TRACKERS]?.find(t.user, t.tsym) ?? [])
+        .filter((o) => o.action === 'Sell' && Number((o as { lockPrice?: number }).lockPrice) > 0)
+        .map((o) => Number((o as { price?: number }).price));
+    return locked.length ? Math.max(...locked) : undefined;
+});
 exitMonitor.setAggregateResolver((t, broker) =>
     bookkeeping.trades.find((x) => x.tsym === t.tsym && x.user === t.user && (x.broker === broker || (x.broker === undefined && broker === 'kite'))));
 
@@ -1427,6 +1433,7 @@ async function loadUserLimits() {
         bookkeeping.updateUserSettings(user.email, {
             lossLimit: user.lossLimit,
             lotLimit: user.lotLimit ?? user.lotCount,
+            lotsPerTrade: user.lotsPerTrade,
             investmentMode: user.investmentMode,
             accountCapital: user.accountCapital ?? user.investmentAmount,
             useGTT: user.useGTT,

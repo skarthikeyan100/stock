@@ -16,6 +16,7 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
   const fixed = user?.role !== 'admin' && user?.proficiencyLevel !== 'advanced';
   const { data: levelRules } = useLevelRules();
   const [mode, setMode] = useState<'lotCount' | 'investmentAmount'>('investmentAmount');
+  const [lots, setLots] = useState('1');
   const [target, setTarget] = useState('');
   const [stopLoss, setStopLoss] = useState('');
   const [saving, setSaving] = useState(false);
@@ -35,6 +36,7 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
   useEffect(() => {
     if (!show) return;
     setMode(user?.investmentMode ?? 'investmentAmount');
+    setLots(String(user?.lotsPerTrade ?? 1));
     const t = user?.manualTarget ?? user?.defaultManualTarget ?? defaultTarget;
     setTarget(t != null ? String(t) : '');
     const sl = user?.manualCompleteStop ?? user?.defaultManualCompleteStop ?? defaultStopLoss;
@@ -48,7 +50,19 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
       const n = Number(v);
       return Number.isFinite(n) && n > 0 ? n : undefined;
     };
-    if (fixed) { onHide(); return; }
+    const lotCount = Number(lots);
+    const lotCap = user?.lotLimit ?? user?.lotCount;
+    if (!Number.isInteger(lotCount) || lotCount < 1 || (lotCap !== undefined && lotCount > lotCap)) { setError(`Number of lots must be a whole number from 1${lotCap !== undefined ? ` to ${lotCap}` : ''}.`); return; }
+    if (fixed) {
+      setSaving(true); setError(null);
+      try {
+        const res = await apiFetch(`/users/${encodeURIComponent(user!.email)}/settings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lotsPerTrade: lotCount }) });
+        if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? 'Failed to save');
+        await refreshUser();
+        onHide();
+      } catch (e: any) { setError(e?.message ?? 'Failed to save'); } finally { setSaving(false); }
+      return;
+    }
     const tp = parse(target);
     const sl = parse(stopLoss);
     if (tp === undefined || sl === undefined) { setError('Target and stop loss must be numbers greater than 0 (or blank to go back to the platform default).'); return; }
@@ -62,7 +76,7 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
       const res = await apiFetch(`/users/${encodeURIComponent(user!.email)}/settings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...(user?.investmentModeLocked ? {} : { investmentMode: mode }), manualTarget: tp, manualCompleteStop: sl }),
+        body: JSON.stringify({ ...(user?.investmentModeLocked ? {} : { investmentMode: mode }), manualTarget: tp, manualCompleteStop: sl, lotsPerTrade: lotCount }),
       });
       if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? 'Failed to save');
       await refreshUser();
@@ -81,11 +95,18 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
         <Form.Group className="mb-3">
           <Form.Label className="fw-semibold">How many to buy</Form.Label>
           <Form.Select value={fixed ? 'lotCount' : mode} disabled={fixed || user?.investmentModeLocked === true} onChange={(e) => setMode(e.target.value as 'lotCount' | 'investmentAmount')}>
-            <option value="lotCount">1 lot every time (65 for NIFTY, 20 for SENSEX)</option>
+            <option value="lotCount">A fixed number of lots every time</option>
             <option value="investmentAmount">As many lots as my capital allows</option>
           </Form.Select>
-          <Form.Text className="text-muted">{fixed ? 'Fixed for Beginner accounts. Advanced accounts can also size by capital. ' : ''}{user?.investmentModeLocked ? 'Locked by an admin - contact them to change it. ' : ''}Your daily loss limit still applies in both choices.{mode === 'investmentAmount' && user?.role !== 'admin' ? ' In this mode you can place at most 3 trades a day.' : ''}</Form.Text>
+          <Form.Text className="text-muted">{fixed ? 'Beginner accounts buy by lots. Advanced accounts can also size by capital. ' : ''}{user?.investmentModeLocked ? 'Locked by an admin - contact them to change it. ' : ''}Your daily loss limit still applies in both choices.{mode === 'investmentAmount' && user?.role !== 'admin' ? ' In this mode you can place at most 3 trades a day.' : ''}</Form.Text>
         </Form.Group>
+        {(fixed || mode === 'lotCount') && (
+          <Form.Group className="mb-3">
+            <Form.Label className="fw-semibold">Number of lots</Form.Label>
+            <Form.Control type="number" min="1" step="1" max={user?.lotLimit ?? user?.lotCount} value={lots} onChange={(e) => setLots(e.target.value)} />
+            <Form.Text className="text-muted">Lots bought in each trade (a lot is 65 for NIFTY, 20 for SENSEX).{(user?.lotLimit ?? user?.lotCount) !== undefined ? ` Your admin limits you to ${user?.lotLimit ?? user?.lotCount} lots a day.` : ''}</Form.Text>
+          </Form.Group>
+        )}
         <Form.Group className="mb-3">
           <Form.Label className="fw-semibold">Target points</Form.Label>
           <Form.Control type="number" min="0" value={target} readOnly={fixed} onChange={(e) => setTarget(e.target.value)}
@@ -102,8 +123,8 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
         {error && <Alert variant="danger" className="mt-3 mb-0 py-2">{error}</Alert>}
       </Modal.Body>
       <Modal.Footer>
-        <Button variant="secondary" onClick={onHide} disabled={saving}>{fixed ? 'Close' : 'Cancel'}</Button>
-        {!fixed && <Button variant="primary" onClick={save} disabled={saving}>{saving ? <Spinner animation="border" size="sm" /> : 'Save'}</Button>}
+        <Button variant="secondary" onClick={onHide} disabled={saving}>Cancel</Button>
+        <Button variant="primary" onClick={save} disabled={saving}>{saving ? <Spinner animation="border" size="sm" /> : 'Save'}</Button>
       </Modal.Footer>
     </Modal>
   );

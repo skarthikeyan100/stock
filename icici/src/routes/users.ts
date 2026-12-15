@@ -1,6 +1,9 @@
 import Log from '../util/Log';
 import { gateSettings, gateLevelChange } from '../levelGate';
-import { normalizeLevel } from '../levelRules';
+import { normalizeLevel, levelRules } from '../levelRules';
+import { stopOverBudgetError } from '../levelLimits';
+import configService from '../prism/ConfigService';
+import { liveFlashPrice } from './priceFeed';
 import { applyAdvanced } from '../levelUpgrade';
 import { getUser, getAllUsers, updateUserSettings, deleteUser, toClientUser, updateSensitiveField, updateBankDetails, updateProfileFields } from '../user';
 import { EmployeeError, createEmployee, setEmployeePassword } from '../employee';
@@ -123,7 +126,7 @@ router.get('/admin/erasure-log', requireAdmin, async function (_req, res) {
 router.post('/users/:email/settings', requireSelfOrAdmin('email'), async function (req, res) {
     try {
         const { email } = req.params;
-        const { lossLimit, investmentMode, useGTT, broker, brokers, perOrderCap, manualTarget, manualCompleteStop, profitSplitPercent, enabled, investmentModeLocked, proficiencyLevel } = req.body;
+        const { lossLimit, investmentMode, useGTT, broker, brokers, perOrderCap, manualTarget, manualCompleteStop, profitSplitPercent, enabled, investmentModeLocked, proficiencyLevel, lotsPerTrade } = req.body;
         // Renamed 2026-12-11: refused rather than silently ignored.
         if (req.body.targetPoints !== undefined || req.body.stopLossPoints !== undefined) { res.status(400).json({ error: 'targetPoints / stopLossPoints were renamed to manualTarget / manualCompleteStop - reload the page' }); return; }
         // Canonical names win; the old ones (lotCount / investmentAmount / allottedCapital) are still accepted (REFACTOR_PLAN.md section 3).
@@ -158,6 +161,11 @@ router.post('/users/:email/settings', requireSelfOrAdmin('email'), async functio
         const finite = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
         if (lossLimit !== undefined && !(finite(lossLimit) && lossLimit >= 0)) return bad('lossLimit must be a number >= 0');
         if (lotCount !== undefined && !(Number.isInteger(lotCount) && lotCount > 0)) return bad('lotCount must be a positive integer');
+        if (lotsPerTrade !== undefined) {
+            if (!(Number.isInteger(lotsPerTrade) && lotsPerTrade > 0)) return bad('lotsPerTrade must be a positive integer');
+            const cap = lotCount ?? ((await getUser(email))?.lotLimit ?? 10);
+            if (lotsPerTrade > cap) return bad(`lotsPerTrade cannot be more than the lot limit (${cap}) set by an admin`);
+        }
         if (investmentMode !== undefined && investmentMode !== 'lotCount' && investmentMode !== 'investmentAmount') return bad("investmentMode must be 'lotCount' or 'investmentAmount'");
         if (investmentAmount !== undefined && !(finite(investmentAmount) && investmentAmount > 0 && investmentAmount <= MAX_INVESTMENT_AMOUNT)) return bad(`investmentAmount must be a number in (0, ${MAX_INVESTMENT_AMOUNT}]`);
         if (useGTT !== undefined && typeof useGTT !== 'boolean') return bad('useGTT must be a boolean');
@@ -186,6 +194,21 @@ router.post('/users/:email/settings', requireSelfOrAdmin('email'), async functio
                 return;
             }
         }
+        // A stop the per-trade loss limit would tighten at order time is refused here (same accounts as bookkeeping.lossBudgetFor: not a
+        // contractor, investmentAmount mode, capital set), when the price feed holds a live price. Only a CHANGED stop: the Admin page re-sends
+        // the stored one with every edit of the row, which must not block those edits.
+        if (typeof manualCompleteStop === 'number') {
+            const target = await getUser(email);
+            const price = liveFlashPrice(email);
+            if (target && price !== undefined && manualCompleteStop !== target.manualCompleteStop && target.role !== 'contractor' && (investmentMode ?? target.investmentMode ?? 'investmentAmount') === 'investmentAmount') {
+                const error = stopOverBudgetError({
+                    stopPoints: manualCompleteStop, price,
+                    capital: investmentAmount ?? target.accountCapital ?? target.investmentAmount ?? 0,
+                    maxLossPercent: levelRules(configService.getConfig().settings as any, proficiencyLevel ?? target.proficiencyLevel).maxLossPerTradePercent,
+                });
+                if (error) return bad(error);
+            }
+        }
         // Advanced is permanent (no downgrade, any caller) and is reached through applyAdvanced (advancedSince/Via, the Advanced share and capital), never by writing the level directly;
         // the other fields of this same request are applied after it, so an explicit capital / split still wins.
         let levelToWrite: 'beginner' | 'advanced' | undefined = undefined;
@@ -196,7 +219,7 @@ router.post('/users/:email/settings', requireSelfOrAdmin('email'), async functio
             if (!change.allowed) { res.status(403).json({ error: change.error }); return; }
             if (proficiencyLevel === 'advanced' && normalizeLevel(target.proficiencyLevel) !== 'advanced') await applyAdvanced(email);
         }
-        const user = await updateUserSettings(email, { lossLimit, lotLimit: lotCount, investmentMode, investmentModeLocked, accountCapital: investmentAmount, useGTT, broker, brokers, perOrderCap, strategyCapital: allottedCapital, manualTarget, manualCompleteStop, profitSplitPercent, enabled, proficiencyLevel: levelToWrite });
+        const user = await updateUserSettings(email, { lossLimit, lotLimit: lotCount, lotsPerTrade, investmentMode, investmentModeLocked, accountCapital: investmentAmount, useGTT, broker, brokers, perOrderCap, strategyCapital: allottedCapital, manualTarget, manualCompleteStop, profitSplitPercent, enabled, proficiencyLevel: levelToWrite });
         if (!user) {
             res.status(404).json({ error: 'User not found' });
             return;

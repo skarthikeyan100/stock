@@ -15,6 +15,8 @@ export interface AuthUser {
   lossLimit: number;
   // Canonical names (lotLimit / accountCapital / strategyCapital); the server still sends the old ones too during the migration.
   lotLimit: number;
+  /** Lots in one buy in lot mode (default 1; never above lotLimit). */
+  lotsPerTrade?: number;
   /** @deprecated use lotLimit */
   lotCount?: number;
   accountCapital: number;
@@ -41,13 +43,13 @@ export interface AuthUser {
   strategyCapital?: number;
   /** @deprecated use strategyCapital */
   allottedCapital?: number;
-  targetPoints?: number;
-  stopLossPoints?: number;
-  /** Platform defaults used when targetPoints / stopLossPoints are unset (from config.yml). */
+  manualTarget?: number;
+  manualCompleteStop?: number;
+  /** Platform defaults used when manualTarget / manualCompleteStop are unset (from config.yml). */
   /** Set while an admin is using the app as this user (from /auth/me). */
   actingAs?: { admin: string; adminName?: string };
-  defaultTargetPoints?: number;
-  defaultStopLossPoints?: number;
+  defaultManualTarget?: number;
+  defaultManualCompleteStop?: number;
   legalName?: string;
   aadharDocId?: string;
   aadharVerified: boolean;
