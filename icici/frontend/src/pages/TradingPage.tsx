@@ -180,12 +180,6 @@ export default function TradingPage() {
             <OrderEntry part="search" />
           </div>
         )}
-        {!tradingBlocked && !canSearch && (
-          <div className="mt-4 p-3 border rounded text-center text-muted small">
-            <strong>Search &amp; Buy</strong> (pick any strike and expiry) is available at the Advanced level.{' '}
-            <a href="/profile#upgrade">Request Advanced</a>.
-          </div>
-        )}
       </Container>
     </div>
   );
