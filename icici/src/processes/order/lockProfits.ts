@@ -181,6 +181,7 @@ async function lockPosition(deps: LockDeps, timings: typeof LOCK_TIMINGS, inTurn
     const toLockedPrice = async (o: Resting): Promise<void> => {
         try {
             await ex!.modifyLimitSell(user, tsym, o.orderId, o.quantity, locked!, o.exchange);
+            Log.log(`[order] lockProfits: LOCK SELL ${tsym} [${user}] ${broker} qty=${o.quantity} @${locked} (resting sell ${o.orderId} moved to the locked price)`);
             lockedOrder(o.orderId);
             if (isRealUser(user)) await deps.noteUserReprice(user, broker, tsym, o.orderId, locked!).catch((e) => Log.log(`[order] lockProfits: could not record the new price of ${tsym} (${user}):`, e));
         } catch (e) {
@@ -213,6 +214,7 @@ async function lockPosition(deps: LockDeps, timings: typeof LOCK_TIMINGS, inTurn
                 ? await deps.placeUserSell(user, row, locked!, wanted)
                 : await squareOffLimitChunked(ex!, user, tsym, String(row.token), wanted, exchangeForTsym(tsym), locked!);
             for (const id of placed.orderIds) lockedOrder(id);
+            if (placed.placedQuantity > 0) Log.log(`[order] lockProfits: LOCK SELL ${tsym} [${user}] ${broker} qty=${placed.placedQuantity} @${locked} (limit sell placed at the locked price)`);
             if (placed.error) note = placed.error;
             else if (placed.placedQuantity < wanted) note = `only ${placed.placedQuantity}/${wanted} placed (never-short guard)`;
         });

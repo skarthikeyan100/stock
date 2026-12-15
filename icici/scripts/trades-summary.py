@@ -61,6 +61,7 @@ for v in RESETS.values(): v.sort()
 # trips: MAX LOSS / MAX PROFIT TRIPPED lines. EVENTS: the line that caused a sell - tick stop (STOP hit), stop at market (STOP LOSS), sell drift,
 # max-profit lock sell (MAX PROFIT: resting sell ... locks). Each event carries its contract and strategy, matched to a row by both.
 trips = []
+combined_trips = []
 EVENTS = []  # (time, tsym, log line, label)
 day_log = os.path.join(REPO, 'logs', f'orchestrator-{args.date}.log')
 logp = day_log if os.path.exists(day_log) else os.path.join(REPO, 'orchestrator.log')
@@ -73,12 +74,18 @@ if os.path.exists(logp) and (logp == day_log or dt.datetime.fromtimestamp(os.pat
         if m:
             d = re.search(r'(\S+P&L=\S+|cumulative=\S+|day P&L=\S+) threshold=(\S+)', m.group(4))
             trips.append((t, m.group(2), m.group(3).lower(), f'{d.group(1)} vs {d.group(2)}' if d else m.group(4)[:80]))
+        if re.search(r'\[CombinedMaxProfit\] TRIPPED', line): combined_trips.append(t)
         m = re.search(r'STOP hit on \w+ (\S+): ltp ([\d.]+) <= ([\d.]+)', line)
         if m: EVENTS.append((t, m.group(1), line, f'Stop-loss at market (tick stop: LTP {m.group(2)} reached {m.group(3)})'))
-        m = re.search(r'STOP LOSS: (\S+) ([\d.]+) <= entry ([\d.]+) - (?:slDistance|stop) ([\d.]+)', line)
+        m = re.search(r'STOP LOSS: (\S+) ([\d.]+) <= entry ([\d.]+) - (?:slDistance|stop|completeStop) ([\d.]+)', line)
         if m: EVENTS.append((t, m.group(1), line, f'Stop-loss at market (LTP {m.group(2)} <= entry {m.group(3)} - {m.group(4)} points)'))
         m = re.search(r'SELL DRIFT: (\S+) ([\d.]+) is ([\d.]+) below its resting sell ([\d.]+)', line)
         if m: EVENTS.append((t, m.group(1), line, f'Sell-drift exit at market (resting sell {m.group(4)} is {m.group(3)} above LTP {m.group(2)})'))
+        m = re.search(r'lockProfits: LOCK SELL (\S+) \[\w+\] \w+ qty=\d+ @([\d.]+)', line)
+        if m:
+            ct = [x for x in combined_trips if x <= t]
+            why = 'combined max-profit' if ct and (t - max(ct)).total_seconds() <= 600 else 'lock-profits'
+            EVENTS.append((t, m.group(1), line, f'Max-profit lock sell at {m.group(2)} ({why}: resting sell moved to the locked price)'))
         m = re.search(r'MAX PROFIT: resting sell (\S+) qty=\d+ @([\d.]+) \(locks (\d+)\)', line)
         if m: EVENTS.append((t, m.group(1), line, f'Max-profit lock sell at {m.group(2)} (locks {m.group(3)})'))
 
@@ -158,6 +165,8 @@ def sell_reason(row):
         return 'Target hit: self-monitored price target (limit/market sell)'
     t = trip_for(row)
     if t: return f"Max-{t[2]} stop ({t[3]}): all legs closed at market"
+    ct = [x for x in combined_trips if x - dt.timedelta(seconds=2) <= row['exit'] <= x + dt.timedelta(minutes=10)]
+    if ct: return f"Max-profit lock sell (combined max-profit tripped {hms(max(ct))}: resting sell re-priced to the locked price)"
     if forced_cluster(row): return 'Close-all with other legs (guess: clustered losing exits; no stop or trip line in the orchestrator log)'
     return 'Loss exit: no stop or trip line in the orchestrator log'
 
