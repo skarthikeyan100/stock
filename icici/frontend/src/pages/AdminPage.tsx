@@ -102,7 +102,7 @@ async function patchVerify(email: string, field: 'phone' | 'address' | 'dob' | '
 }
 
 interface UserEditRow {
-  lossLimit: string; lotLimit: string; enabled: boolean; useGTT: boolean;
+  lossLimit: string; weeklyLossLimit: string; perTradeLossLimit: string; maxProfit: string; maxTrades: string; lotLimit: string; enabled: boolean; useGTT: boolean;
   perOrderCap: string; strategyCapital: string; manualTarget: string;
   manualCompleteStop: string; accountCapital: string;
   investmentMode: 'lotCount' | 'investmentAmount'; investmentModeLocked: boolean;
@@ -324,7 +324,8 @@ export default function AdminPage() {
       [u.email]: {
         investmentMode: u.investmentMode ?? 'investmentAmount', investmentModeLocked: u.investmentModeLocked === true,
         brokers: brokersOfUser(u),
-        lossLimit: String(u.lossLimit), lotLimit: String(u.lotLimit ?? u.lotCount ?? ''), enabled: u.enabled ?? true, useGTT: u.useGTT ?? true,
+        lossLimit: String(u.effectiveLimits?.dailyLoss ?? u.lossLimit), weeklyLossLimit: String(u.effectiveLimits?.weeklyLoss ?? ''), perTradeLossLimit: String(u.effectiveLimits?.perTradeLoss ?? ''),
+        maxProfit: String(u.effectiveLimits?.maxProfit ?? ''), maxTrades: String(u.effectiveLimits?.maxTrades ?? ''), lotLimit: String(u.lotLimit ?? u.lotCount ?? ''), enabled: u.enabled ?? true, useGTT: u.useGTT ?? true,
         perOrderCap: u.perOrderCap !== undefined ? String(u.perOrderCap) : '',
         // Show the actual value in effect (override, else the resolved
         // default) rather than a blank field with a "default" placeholder.
@@ -384,12 +385,18 @@ export default function AdminPage() {
         if (!Number.isFinite(n)) return undefined; // garbage: leave as is
         return n === resolvedDefault ? null : n;
       };
+      const before = users.find(u => u.email === email);
       const body: Record<string, unknown> = {
         enabled: vals.enabled,
         investmentMode: vals.investmentMode,
         investmentModeLocked: vals.investmentModeLocked,
         useGTT: vals.useGTT,
-        lossLimit: numOrUndef(vals.lossLimit),
+        // Each limit is pre-filled with the value in force; one equal to the global default (or blank) clears the user's own so the global applies.
+        lossLimit: override(vals.lossLimit, before?.globalLimits?.dailyLoss),
+        weeklyLossLimit: override(vals.weeklyLossLimit, before?.globalLimits?.weeklyLoss),
+        perTradeLossLimit: override(vals.perTradeLossLimit, before?.globalLimits?.perTradeLoss),
+        maxProfit: override(vals.maxProfit, before?.globalLimits?.maxProfit),
+        maxTrades: override(vals.maxTrades, before?.globalLimits?.maxTrades),
         lotLimit: numOrUndef(vals.lotLimit),
         accountCapital: numOrUndef(vals.accountCapital),
         perOrderCap: override(vals.perOrderCap, undefined),
@@ -398,7 +405,6 @@ export default function AdminPage() {
         manualCompleteStop: override(vals.manualCompleteStop, userDefaults.manualCompleteStop),
       };
       // Sent only when it changed, so an unrelated save never touches (or trips the admin-only rule on) the broker list.
-      const before = users.find(u => u.email === email);
       const beforeBrokers = before ? brokersOfUser(before) : [];
       if (vals.brokers.length === 0) throw new Error('Pick at least one broker');
       if (vals.brokers.length !== beforeBrokers.length || vals.brokers.some(b => !beforeBrokers.includes(b))) body.brokers = vals.brokers;
@@ -812,7 +818,11 @@ export default function AdminPage() {
                   <th>Username</th>
                   <th>Status</th>
                   <th>Level</th>
-                  <th>Loss Limit</th>
+                  <th>Daily Loss Limit</th>
+                  <th>Weekly Loss Limit</th>
+                  <th>Per-Trade Loss</th>
+                  <th>Max Profit</th>
+                  <th>Max Trades</th>
                   <th>Lot Count</th>
                   <th>Investment Mode</th>
                   <th>Investment Amount</th>
@@ -859,19 +869,24 @@ export default function AdminPage() {
                         )}
                       </td>
                       <td>{u.role === 'admin' ? '-' : <span className={`badge ${u.proficiencyLevel === 'advanced' ? 'bg-success' : 'bg-secondary'}`}>{u.proficiencyLevel === 'advanced' ? 'Advanced' : 'Beginner'}</span>}</td>
-                      <td>
-                        {isEditing ? (
-                          <Form.Control
-                            size="sm"
-                            type="number"
-                            value={editing[u.email].lossLimit}
-                            onChange={e => updateEditingField(u.email, { lossLimit: e.target.value })}
-                            style={{ width: 100 }}
-                          />
-                        ) : (
-                          <>&#8377;{u.lossLimit.toLocaleString()}</>
-                        )}
-                      </td>
+                      {([['lossLimit', 'dailyLoss', '₹'], ['weeklyLossLimit', 'weeklyLoss', '₹'], ['perTradeLossLimit', 'perTradeLoss', '₹'], ['maxProfit', 'maxProfit', '₹'], ['maxTrades', 'maxTrades', '']] as const).map(([field, key, unit]) => (
+                        <td key={field}>
+                          {isEditing ? (
+                            <Form.Control
+                              size="sm"
+                              type="number"
+                              value={editing[u.email][field]}
+                              onChange={e => updateEditingField(u.email, { [field]: e.target.value })}
+                              style={{ width: 100 }}
+                            />
+                          ) : (
+                            <>
+                              {unit}{(u.effectiveLimits?.[key] ?? 0).toLocaleString('en-IN')}
+                              {u.limitOverrides?.includes(field) && <span className="badge bg-info ms-1" title="Set for this user; the others follow the global default">own</span>}
+                            </>
+                          )}
+                        </td>
+                      ))}
                       <td>
                         {isEditing ? (
                           <Form.Control

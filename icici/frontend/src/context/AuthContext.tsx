@@ -2,6 +2,8 @@ import { createContext, useContext, useState, useEffect, useCallback, ReactNode 
 import { apiFetch, apiPost, readError, setUnauthorizedHandler } from '../utils/api';
 import type { SalaryStructure } from '../utils/salary';
 
+export interface RiskLimits { dailyLoss: number; weeklyLoss: number; perTradeLoss: number; maxProfit: number; maxTrades: number }
+
 export interface AuthUser {
   email: string;
   name: string;
@@ -12,7 +14,12 @@ export interface AuthUser {
   employeeId?: string;
   offerLetterId?: string;
   offerLetterAt?: string;
+  /** The daily loss limit in force (the user's own, else the global one). */
   lossLimit: number;
+  /** Limits in force / global defaults / the fields an admin set for this user (rupees; maxTrades a count). */
+  effectiveLimits?: RiskLimits;
+  globalLimits?: RiskLimits;
+  limitOverrides?: string[];
   // Canonical names (lotLimit / accountCapital / strategyCapital); the server still sends the old ones too during the migration.
   lotLimit: number;
   /** @deprecated use lotLimit */

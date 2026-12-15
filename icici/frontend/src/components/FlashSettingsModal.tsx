@@ -97,7 +97,7 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
             <option value="lotCount">A fixed number of lots every time</option>
             <option value="investmentAmount">As many lots as my capital allows</option>
           </Form.Select>
-          <Form.Text className="text-muted">{user?.investmentModeLocked ? 'Locked by an admin. ' : ''}{mode === 'investmentAmount' && user?.role !== 'admin' ? 'At most 3 trades a day in this mode.' : ''}</Form.Text>
+          <Form.Text className="text-muted">{user?.investmentModeLocked ? 'Locked by an admin. ' : ''}</Form.Text>
         </Form.Group>
         {(fixed || mode === 'lotCount') && (
           <Form.Group className="mb-3">

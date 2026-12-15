@@ -43,3 +43,39 @@ export function lossBudgetStopPrice(budget: number, quantity: number, avg: numbe
     const p = Math.ceil((avg - budget / quantity) / LOSS_BUDGET_TICK - 1e-9) * LOSS_BUDGET_TICK;
     return round2(Math.min(p, avg - LOSS_BUDGET_TICK));
 }
+
+/**
+ * Why a saved stop-loss (points) would not be honoured in investmentAmount mode, or undefined when it would. The quantity bought there is
+ * about capital / price, so the budget stop is about `maxLossPercent` of the buy price; `price` is a live price of the option to be bought.
+ */
+export function stopOverBudgetError(a: { stopPoints: number; price: number; capital: number; maxLossPercent: number }): string | undefined {
+    const budget = lossBudgetRupees(a.capital, a.maxLossPercent);
+    if (budget === undefined || !ok(a.price) || !ok(a.stopPoints)) return undefined;
+    const limit = round2(floorToTick(a.price * a.maxLossPercent / 100));
+    if (a.stopPoints <= limit + 1e-9) return undefined;
+    return `Stop loss of ${a.stopPoints} points will not be honoured. One trade may lose at most ${a.maxLossPercent}% of capital (Rs ${Math.round(budget).toLocaleString('en-IN')}); buying at the current price of Rs ${a.price.toFixed(2)} that is a stop of about ${limit.toFixed(2)} points (${a.maxLossPercent}% of the buy price). Enter ${limit.toFixed(2)} or less.`;
+}
+
+import { levelRules } from './levelRules';
+
+/** Per-user overrides, as stored on the user document: rupees (max trades: a count). Absent = the global levelRules value applies. */
+export interface LimitOverrides { lossLimit?: number; weeklyLossLimit?: number; perTradeLossLimit?: number; maxProfit?: number; maxTrades?: number }
+export interface EffectiveLimits { dailyLoss: number; weeklyLoss: number; perTradeLoss: number; maxProfit: number; maxTrades: number }
+export const LIMIT_FIELDS = ['lossLimit', 'weeklyLossLimit', 'perTradeLossLimit', 'maxProfit', 'maxTrades'] as const;
+
+/**
+ * The limits one user is held to: the user's own value when the admin set one, else the global settings.levelRules.<level> percent of the
+ * user's capital (max trades: levelRules.<level>.maxTradesPerDay). Rupee values; 0 when there is no override and no capital.
+ */
+export function effectiveLimits(o: LimitOverrides, level: unknown, capital: number | undefined, settings: Record<string, any> | undefined): EffectiveLimits {
+    const r = levelRules(settings, level);
+    const base = ok(capital) ? capital : 0;
+    const money = (own: unknown, pct: number): number => (ok(own) ? own : base * pct / 100);
+    return {
+        dailyLoss: money(o.lossLimit, r.maxDailyDrawdownPercent),
+        weeklyLoss: money(o.weeklyLossLimit, r.maxWeeklyDrawdownPercent),
+        perTradeLoss: money(o.perTradeLossLimit, r.maxLossPerTradePercent),
+        maxProfit: money(o.maxProfit, r.maxDailyProfitPercent),
+        maxTrades: ok(o.maxTrades) && Number.isInteger(o.maxTrades) ? o.maxTrades : r.maxTradesPerDay,
+    };
+}

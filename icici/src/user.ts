@@ -2,6 +2,7 @@ import Log from './util/Log';
 import Mongo from './tools/mongo';
 import configService from './prism/ConfigService';
 import { levelRules, normalizeLevel, ProficiencyLevel } from './levelRules';
+import { effectiveLimits, EffectiveLimits, LIMIT_FIELDS } from './levelLimits';
 import { USER_BROKERS_TEXT, isUserBroker, normalizeBrokerName, normalizeBrokerList } from './util/brokerName';
 
 /** Starting capital and profit share of a level, from config.yml settings.levelRules (built-in defaults when absent). */
@@ -32,7 +33,12 @@ export interface User {
     offerRef?: string;
     offerLetterId?: string;
     offerLetterAt?: Date;
-    lossLimit: number;
+    /** Per-user overrides of the global settings.levelRules limits (src/levelLimits.ts effectiveLimits): rupees, maxTrades a count; absent = the global value. lossLimit is the DAILY loss limit. */
+    lossLimit?: number;
+    weeklyLossLimit?: number;
+    perTradeLossLimit?: number;
+    maxProfit?: number;
+    maxTrades?: number;
     // Vocabulary migration (REFACTOR_PLAN.md section 3): the canonical names are lotLimit / accountCapital / strategyCapital. The old
     // names (lotCount / investmentAmount / allottedCapital) are the stored fields older builds read, so for now BOTH are written and
     // either is accepted on read (withCanonicalFields); the old ones are dropped in a later release once nothing reads them.
@@ -133,6 +139,10 @@ export function toClientUser(user: User): Omit<User, 'aadharNumber' | 'panNumber
     bankAccountNumberMasked?: string;
     defaultManualTarget?: number;
     defaultManualCompleteStop?: number;
+    /** What the user is held to now (own value, else the global levelRules one); `globalLimits` is the global value alone, `limitOverrides` names the fields the admin set. */
+    effectiveLimits: EffectiveLimits;
+    globalLimits: EffectiveLimits;
+    limitOverrides: string[];
 } {
     const { aadharNumber: aadharRaw, panNumber: panRaw, bankAccountNumber: bankRaw, passwordHash: _secret, ...rest } = user;
     // Stored values are not guaranteed to be strings (older writes were unvalidated): never let a malformed one throw.
@@ -144,8 +154,14 @@ export function toClientUser(user: User): Omit<User, 'aadharNumber' | 'panNumber
     let settings: any = {};
     try { settings = configService.getConfig().settings ?? {}; } catch { /* config unreadable: no defaults shown */ }
     const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+    const capital = (rest as any).accountCapital ?? (rest as any).investmentAmount;
+    const effective = effectiveLimits(rest, rest.proficiencyLevel, capital, settings);
     return {
         ...rest,
+        lossLimit: effective.dailyLoss, // the daily loss limit in force (the page's loss meter reads this)
+        effectiveLimits: effective,
+        globalLimits: effectiveLimits({}, rest.proficiencyLevel, capital, settings),
+        limitOverrides: LIMIT_FIELDS.filter((k) => (rest as any)[k] !== undefined && (rest as any)[k] !== null),
         defaultManualTarget: num(settings.manualTarget),
         defaultManualCompleteStop: num(settings.manualCompleteStop),
         aadharNumberMasked: maskLast4(aadharNumber),
@@ -270,7 +286,6 @@ export async function getOrCreateUser(rawEmail: string, name: string, picture: s
         email,
         name,
         picture,
-        lossLimit: 15000,
         lotLimit: 10,
         lotCount: 10,
         investmentMode: 'investmentAmount',
@@ -306,9 +321,8 @@ export async function getAllUsers(): Promise<User[]> {
     return docs.map((d) => withCanonicalFields(d as unknown as User));
 }
 
-export async function updateUserSettings(email: string, settings: { lossLimit?: number; lotLimit?: number; lotCount?: number; investmentMode?: string; investmentModeLocked?: boolean; accountCapital?: number; investmentAmount?: number; useGTT?: boolean; broker?: 'kite' | 'ant' | 'breeze'; brokers?: string[]; enabled?: boolean; perOrderCap?: number | null; strategyCapital?: number | null; allottedCapital?: number | null; manualTarget?: number | null; manualCompleteStop?: number | null; profitSplitPercent?: number; proficiencyLevel?: 'beginner' | 'advanced' }): Promise<User | null> {
+export async function updateUserSettings(email: string, settings: { lossLimit?: number | null; weeklyLossLimit?: number | null; perTradeLossLimit?: number | null; maxProfit?: number | null; maxTrades?: number | null; lotLimit?: number; lotCount?: number; investmentMode?: string; investmentModeLocked?: boolean; accountCapital?: number; investmentAmount?: number; useGTT?: boolean; broker?: 'kite' | 'ant' | 'breeze'; brokers?: string[]; enabled?: boolean; perOrderCap?: number | null; strategyCapital?: number | null; allottedCapital?: number | null; manualTarget?: number | null; manualCompleteStop?: number | null; profitSplitPercent?: number; proficiencyLevel?: 'beginner' | 'advanced' }): Promise<User | null> {
     const update: any = {};
-    if (settings.lossLimit !== undefined) update.lossLimit = settings.lossLimit;
     const lotLimit = settings.lotLimit ?? settings.lotCount;
     if (lotLimit !== undefined) { update.lotLimit = lotLimit; update.lotCount = lotLimit; }
     if (settings.investmentMode !== undefined) update.investmentMode = settings.investmentMode;
@@ -331,7 +345,7 @@ export async function updateUserSettings(email: string, settings: { lossLimit?: 
     if (settings.enabled !== undefined) update.enabled = settings.enabled;
     // null = clear a per-user override (falls back to the global/strategy default); undefined = leave as is.
     const unset: any = {};
-    for (const key of ['perOrderCap', 'manualTarget', 'manualCompleteStop'] as const) {
+    for (const key of ['perOrderCap', 'manualTarget', 'manualCompleteStop', 'lossLimit', 'weeklyLossLimit', 'perTradeLossLimit', 'maxProfit', 'maxTrades'] as const) {
         const v = (settings as any)[key];
         if (v === null) unset[key] = '';
         else if (v !== undefined) update[key] = v;

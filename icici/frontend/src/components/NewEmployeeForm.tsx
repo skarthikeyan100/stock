@@ -7,7 +7,7 @@ const empty = () => ({
   username: '', name: '', password: '', designation: 'Computer Operator', dateOfJoining: new Date().toLocaleDateString('en-CA'), managerName: '', level: 'beginner',
   mobile: '', contactEmail: '',
   basic: String(DEFAULT_STRUCTURE.basic), vda: String(DEFAULT_STRUCTURE.vda), internetAllowance: String(DEFAULT_STRUCTURE.internetAllowance),
-  lossLimit: '15000', lotLimit: '10',
+  lotLimit: '10',
 });
 type Field = keyof ReturnType<typeof empty>;
 
@@ -22,8 +22,8 @@ export default function NewEmployeeForm({ onCreated }: { onCreated: () => void }
     e.preventDefault();
     setError(''); setBusy(true);
     try {
-      const { basic: _b, vda: _v, internetAllowance: _i, lossLimit, lotLimit, ...fields } = v;
-      const res = await apiPost('/users', { ...fields, salary, lossLimit: Number(lossLimit), lotLimit: Number(lotLimit) });
+      const { basic: _b, vda: _v, internetAllowance: _i, lotLimit, ...fields } = v;
+      const res = await apiPost('/users', { ...fields, salary, lotLimit: Number(lotLimit) });
       if (!res.ok) throw new Error(await readError(res));
       setV(empty());
       onCreated();
@@ -67,7 +67,7 @@ export default function NewEmployeeForm({ onCreated }: { onCreated: () => void }
           </Row>
           <div className="small text-muted fw-semibold mb-2">Monthly salary {STRUCTURE_FIELDS.every(([k]) => salary[k] >= 0) && `(gross ${rupees(structureGross(salary))})`}</div>
           <Row>{STRUCTURE_FIELDS.map(([k, label]) => field(k, `${label} (₹)`, { type: 'number' }))}</Row>
-          <div className="small text-muted fw-semibold mb-2">Trading limits</div>
+          <div className="small text-muted fw-semibold mb-2">Trading limits <span className="fw-normal">(loss, profit and trade limits follow the global defaults; change them per user in the table)</span></div>
           <Row>
             <Col md={4}>
               <Form.Group className="mb-3" controlId="new-level">
@@ -79,7 +79,6 @@ export default function NewEmployeeForm({ onCreated }: { onCreated: () => void }
                 <Form.Text className="text-muted">Only an admin can change it later.</Form.Text>
               </Form.Group>
             </Col>
-            {field('lossLimit', 'Loss limit (₹)', { type: 'number' })}
             {field('lotLimit', 'Lot count', { type: 'number' })}
           </Row>
           <Button type="submit" variant="success" disabled={busy}>{busy ? <Spinner animation="border" size="sm" /> : 'Create employee and offer letter'}</Button>

@@ -13,6 +13,7 @@ import OrderClient from '../processes/strategies/OrderClient';
 import { disableAllAndLockProfits } from '../processes/lockAllProfits';
 import { asyncRouter } from './asyncRouter';
 import { isOpenedToday, openedFilterOf } from '../util/openedToday';
+import { effectiveLimits } from '../levelLimits';
 import { closedTradeRows } from '../util/closedTradeRows';
 import { gateBuy, gateSetTarget } from '../levelGate';
 import { normalizeLevel } from '../levelRules';
@@ -56,7 +57,8 @@ function validateBuyQuery(q: Record<string, unknown>): string | null {
 // old name, none of these ever called prismExecutor.ts; the "prism" prefix
 // was actively misleading now that Prism is a real third broker with its own
 // distinct routes elsewhere.
-const MAX_FRONTEND_TRADES_PER_DAY = 3;
+// Trades a user may start in a day: their own maxTrades (admin screen), else settings.levelRules.<level>.maxTradesPerDay (default 3). Admins are exempt.
+const maxTradesFor = (buyer: any): number => effectiveLimits(buyer ?? {}, buyer?.proficiencyLevel, buyer?.accountCapital ?? buyer?.investmentAmount, configService.getConfig().settings as any).maxTrades;
 
 // A buy waits up to 5 minutes for its fill (BUY_FILL_WAIT), longer than the page's request can live (Cloudflare ends one after about 100 s). A buy
 // still waiting after `afterMs` is answered "still waiting" and runs on; the same buy is refused while it does, so it is not placed twice, and it
@@ -79,7 +81,7 @@ router.post('/order/buy', requireAuth, async function (req: express.Request, res
         const invalid = validateBuyQuery({ right, index, strikePrice, price, contract, target, completeStop, targetPoints: req.query.targetPoints, stopLossPoints: req.query.stopLossPoints });
         if (invalid) { res.status(400).json({ error: invalid }); return; }
         Log.log('Resolved order while placing an order ', user);
-        // A user sized by investmentAmount may start at most MAX_FRONTEND_TRADES_PER_DAY trades a day from the frontend; admins are exempt.
+        // A user may start at most maxTradesFor(buyer) trades a day from the frontend; admins are exempt.
         const buyer = await getUser(user ?? '');
         // Level gating (src/levelGate.ts): a Beginner gets Flash Trade only, with the global target / stop-loss whatever the request carries.
         const settings = configService.getConfig().settings as any;
@@ -91,7 +93,7 @@ router.post('/order/buy', requireAuth, async function (req: express.Request, res
             globalTarget: Number(settings?.manualTarget), globalStopLoss: Number(settings?.manualCompleteStop),
         });
         if (!gate.allowed) { res.status(403).json({ error: gate.error }); return; }
-        if (buyer && buyer.role !== 'admin' && buyer.investmentMode === 'investmentAmount') {
+        if (buyer && buyer.role !== 'admin') {
             const { trades, closedTrades } = await orderClient.stats(user);
             // One trade = one (broker, token, entryTime): a position closed in several pieces counts once.
             const started = new Set<string>();
@@ -99,8 +101,8 @@ router.post('/order/buy', requireAuth, async function (req: express.Request, res
                 if (t.user === user && isOpenedToday(t.entryTime)) started.add(`${t.broker}|${t.token}|${new Date(t.entryTime).getTime()}`);
             }
             const waiting = buysWaiting.get(user)?.size ?? 0;
-            if (started.size + waiting >= MAX_FRONTEND_TRADES_PER_DAY) {
-                res.status(403).json({ error: `Trade limit reached: at most ${MAX_FRONTEND_TRADES_PER_DAY} trades a day in investment-amount mode (${started.size} today${waiting ? `, ${waiting} waiting to fill` : ''})` });
+            if (started.size + waiting >= maxTradesFor(buyer)) {
+                res.status(403).json({ error: `Trade limit reached: at most ${maxTradesFor(buyer)} trades a day (${started.size} today${waiting ? `, ${waiting} waiting to fill` : ''})` });
                 return;
             }
         }
@@ -228,7 +230,7 @@ router.post('/order/buy-locked', requireAuth, requireCsrfHeader, async function 
             return;
         }
         await oneAtATime(user, async () => {
-            if (buyer && buyer.role !== 'admin' && buyer.investmentMode === 'investmentAmount') {
+            if (buyer && buyer.role !== 'admin') {
                 const { trades, closedTrades } = await orderClient.stats(user);
                 const started = new Set<string>();
                 const openContracts = new Set<string>();
@@ -242,8 +244,8 @@ router.post('/order/buy-locked', requireAuth, requireCsrfHeader, async function 
                     if (o.userId === user && o.action === 'Buy' && !openContracts.has(`${o.broker}|${o.token}`)) resting.add(`${o.broker}|${o.token}`);
                 }
                 const waiting = resting.size + (buysWaiting.get(user)?.size ?? 0); // resting limit buys and market buys still waiting for their fill
-                if (started.size + waiting >= MAX_FRONTEND_TRADES_PER_DAY) {
-                    res.status(403).json({ error: `Trade limit reached: at most ${MAX_FRONTEND_TRADES_PER_DAY} trades a day in investment-amount mode (${started.size} today${waiting ? `, ${waiting} waiting to fill` : ''})` });
+                if (started.size + waiting >= maxTradesFor(buyer)) {
+                    res.status(403).json({ error: `Trade limit reached: at most ${maxTradesFor(buyer)} trades a day (${started.size} today${waiting ? `, ${waiting} waiting to fill` : ''})` });
                     return;
                 }
             }

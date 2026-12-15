@@ -22,7 +22,7 @@ import { timedFillsFromKite, timedFillsFromAnt, timedFillsFromBreeze, timedFills
 import configService from '../../prism/ConfigService';
 import { drawdownDecision } from '../../prism/percentConfig';
 import { levelRules } from '../../levelRules';
-import { lossBudgetRupees, lossBudgetStop, lossBudgetStopPrice } from '../../levelLimits';
+import { lossBudgetStop, lossBudgetStopPrice, effectiveLimits, EffectiveLimits } from '../../levelLimits';
 import { startOfWeek } from '../../util/weekWindow';
 import AntContractMaster from '../../ant/AntContractMaster';
 import { normalizeBrokerName, normalizeBrokerList } from '../../util/brokerName';
@@ -107,6 +107,11 @@ type DrawdownBreachListener = (userId: string) => void;
 interface UserSettings {
     lossLimit: number;
     lotLimit?: number;
+    // Per-user overrides of the global levelRules limits (rupees; maxTrades a count); undefined = the global value (see effectiveLimits).
+    weeklyLossLimit?: number;
+    perTradeLossLimit?: number;
+    maxProfit?: number;
+    maxTrades?: number;
     maxInvestment?: number;
     // Per-broker investment caps (BulkPcr `maxInvestmentByBroker`, keyed by canonical broker name). A broker without an entry uses maxInvestment.
     maxInvestmentByBroker?: Record<string, number>;
@@ -441,7 +446,15 @@ class OrderBookkeeping {
         this.userSettingsCache.set(user, { ...settings, accountClosed: closed, closedAtMs: closed ? (prev?.closedAtMs ?? Date.now()) : undefined });
     }
 
+    // The limits a real user is held to: the admin's per-user value, else the global levelRules percent of their capital (src/levelLimits.ts).
+    effectiveLimitsFor(user: string): EffectiveLimits {
+        const c = this.userSettingsCache.get(user);
+        return effectiveLimits({ lossLimit: isRealUser(user) ? c?.lossLimit : undefined, weeklyLossLimit: c?.weeklyLossLimit, perTradeLossLimit: c?.perTradeLossLimit, maxProfit: c?.maxProfit, maxTrades: c?.maxTrades },
+            c?.proficiencyLevel, c?.accountCapital, configService.getConfig().settings as any);
+    }
+
     getUserLossLimit(user: string): number {
+        if (isRealUser(user) && !this.isContractorUser(user)) return this.effectiveLimitsFor(user).dailyLoss;
         return this.userSettingsCache.get(user)?.lossLimit ?? UNKNOWN_USER_LOSS_LIMIT;
     }
 
@@ -600,14 +613,14 @@ class OrderBookkeeping {
         return lots * lotSize;
     }
 
-    // The rupees one trade of this user may lose (levelRules.<level>.maxLossPerTradePercent x accountCapital), for a real investmentAmount-mode
-    // account only: not a contractor (own budget path), not a strategy's pseudo-user, not lotCount mode, no capital -> undefined (no budget).
+    // The rupees one trade of this user may lose (their own per-trade limit, else levelRules.<level>.maxLossPerTradePercent x accountCapital), for a
+    // real account only: not a contractor (own budget path), not a strategy's pseudo-user; no limit and no capital -> undefined (no budget).
     lossBudgetFor(user: string): number | undefined {
         if (this.isContractorUser(user) || this.isStrategyUser(user)) return undefined;
         const cache = this.userSettingsCache.get(user);
-        if (!cache || (cache.investmentMode ?? 'investmentAmount') !== 'investmentAmount') return undefined;
-        const pct = levelRules(configService.getConfig().settings as any, cache.proficiencyLevel).maxLossPerTradePercent;
-        return lossBudgetRupees(cache.accountCapital ?? 0, pct);
+        if (!cache) return undefined;
+        const budget = this.effectiveLimitsFor(user).perTradeLoss;
+        return budget > 0 ? budget : undefined;
     }
 
     // The stop distance (points) to attach to a frontend manual buy of `quantity` at `price` so the position is SOLD when its loss reaches the loss
@@ -907,22 +920,22 @@ class OrderBookkeeping {
     async drawdownState(user: string, window: 'daily' | 'weekly'): Promise<'ok' | 'breached' | 'unknown'> {
         // The account drawdown limits are for real users only. A strategy runs under its own loss stops (maxLoss, maxLossPerOrder, ...), and a
         // strategy instance must never be blocked or liquidated by them, whatever accountCapital happens to be cached for its id.
-        if (this.isStrategyUser(user)) return 'ok';
-        const accountCapital = this.userSettingsCache.get(user)?.accountCapital;
-        if (!accountCapital) return 'ok';
+        if (this.isStrategyUser(user) || this.isContractorUser(user)) return 'ok'; // a contractor has its own drawdown rule (src/contractors/drawdown.ts)
+        // The limit in rupees: the user's own, else the global percent of their capital. No limit and no capital: nothing to hold them to.
+        const eff = this.effectiveLimitsFor(user);
+        const limit = window === 'daily' ? eff.dailyLoss : eff.weeklyLoss;
+        if (!(limit > 0)) return 'ok';
         // Once today's daily breach is latched it stays breached for the day, even if the position that caused it closed at a better price.
         if (window === 'daily' && this.drawdownLatched(user)) return 'breached';
-        const settings = configService.getConfig().settings as any;
-        const rules = levelRules(settings, this.userSettingsCache.get(user)?.proficiencyLevel);
-        const limitPercent = window === 'daily' ? rules.maxDailyDrawdownPercent : rules.maxWeeklyDrawdownPercent;
-        const since = window === 'daily' ? OrderBookkeeping.startOfDay() : startOfWeek();
-        const pnl = await this.getRealizedPnLSince(user, since);
-        // Daily only: open P&L at live prices counts toward the daily loss (maxloss.md B4.2). A failed price adds 0.
-        const unrealized = window === 'daily'
-            ? await withFallbackTimeout(this.getOpenUnrealizedPnL(user), OPEN_PNL_TIMEOUT_MS, null, 'open P&L pricing')
-            : null;
-        const total = pnl === null ? null : pnl + (unrealized ?? 0);
-        return drawdownDecision(total, accountCapital, limitPercent);
+        const total = window === 'daily' ? await this.dailyTotalPnl(user) : await this.getRealizedPnLSince(user, startOfWeek());
+        return drawdownDecision(total, limit, 100);
+    }
+
+    // Today's P&L of a user: realized plus open positions at live prices (maxloss.md B4.2; a failed price adds 0); null when the ledger cannot be read.
+    private async dailyTotalPnl(user: string): Promise<number | null> {
+        const pnl = await this.getRealizedPnLSince(user, OrderBookkeeping.startOfDay());
+        const unrealized = await withFallbackTimeout(this.getOpenUnrealizedPnL(user), OPEN_PNL_TIMEOUT_MS, null, 'open P&L pricing');
+        return pnl === null ? null : pnl + (unrealized ?? 0);
     }
 
     // Open P&L of this user's positions at live ANT prices (maxloss.md B4.1). Long: (ltp - price) * qty; short: the reverse.
@@ -1249,6 +1262,18 @@ class OrderBookkeeping {
                 : `User '${user}' weekly drawdown could not be verified (trade ledger unreadable) - buys blocked.`;
             this.logOrderRejection(user, reason);
             return { allowed: false, reason };
+        }
+        // Max profit of the day (the user's own, else the global percent of capital): no new buy once today's P&L (realized + open) has reached it. Real users only.
+        if (isRealUser(user) && !this.isContractorUser(user)) {
+            const maxProfit = this.effectiveLimitsFor(user).maxProfit;
+            if (maxProfit > 0) {
+                const total = await this.dailyTotalPnl(user);
+                if (total !== null && total >= maxProfit) {
+                    const reason = `User '${user}' has reached the maximum profit for the day (₹${total.toFixed(2)} of ₹${maxProfit.toFixed(2)}) - no new orders today.`;
+                    this.logOrderRejection(user, reason);
+                    return { allowed: false, reason };
+                }
+            }
         }
         return { allowed: true };
     }

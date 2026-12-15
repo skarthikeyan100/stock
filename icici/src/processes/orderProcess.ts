@@ -1432,6 +1432,10 @@ async function loadUserLimits() {
     for (const user of users) {
         bookkeeping.updateUserSettings(user.email, {
             lossLimit: user.lossLimit,
+            weeklyLossLimit: user.weeklyLossLimit,
+            perTradeLossLimit: user.perTradeLossLimit,
+            maxProfit: user.maxProfit,
+            maxTrades: user.maxTrades,
             lotLimit: user.lotLimit ?? user.lotCount,
             investmentMode: user.investmentMode,
             accountCapital: user.accountCapital ?? user.investmentAmount,

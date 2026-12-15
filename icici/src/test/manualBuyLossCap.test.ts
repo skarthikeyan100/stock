@@ -30,7 +30,7 @@ bookkeeping.updateUserSettings('cap-none', { ...base, investmentMode: 'investmen
 assert(stopFor('cap-none', 455, 205.4, undefined) === 10, "no order / user stop: the global settings.manualCompleteStop (10 in config.yml) is used and is already tighter than the budget distance");
 bookkeeping.updateUserSettings('cap-lot', { ...base, investmentMode: 'lotCount', accountCapital: 100000, proficiencyLevel: 'beginner' });
 assert(q(20, undefined, undefined, 'cap-lot') === LOT, 'lotCount mode: one lot, untouched');
-assert(stopFor('cap-lot', 455, 205.4, 100) === 100, 'lotCount mode: no loss budget, stop unchanged');
+assert(stopFor('cap-lot', 455, 205.4, 100) === 21.95, 'lotCount mode: the per-trade loss budget applies here too (2026-12-15: it is a per-user limit, not a capital-mode rule)');
 assert(stopFor('nobody', 455, 205.4, 100) === 100, 'an unknown user / strategy pseudo-user: no budget, stop unchanged');
 assert(q(0) === LOT && q(NaN) === LOT, 'no usable price: one lot, no crash');
 assert(stopFor('cap-b', 455, 0.4, 100)! > 0, 'a tiny price never gives a zero stop');

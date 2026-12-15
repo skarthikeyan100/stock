@@ -79,7 +79,7 @@ function targetStopPairs(label: string): [string, string][] {
     return pairs;
 }
 
-const HEDGE_TYPES = ['SimpleContinuousStrategy', 'DoubledSimpleContinuousStrategy', 'ScaledHedgedStrategy', 'ProposedScaledStrategy'];
+const HEDGE_TYPES = ['SimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledSimpleContinuousStrategy', 'ScaledHedgedStrategy', 'ProposedScaledStrategy'];
 // ContinuousStrategy family and BulkPcr: their old slDistance was the hedge / averaging trigger (now `stop`), not a full stop.
 const STOP_DISTANCE_TYPES = ['ContinuousStrategy', 'SupportResistanceStrategy', 'BulkPcrStrategy', 'BulkPcrAutoStartStrategy'];
 // Types whose target / stop / completeStop are plain option points: a "N%" would read as NaN and silently drop the exit.
@@ -169,11 +169,12 @@ export function validateNumericRanges(label: string, obj: Record<string, any>): 
         else for (const [lv, rules] of Object.entries<any>(lr)) {
             if (lv !== 'beginner' && lv !== 'advanced') { errors.push(`settings.levelRules.${lv} is not a known level (beginner, advanced)`); continue; }
             if (!rules || typeof rules !== 'object' || Array.isArray(rules)) { errors.push(`settings.levelRules.${lv} must be a map`); continue; }
-            for (const k of ['maxDailyDrawdownPercent', 'maxWeeklyDrawdownPercent', 'maxLossPerTradePercent']) {
+            for (const k of ['maxDailyDrawdownPercent', 'maxWeeklyDrawdownPercent', 'maxLossPerTradePercent', 'maxDailyProfitPercent']) {
                 if (rules[k] === undefined) continue;
                 const n = toPercentNumber(rules[k]);
                 if (n === null || !(n > 0)) errors.push(`settings.levelRules.${lv}.${k} must be a positive percent, e.g. 25%`);
             }
+            if (rules.maxTradesPerDay !== undefined && !(Number.isInteger(rules.maxTradesPerDay) && rules.maxTradesPerDay > 0)) errors.push(`settings.levelRules.${lv}.maxTradesPerDay must be a positive whole number`);
             if (rules.capital !== undefined && !(typeof rules.capital === 'number' && Number.isFinite(rules.capital) && rules.capital > 0)) errors.push(`settings.levelRules.${lv}.capital must be a positive number of rupees`);
             if (rules.profitSplitPercent !== undefined && !(typeof rules.profitSplitPercent === 'number' && Number.isFinite(rules.profitSplitPercent) && rules.profitSplitPercent > 0 && rules.profitSplitPercent <= 100)) errors.push(`settings.levelRules.${lv}.profitSplitPercent must be a number above 0 and at most 100`);
         }
@@ -410,7 +411,7 @@ export function validateConfigFile(parsed: any): string[] {
         }
         // Same reasoning for the other strategies that size a live order from their own config: a missing quantity used to fall back to a
         // hidden 65 (a NIFTY lot) - wrong for a SENSEX Butterfly (lot 20) and for any size the operator never chose.
-        const requiredByType: Record<string, string[]> = { HourlyStrategy: ['quantity'], ButterflyStrategy: ['quantity', 'target', 'completeStop'], SimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], DoubledSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], ScaledHedgedStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'] };
+        const requiredByType: Record<string, string[]> = { HourlyStrategy: ['quantity'], ButterflyStrategy: ['quantity', 'target', 'completeStop'], SimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], SizedByNeedSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], SteppedSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], DoubledSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], ScaledHedgedStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'] };
         // Strategies that take their target and stop from the global exits: each must be set in the block or in settings (a value or 'none').
         // An absent key is refused rather than read as "no stop" (strategies/exitRules.ts).
         if (s.type === 'RuleBasedStrategy' || s.type === 'MomentumAtFixedTimeStrategy' || s.type === 'OptimizedTradeStrategy' || s.type === 'NextWeekStrategy' || s.type === 'BreakoutStrategy' || s.type === 'HighLowStrategy' || (s.type === 'ExpiryStrategy' || s.type === 'ExpiryRocStrategy')) {
@@ -507,26 +508,31 @@ export function validateConfigFile(parsed: any): string[] {
         }
         // maxProfit is an AMOUNT in rupees for SimpleContinuous (the other strategies' maxProfit is a percent of maxInvestment): a '%' string
         // or a non-positive number is rejected, and the key is required (no default in code).
-        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy' || (s.type === 'ExpiryStrategy' || s.type === 'ExpiryRocStrategy')) && s.maxProfit !== undefined && !(typeof s.maxProfit === 'number' && Number.isFinite(s.maxProfit) && s.maxProfit > 0)) {
+        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'SizedByNeedSimpleContinuousStrategy' || s.type === 'SteppedSimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy' || (s.type === 'ExpiryStrategy' || s.type === 'ExpiryRocStrategy')) && s.maxProfit !== undefined && !(typeof s.maxProfit === 'number' && Number.isFinite(s.maxProfit) && s.maxProfit > 0)) {
             errors.push(`${s.type}.maxProfit must be a positive number of rupees, not a percent (got ${JSON.stringify(s.maxProfit)})`);
         }
         // (ExpiryStrategy: the block's maxProfit is the rupee cap the global monitor uses instead of settings.maxProfit; optional there.)
         // Their maxProfit is the block's own value, or else settings.maxProfit (one number of rupees) must be set: one error per block.
-        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy') && s.maxProfit === undefined) {
+        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'SizedByNeedSimpleContinuousStrategy' || s.type === 'SteppedSimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy') && s.maxProfit === undefined) {
             const g = parsed.settings?.maxProfit;
             if (!(typeof g === 'number' && Number.isFinite(g) && g > 0)) errors.push(`${s.type}.maxProfit is not set in the block and settings.maxProfit is not a positive number of rupees`);
         }
         // maxHedgeQuantity: 0 / absent = no limit. Anything else below one lot would be ignored at runtime, so it is refused.
-        if (s.type === 'DoubledSimpleContinuousStrategy' && s.maxHedgeQuantity !== undefined && s.maxHedgeQuantity !== null && s.maxHedgeQuantity !== 0 && !(isNum(s.maxHedgeQuantity) && s.maxHedgeQuantity >= INDEX_LOT_SIZE.NIFTY)) {
+        if ((s.type === 'SizedByNeedSimpleContinuousStrategy' || s.type === 'SteppedSimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy') && s.maxHedgeQuantity !== undefined && s.maxHedgeQuantity !== null && s.maxHedgeQuantity !== 0 && !(isNum(s.maxHedgeQuantity) && s.maxHedgeQuantity >= INDEX_LOT_SIZE.NIFTY)) {
             errors.push(`${s.type}.maxHedgeQuantity must be 0 or a quantity of at least one lot (${INDEX_LOT_SIZE.NIFTY}) (got ${JSON.stringify(s.maxHedgeQuantity)})`);
         }
         // hedgeStepPoints (points): what each hedge level above 1 takes off the target and adds to the stop. Absent = no stepping.
-        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy') && s.hedgeStepPoints !== undefined && s.hedgeStepPoints !== null && !(isNum(s.hedgeStepPoints) && s.hedgeStepPoints >= 0)) {
+        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'SizedByNeedSimpleContinuousStrategy' || s.type === 'SteppedSimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy') && s.hedgeStepPoints !== undefined && s.hedgeStepPoints !== null && !(isNum(s.hedgeStepPoints) && s.hedgeStepPoints >= 0)) {
             errors.push(`${s.type}.hedgeStepPoints must be a number of option points, 0 or more (got ${JSON.stringify(s.hedgeStepPoints)})`);
         }
         // sellDrift (points): a leg is sold at market once its resting sell is that far above its price. Absent = off; a typo must not silently disable it.
-        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy') && s.sellDrift !== undefined && s.sellDrift !== null && !(isNum(s.sellDrift) && s.sellDrift > 0)) {
+        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'SizedByNeedSimpleContinuousStrategy' || s.type === 'SteppedSimpleContinuousStrategy' || s.type === 'DoubledSimpleContinuousStrategy' || s.type === 'ScaledHedgedStrategy') && s.sellDrift !== undefined && s.sellDrift !== null && !(isNum(s.sellDrift) && s.sellDrift > 0)) {
             errors.push(`${s.type}.sellDrift must be a positive number of option points (got ${JSON.stringify(s.sellDrift)})`);
+        }
+        // entryUsesPcr: absent / true = the root entry needs PCR too; false = the order-book surplus alone. Only the continuous hedge types read it.
+        if (s.entryUsesPcr !== undefined && s.entryUsesPcr !== null) {
+            if (s.type !== 'SimpleContinuousStrategy' && s.type !== 'SizedByNeedSimpleContinuousStrategy' && s.type !== 'SteppedSimpleContinuousStrategy' && s.type !== 'DoubledSimpleContinuousStrategy' && s.type !== 'ScaledHedgedStrategy') errors.push(`${s.type}.entryUsesPcr is read only by the continuous hedge strategies (SimpleContinuous, SizedByNeed, Stepped, Doubled, ScaledHedged) - remove it`);
+            else if (typeof s.entryUsesPcr !== 'boolean') errors.push(`${s.type}.entryUsesPcr must be true or false (got ${JSON.stringify(s.entryUsesPcr)})`);
         }
         for (const field of requiredByType[s.type] ?? []) {
             if (!isNum(s[field])) errors.push(`${s.type}.${field} is required for an enabled strategy (got ${JSON.stringify(s[field])})`);

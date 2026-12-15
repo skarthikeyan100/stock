@@ -15,6 +15,7 @@ assert(byLabel('Weekly loss limit')?.beginner === '30% (₹30,000)' && byLabel('
 assert(byLabel('Capital')?.beginner === '₹1,00,000' && (byLabel('Capital')?.advanced ?? '').startsWith('₹2,00,000'), 'capital 1L / 2L (Indian digit grouping)');
 assert(byLabel('Target & stop-loss')?.beginner === 'Fixed (target 2, stop-loss 10 points)', 'beginner target/stop shows the global defaults');
 assert(byLabel('Search & Buy')?.beginner === 'No' && (byLabel('Search & Buy')?.advanced ?? '').includes('stock options') && (byLabel('Search & Buy')?.advanced ?? '').includes('SENSEX'), 'Search & Buy: no / index incl. SENSEX and stock options');
+assert(byLabel('Trades per day')?.beginner === '3' && byLabel('Trades per day')?.advanced === '3', 'trades per day come from levelRules.maxTradesPerDay');
 assert(byLabel('Can switch back?')?.advanced === 'No' && byLabel('Becoming Advanced')?.beginner === 'Request it and an admin approves', 'permanent; request only (no GSTIN path)');
 const custom = levelTableRows({ levelRules: { advanced: { capital: 300000 } } });
 assert(custom.find((r) => r.label === 'Daily loss limit')?.advanced === '15% (₹45,000)', 'config overrides flow into the table');

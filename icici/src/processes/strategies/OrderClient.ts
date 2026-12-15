@@ -473,7 +473,7 @@ class OrderClient {
 
 
 
-    async updateUserSettings(userId: string, settings: { lossLimit: number; lotLimit?: number; maxInvestment?: number; investmentMode?: string; accountCapital?: number; useGTT?: boolean; broker?: 'kite' | 'ant' | 'breeze'; brokers?: string[]; perOrderCap?: number; strategyCapital?: number; manualTarget?: number; manualCompleteStop?: number; accountClosed?: boolean; proficiencyLevel?: "beginner" | "advanced"; contractor?: boolean }): Promise<void> {
+    async updateUserSettings(userId: string, settings: { lossLimit?: number; weeklyLossLimit?: number; perTradeLossLimit?: number; maxProfit?: number; maxTrades?: number; lotLimit?: number; maxInvestment?: number; investmentMode?: string; accountCapital?: number; useGTT?: boolean; broker?: 'kite' | 'ant' | 'breeze'; brokers?: string[]; perOrderCap?: number; strategyCapital?: number; manualTarget?: number; manualCompleteStop?: number; accountClosed?: boolean; proficiencyLevel?: "beginner" | "advanced"; contractor?: boolean }): Promise<void> {
         const res = await this.request('updateUserSettings', userId, settings);
         if (!res.ok) throw new Error(res.error);
     }
