@@ -31,7 +31,7 @@ import { installHooks, loadSurplus } from './hooks';
 // sells, market buys, PCR from Pcr.csv).
 const SUPPORTED = new Set([
     'SimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'DoubledSimpleContinuousStrategy',
-    'AddOnStopSimpleContinuousStrategy', 'ScaledHedgedStrategy',
+    'AddOnStopSimpleContinuousStrategy', 'AveragingStrategy', 'ScaledHedgedStrategy',
 ]);
 
 const VERBOSE = getFlag('verbose');
@@ -73,6 +73,13 @@ async function freshStrategies(): Promise<Strategy[]> {
     return strategies.getList().filter((s) => s.enabled && SUPPORTED.has(s.getClassName()));
 }
 
+// AveragingStrategy has no investment cap by design (its ladder is fixed by initialQuantity and the steps): 0 = uncapped for the mock.
+function capOf(s: Strategy): number {
+    if (MAX_INVESTMENT_ARG) return Number(MAX_INVESTMENT_ARG);
+    if (s.getClassName() === 'AveragingStrategy') return 0;
+    return Number(strategies.getExpandedConfig(s.userId)?.maxInvestment) || 200000;
+}
+
 async function runDay(day: string, niftyFile: string, optionFile: string, pcrFile: string): Promise<Row[] | null> {
     const niftyTicks = loadNiftyTicks(niftyFile);
     const optionTicks = loadNiftyOptionTicks(optionFile);
@@ -86,7 +93,7 @@ async function runDay(day: string, niftyFile: string, optionFile: string, pcrFil
     const router = new BrokerRouter();
     const brokers = new Map<Strategy, StrategyBroker>();
     for (const s of list) {
-        const b = new StrategyBroker(dir, pcrRows, MAX_INVESTMENT_ARG ? Number(MAX_INVESTMENT_ARG) : Number(strategies.getExpandedConfig(s.userId)?.maxInvestment) || 200000, s.userId);
+        const b = new StrategyBroker(dir, pcrRows, capOf(s), s.userId);
         b.latestPrice = prices; // one market for every strategy
         router.add(s.userId, b);
         brokers.set(s, b);
