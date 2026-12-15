@@ -7,8 +7,6 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import * as crypto from 'crypto';
-import * as v8 from 'v8';
 import { parse } from 'csv-parse/sync';
 import { Trade } from '../model/model';
 import { CALL, PUT } from '../constants';
@@ -27,7 +25,8 @@ export function getFlag(name: string): boolean {
 export const DEFAULT_ALL_DAYS_DIR = '/home/karthikeyan/later/data/backups';
 
 export interface NiftyTick { ltp: number; ltt: number; }
-export interface OptionTick { strike: number; optionType: 'CE' | 'PE'; tsym: string; ltp: number; ltt: number; }
+// tbq / tsq: total buy / sell quantity of the order book at the tick (absent on rows that carry none).
+export interface OptionTick { strike: number; optionType: 'CE' | 'PE'; tsym: string; ltp: number; ltt: number; tbq?: number; tsq?: number; }
 
 // Displays in IST (the CSV's own `time` column is IST-labeled) rather than
 // UTC/local, so times in the report line up with the source data.
@@ -39,40 +38,14 @@ export function round2(n: number): number {
     return Math.round(n * 100) / 100;
 }
 
-// Opt-in parse cache for the tick loaders. When BACKTEST_TICK_CACHE_DIR is set, the parsed
-// result of a CSV is serialized (v8, lossless for numbers and strings) under a key built from the
-// file's resolved path, size and mtime, so a changed CSV gets a new key. Unset = parse every time.
-// Only the loaders below use it; results are identical with or without the cache.
-function tickCacheFile(filePath: string, salt = ''): string | null {
-    const dir = process.env.BACKTEST_TICK_CACHE_DIR;
-    if (!dir) return null;
-    const st = fs.statSync(filePath);
-    const key = crypto.createHash('sha1').update(`${path.resolve(filePath)}|${st.size}|${st.mtimeMs}${salt}`).digest('hex');
-    return path.join(dir, key + '.v8');
-}
-
-function withTickCache<T>(filePath: string, build: () => T, salt = ''): T {
-    const cacheFile = tickCacheFile(filePath, salt);
-    if (!cacheFile) return build();
-    if (fs.existsSync(cacheFile)) return v8.deserialize(fs.readFileSync(cacheFile));
-    const value = build();
-    fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
-    const tmp = `${cacheFile}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, v8.serialize(value));
-    fs.renameSync(tmp, cacheFile);
-    return value;
-}
-
 export function loadNiftyTicks(filePath: string): NiftyTick[] {
-    return withTickCache(filePath, () => {
-        const content = fs.readFileSync(filePath, 'utf-8');
-        const records: any[] = parse(content, { columns: true, skip_empty_lines: true, trim: true });
-        const ticks = records
-            .filter((r) => r.index === 'NIFTY')
-            .map((r) => ({ ltp: Number(r.ltp), ltt: Number(r.ltt) * 1000 }));
-        ticks.sort((a, b) => a.ltt - b.ltt);
-        return ticks;
-    });
+    const content = fs.readFileSync(filePath, 'utf-8');
+    const records: any[] = parse(content, { columns: true, skip_empty_lines: true, trim: true });
+    const ticks = records
+        .filter((r) => r.index === 'NIFTY')
+        .map((r) => ({ ltp: Number(r.ltp), ltt: Number(r.ltt) * 1000 }));
+    ticks.sort((a, b) => a.ltt - b.ltt);
+    return ticks;
 }
 
 // Pre-filters to NIFTY-only lines by a raw string check before handing the
@@ -82,48 +55,60 @@ export function loadNiftyTicks(filePath: string): NiftyTick[] {
 // index column - a tsym like "NIFTY25AUG26C24050" never matches the exact
 // `,"NIFTY",` substring.
 export function loadNiftyOptionTicks(filePath: string): OptionTick[] {
-    return withTickCache(filePath, () => {
-        const content = fs.readFileSync(filePath, 'utf-8');
-        const lines = content.split('\n');
-        const niftyLines = [lines[0]];
-        for (let i = 1; i < lines.length; i++) {
-            if (lines[i].includes(',"NIFTY",')) niftyLines.push(lines[i]);
-        }
-        const records: any[] = parse(niftyLines.join('\n'), { columns: true, skip_empty_lines: true, trim: true });
-        const ticks = records.map((r) => ({
-            strike: Number(r.strike),
-            optionType: r.optionType as 'CE' | 'PE',
-            tsym: r.tsym as string,
-            ltp: Number(r.ltp),
-            ltt: Number(r.ltt) * 1000,
-        }));
-        ticks.sort((a, b) => a.ltt - b.ltt);
-        return ticks;
-    });
+    const content = fs.readFileSync(filePath, 'utf-8');
+    const lines = content.split('\n');
+    const niftyLines = [lines[0]];
+    for (let i = 1; i < lines.length; i++) {
+        if (lines[i].includes(',"NIFTY",')) niftyLines.push(lines[i]);
+    }
+    const records: any[] = parse(niftyLines.join('\n'), { columns: true, skip_empty_lines: true, trim: true });
+    const ticks = records.map((r) => ({
+        strike: Number(r.strike),
+        optionType: r.optionType as 'CE' | 'PE',
+        tsym: r.tsym as string,
+        ltp: Number(r.ltp),
+        ltt: Number(r.ltt) * 1000,
+        ...bookOf(r),
+    }));
+    ticks.sort((a, b) => a.ltt - b.ltt);
+    return ticks;
 }
 
-// The same two loaders for any index (SENSEX); the cache key carries the index so it never meets the NIFTY entries of the same file.
+function bookOf(r: any): { tbq?: number; tsq?: number } {
+    const tbq = r.tbq === '' || r.tbq == null ? NaN : Number(r.tbq), tsq = r.tsq === '' || r.tsq == null ? NaN : Number(r.tsq);
+    return Number.isFinite(tbq) && Number.isFinite(tsq) ? { tbq, tsq } : {};
+}
+
+// The same two loaders for any index (SENSEX).
 export function loadIndexTicks(filePath: string, index: string): NiftyTick[] {
     if (index === 'NIFTY') return loadNiftyTicks(filePath);
-    return withTickCache(filePath, () => {
-        const records: any[] = parse(fs.readFileSync(filePath, 'utf-8'), { columns: true, skip_empty_lines: true, trim: true });
-        const ticks = records.filter((r) => r.index === index).map((r) => ({ ltp: Number(r.ltp), ltt: Number(r.ltt) * 1000 }));
-        ticks.sort((a, b) => a.ltt - b.ltt);
-        return ticks;
-    }, `|${index}|index`);
+    const records: any[] = parse(fs.readFileSync(filePath, 'utf-8'), { columns: true, skip_empty_lines: true, trim: true });
+    const ticks = records.filter((r) => r.index === index).map((r) => ({ ltp: Number(r.ltp), ltt: Number(r.ltt) * 1000 }));
+    ticks.sort((a, b) => a.ltt - b.ltt);
+    return ticks;
 }
 
 export function loadIndexOptionTicks(filePath: string, index: string): OptionTick[] {
     if (index === 'NIFTY') return loadNiftyOptionTicks(filePath);
-    return withTickCache(filePath, () => {
-        const lines = fs.readFileSync(filePath, 'utf-8').split('\n');
-        const keep = [lines[0]];
-        for (let i = 1; i < lines.length; i++) if (lines[i].includes(`,"${index}",`)) keep.push(lines[i]);
-        const records: any[] = parse(keep.join('\n'), { columns: true, skip_empty_lines: true, trim: true });
-        const ticks = records.map((r) => ({ strike: Number(r.strike), optionType: r.optionType as 'CE' | 'PE', tsym: r.tsym as string, ltp: Number(r.ltp), ltt: Number(r.ltt) * 1000 }));
-        ticks.sort((a, b) => a.ltt - b.ltt);
-        return ticks;
-    }, `|${index}|option`);
+    const lines = fs.readFileSync(filePath, 'utf-8').split('\n');
+    const keep = [lines[0]];
+    for (let i = 1; i < lines.length; i++) if (lines[i].includes(`,"${index}",`)) keep.push(lines[i]);
+    const records: any[] = parse(keep.join('\n'), { columns: true, skip_empty_lines: true, trim: true });
+    const ticks = records.map((r) => ({ strike: Number(r.strike), optionType: r.optionType as 'CE' | 'PE', tsym: r.tsym as string, ltp: Number(r.ltp), ltt: Number(r.ltt) * 1000 }));
+    ticks.sort((a, b) => a.ltt - b.ltt);
+    return ticks;
+}
+
+export interface PcrRow { at: number; pcr: number }
+
+// Pcr.csv: one row per fetch; kept sorted so a lookup is "the latest row at or before the simulated time".
+export function loadPcr(file: string): PcrRow[] {
+    const rows: any[] = parse(fs.readFileSync(file, 'utf-8'), { columns: true, skip_empty_lines: true, trim: true });
+    return rows
+        .filter((r) => r.index === 'NIFTY' && r.pcr !== '' && r.pcr != null)
+        .map((r) => ({ at: Date.parse(String(r.fetchedAt).replace(' ', 'T') + '+05:30'), pcr: Number(r.pcr) }))
+        .filter((r) => Number.isFinite(r.at) && Number.isFinite(r.pcr))
+        .sort((a, b) => a.at - b.at);
 }
 
 // --- Synthetic contract directory (no live broker involved) ---
