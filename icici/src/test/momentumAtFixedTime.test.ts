@@ -66,13 +66,16 @@ const slotB = moment().subtract(1, 'minutes').format('HH:mm');
 MomentumAtFixedTimeStrategy.processStartedAt = moment().subtract(1, 'hour');
 
 // Runs slot A at `refLtp`, then slot B at `ltp`, with the given order-book readings for the CE and PE tokens.
-async function runTwoSlots(userId: string, refLtp: number, ltp: number, ce: { tbq: number; tsq: number } | null, pe: { tbq: number; tsq: number } | null) {
+// `samples` = the up / down samples counted between the two slots (default: 3 against 1 in the direction of the Nifty move, i.e. they agree with it).
+async function runTwoSlots(userId: string, refLtp: number, ltp: number, ce: { tbq: number; tsq: number } | null, pe: { tbq: number; tsq: number } | null, samples?: { ups: number; downs: number }) {
     calls = [];
     depth = ce && pe ? { 'CE-T': ce, 'PE-T': pe } : null;
     const cfg: any = { type: 'MomentumAtFixedTimeStrategy', userId, times: [slotA], maxInvestment: 100000, target: 3, completeStop: 'none', entryTimeoutMinutes: 5, brokers: ['kite'] };
     const s = make(cfg);
     await s.processNiftyQuote({ ltp: refLtp, prevClose: 22000 });
     cfg.times = [slotA, slotB];
+    const sm = samples ?? (ltp > refLtp ? { ups: 3, downs: 1 } : { ups: 1, downs: 3 });
+    s.ups = sm.ups; s.downs = sm.downs; s.flats = 0;
     await s.processNiftyQuote({ ltp, prevClose: 22000 });
     return s;
 }
@@ -106,6 +109,20 @@ async function runTwoSlots(userId: string, refLtp: number, ltp: number, ce: { tb
     assert(count('placeLimitBuyBare') === 0, 'equal surpluses -> no trade');
     s = await runTwoSlots('MAT-nodepth', 22000, 22010, null, null);
     assert(count('placeLimitBuyBare') === 0, 'no depth reading -> no trade');
+
+    console.log('  up / down count must name the same side');
+    s = await runTwoSlots('MAT-ud-ce-downs', 22000, 22010, { tbq: 900, tsq: 100 }, { tbq: 300, tsq: 200 }, { ups: 1, downs: 3 });
+    assert(count('placeLimitBuyBare') === 0, 'CE surplus, price rose, but more downs than ups -> no trade');
+    s = await runTwoSlots('MAT-ud-pe-ups', 22000, 21990, { tbq: 100, tsq: 300 }, { tbq: 900, tsq: 200 }, { ups: 3, downs: 1 });
+    assert(count('placeLimitBuyBare') === 0, 'PE surplus, price fell, but more ups than downs -> no trade');
+    s = await runTwoSlots('MAT-ud-tie', 22000, 22010, { tbq: 900, tsq: 100 }, { tbq: 300, tsq: 200 }, { ups: 2, downs: 2 });
+    assert(count('placeLimitBuyBare') === 0, 'equal ups and downs -> no direction, no trade');
+    s = await runTwoSlots('MAT-ud-none', 22000, 22010, { tbq: 900, tsq: 100 }, { tbq: 300, tsq: 200 }, { ups: 0, downs: 0 });
+    assert(count('placeLimitBuyBare') === 0, 'no samples (e.g. just after a restart) -> no trade');
+    s = await runTwoSlots('MAT-ud-ce-ok', 22000, 22010, { tbq: 900, tsq: 100 }, { tbq: 300, tsq: 200 }, { ups: 2, downs: 1 });
+    assert(count('placeLimitBuyBare') === 1 && last('placeLimitBuyBare')?.args[1] === 'NIFTY22050CE', 'CE surplus, price rose, more ups -> buys the CE');
+    s = await runTwoSlots('MAT-ud-pe-ok', 22000, 21990, { tbq: 100, tsq: 300 }, { tbq: 900, tsq: 200 }, { ups: 1, downs: 2 });
+    assert(count('placeLimitBuyBare') === 1 && last('placeLimitBuyBare')?.args[1] === 'NIFTY21950PE', 'PE surplus, price fell, more downs -> buys the PE');
 
     console.log('  first slot of the day');
     calls = [];
@@ -145,6 +162,7 @@ async function runTwoSlots(userId: string, refLtp: number, ltp: number, ce: { tb
     const cfgBusy = s.cfg();
     cfgBusy.times = [slotA, slotB, moment().subtract(0, 'minutes').format('HH:mm')];
     depth = { 'CE-T': { tbq: 900, tsq: 100 }, 'PE-T': { tbq: 300, tsq: 200 } };
+    s.ups = 3; s.downs = 1; // so the open position, not the count, is what skips this slot
     await s.processNiftyQuote({ ltp: 22020, prevClose: 22000 });
     assert(count('placeLimitBuyBare') === 0, 'a later slot is skipped while the position is open');
 
@@ -183,6 +201,7 @@ async function runTwoSlots(userId: string, refLtp: number, ltp: number, ce: { tb
         const st = make(cfg);
         await st.processNiftyQuote({ ltp: 22000, prevClose: 22000 });
         cfg.times = [slotA, slotB];
+        st.ups = 3; st.downs = 1; // the up / down samples agree with the rise
         await st.processNiftyQuote({ ltp: 22010, prevClose: 22000 });
         await st.updateTrade(fill('NIFTY22050CE', 'Buy', 975, 100));
         for (const l of st.legs()) l.placedAt = Date.now() - minutesOld * 60_000;
@@ -247,6 +266,7 @@ async function runTwoSlots(userId: string, refLtp: number, ltp: number, ce: { tb
     const two = make(cfg2);
     await two.processNiftyQuote({ ltp: 22000, prevClose: 22000 });
     cfg2.times = [slotA, slotB];
+    two.ups = 3; two.downs = 1;
     await two.processNiftyQuote({ ltp: 22010, prevClose: 22000 });
     await two.updateTrade(fill('NIFTY22050CE', 'Buy', 975, 100, 'kite'));
     await two.updateTrade(fill('NIFTY22050CE', 'Buy', 975, 100, 'ant'));

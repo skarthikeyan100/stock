@@ -18,8 +18,11 @@ import { exitDistance, exitRulesFrom, legacyExitKeysIn, ExitRules } from './exit
 //   2. Price check: Nifty now minus Nifty at the previous slot today must match that direction (CE needs a rise, PE a fall) and be at
 //      least minMovePoints in size (config; 0 / omitted = any move). Otherwise no trade. The first slot of the day has no previous slot
 //      and never trades.
-//   3. Entry: one LIMIT buy per broker at the central order price (best bid, rounded down), sized from maxInvestment (per broker) at runtime.
-//   4. Exit: target and stop come from the global settings `target` / `completeStop` (points, "N%" of the fill, or 'none'), overridable in this
+//   3. Up / down count: Nifty is sampled once per upDownSampleMinutes (see below); between the previous slot and this one more ups than
+//      downs means CE, more downs than ups means PE, and it must name the same side as the surplus. Equal counts (also no samples, e.g. just
+//      after a restart) give no direction and no trade.
+//   4. Entry: one LIMIT buy per broker at the central order price (best bid, rounded down), sized from maxInvestment (per broker) at runtime.
+//   5. Exit: target and stop come from the global settings `target` / `completeStop` (points, "N%" of the fill, or 'none'), overridable in this
 //      block with the same keys (see exitRules.ts). With a target: a resting LIMIT sell at the target is placed as soon as the entry fills,
 //      and the stop goes in with it when one is set (protectLeg). Without a target but with a stop: the stop is watched on ticks. With
 //      neither: the position leaves only at the EOD close (settings.eodCloseTime).
@@ -28,10 +31,12 @@ import { exitDistance, exitRulesFrom, legacyExitKeysIn, ExitRules } from './exit
 // Slot rules: each slot fires at most once a day (persisted); a slot earlier than this process's start is never fired (no catch-up);
 // a slot more than 5 minutes old is missed. Every slot seen updates the previous-slot price, whether or not it trades.
 //
-// Logging only: the Nifty up/down counts since the previous slot are logged at every slot. They are SAMPLED, not counted per tick: every
+// The Nifty up/down counts since the previous slot are logged at every slot and are check 3 above (the side must agree with the surplus).
+// They are SAMPLED, not counted per tick: every
 // upDownSampleMinutes (default 1) the current Nifty LTP is compared with the previous sample (up / down / flat), so a slot ten minutes
 // after the last holds about ten samples. (Counting every delivered tick gave ~5,400 per slot, up + down = the tick count, and a
-// near-constant 51-54% downs share that said nothing about direction.) They are kept in memory and are not used for any decision.
+// near-constant 51-54% downs share that said nothing about direction.) They are kept in memory; a restart empties them, so the first slot
+// after a restart has too few samples to name a side and does not trade.
 //
 // Config (config.yml):
 //   times: ['10:40', '11:40', '12:30', '13:40', '14:30']
@@ -181,6 +186,7 @@ export default class MomentumAtFixedTimeStrategy extends LimitEntryStrategy {
             this.seenToday.add(timeStr); // each slot is evaluated once, whether it trades, skips or is too late
             const key = `${today} ${timeStr}`;
             const counts = `ups ${this.ups} / downs ${this.downs} / flat ${this.flats} (sampled every ${this.sampleIntervalMs() / 60_000} min) since the previous slot`;
+            const sampled = { ups: this.ups, downs: this.downs };
             this.ups = 0;
             this.downs = 0;
             this.flats = 0;
@@ -204,12 +210,12 @@ export default class MomentumAtFixedTimeStrategy extends LimitEntryStrategy {
             if (!earlierSlotToday) { Log.log(`[${this.logTag}] ${timeStr}: first slot of the day - no previous slot to compare, not trading`); continue; }
             if (reference == null) { Log.log(`[${this.logTag}] ALERT: ${timeStr}: no price recorded for the previous slot today (process started after it, it was missed, or no tick) - not trading`); continue; }
             if (this.isRunning()) { Log.log(`[${this.logTag}] ${timeStr} slot: previous slot's position already running - skipping`); continue; }
-            await this.fireSlot(timeStr, key, ltp, reference);
+            await this.fireSlot(timeStr, key, ltp, reference, sampled);
         }
         this.countTick(ltp);
     }
 
-    private async fireSlot(timeStr: string, key: string, ltp: number, reference: number): Promise<void> {
+    private async fireSlot(timeStr: string, key: string, ltp: number, reference: number, sampled: { ups: number; downs: number }): Promise<void> {
         const cfg = this.cfg() as any;
         if (!(ltp > 0) || !(reference > 0)) { Log.log(`[${this.logTag}] ${timeStr}: Nifty ltp/reference unusable (${ltp}/${reference}) - skipping`); return; }
         if (!(resolveMaxInvestment(cfg) > 0)) {
@@ -251,7 +257,12 @@ export default class MomentumAtFixedTimeStrategy extends LimitEntryStrategy {
         Log.log(`[${this.logTag}] ${timeStr}: ${surplusText} -> ${chosen.right} (${direction}); Nifty move ${move > 0 ? '+' : ''}${move.toFixed(2)} since previous slot -> ${priceMatches ? 'matches' : 'does NOT match'}`);
         if (!priceMatches) { Log.log(`[${this.logTag}] ${timeStr}: price move does not match ${direction} - no trade`); return; }
 
-        // 3. Entry: one limit buy per broker at the prevailing option price, sized from maxInvestment.
+        // 3. The sampled up / down counts since the previous slot must lean the same way: more ups = CE, more downs = PE, equal = no direction.
+        const lean = sampled.ups > sampled.downs ? 'CE' : sampled.downs > sampled.ups ? 'PE' : null;
+        Log.log(`[${this.logTag}] ${timeStr}: up/down samples ups ${sampled.ups} / downs ${sampled.downs} -> ${lean ?? 'no direction'} (surplus ${chosen.right}) -> ${lean === chosen.right ? 'matches' : 'does NOT match'}`);
+        if (lean !== chosen.right) { Log.log(`[${this.logTag}] ${timeStr}: up/down count does not match ${chosen.right} - no trade`); return; }
+
+        // 4. Entry: one limit buy per broker at the prevailing option price, sized from maxInvestment.
         await this.startCycle(key, { index: 'NIFTY', strike: chosen.strike, right: chosen.right }, (b) => investmentForBroker(cfg, b), undefined);
     }
 

@@ -656,13 +656,16 @@ Entry as MomentumAtFixedTime (one position at a time, sized from `maxInvestment`
 
 ### MomentumAtFixedTimeStrategy (`MomentumAtFixedTimeStrategy.ts`, on `LimitEntryStrategy`) — config: `enabled: false`, multi-broker
 Revived from the deleted `Minutes5Decision` prototype (commit `9765032`). At each `times` slot (same slot rules as NiftyChange: once a day per
-slot, never a slot before process start, 5-minute late window, no catch-up), it trades only when two signals agree:
+slot, never a slot before process start, 5-minute late window, no catch-up), it trades only when three signals agree:
 1. **Order-book surplus**: `tbq - tsq` (ANT depth ticks, read with `MomentumSignal.readDepth`) on the CE at `ceil(spot/50)*50` and the PE at
    `floor(spot/50)*50`. The contract with the larger surplus must be positive; its side gives the direction (CE = up, PE = down). A tie, a missing
    reading or no positive surplus means no trade.
 2. **Price move** since the previous slot today (Nifty LTP now minus the LTP recorded at the previous slot) must match the direction: a rise for CE,
    a fall for PE, and its size must reach `minMovePoints` (config ships 10; 0/unset = any move; 2026-11-04: all six winners followed moves of 14-59
    points, the one loser 1.95). The first slot of the day has no previous slot and never trades.
+3. **Up / down count** (2026-12-15): the sampled Nifty up / down counts since the previous slot (below) must name the same side: more ups than
+   downs = CE, more downs than ups = PE. Equal counts, or no samples (the counters are in memory, so the first slot after a restart has none), give
+   no direction and no trade. It is a further condition on the surplus side, not a replacement for it.
 
 Entry: one LIMIT buy per broker at the option's prevailing LTP (`getOptionLtp`, no offset). Quantity is computed at runtime from `maxInvestment`
 (per broker, `investmentForBroker`) in whole lots, split into freeze-size limit buys when above one freeze quantity. There is no `quantity` key (the validator rejects one).
@@ -684,7 +687,8 @@ One position at a time: a slot is skipped while any leg is open (`isRunning()`),
 Logging: Nifty's up / down / flat counts since the previous slot are logged at every slot. They are **sampled** once per `upDownSampleMinutes`
 (default 1): the current LTP against the previous sample, so a 10-minute slot holds about 10 samples (since 2026-11-04). Counting every delivered
 tick (the old way) gave ~5,400 per slot because ups + downs is essentially the tick count (5,466 against 5,482 ticks stored for 10:00-10:10; only
-flat ticks and a few at the slot edges are missing), with a near-constant 51-54% downs share. They are in memory only and are not used for any decision.
+flat ticks and a few at the slot edges are missing), with a near-constant 51-54% downs share. They are in memory only; since 2026-12-15 they are
+check 3 of the entry (the side must agree with the surplus), and each slot logs `up/down samples ups N / downs N -> CE|PE|no direction`.
 
 Config keys: `times`, `maxInvestment`, `minMovePoints`, `target`, `stopLoss` (block overrides of the global exits), `noGainTimeoutMinutes`, `upDownSampleMinutes`, `entryTimeoutMinutes`, `index` (NIFTY), `brokers`. The old `targetPoints`, `stopLossPercent`, `stopLossPoints` and `maxLossPerLeg` keys are ignored (ALERT at startup).
 Test: `node dist/test/momentumAtFixedTime.test.js` (stubbed OrderClient and depth read).
