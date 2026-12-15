@@ -19,11 +19,23 @@ interface RestingSell { orderId: string; tsym: string; token: string; quantity: 
 
 const LOT = 65;
 
+// One closed trade: a buy fill with the sell that closed it (a leg that was added to is split back into one row per buy fill).
+export interface TradeRow {
+    tsym: string; qty: number; buyAt: number; buyPx: number; buyReason: string;
+    sellAt: number; sellPx: number; sellReason: string; pnl: number; unrealAtExit: number;
+}
+interface BuyFill { qty: number; px: number; at: number; reason: string }
+
 export class StrategyBroker extends BacktestOrderClient {
     // Fills of market sells (chunkedSquareOff), delivered to the strategy by the replay loop: without this the strategy never books them and keeps selling.
     pendingMarketFills: Trade[] = [];
     sells = new Map<string, RestingSell>(); // token -> resting sell
     legsBought = 0;
+    rows: TradeRow[] = [];
+    // The strategy's latest log line (set by the engine): the reason recorded with each buy and with each market exit.
+    reason: () => string = () => '';
+    private exitReason = 'market sell';
+    private sinceClose = new Map<string, BuyFill[]>(); // tsym -> buy fills since that contract's last close
     private seq = 0;
 
     constructor(private dir: Map<string, ContractInfo>, private pcrRows: PcrRow[], private maxInvestment: number, private userName: string) {
@@ -48,7 +60,32 @@ export class StrategyBroker extends BacktestOrderClient {
             if (q <= 0) throw new Error(`maxInvestment ${this.maxInvestment}: no room for one lot of ${tradingSymbol} (open ${Math.round(open)})`);
             quantity = q;
         }
-        return super.buyContractBare(userId, tradingSymbol, instrumentToken, quantity, exchange, price);
+        const t = await super.buyContractBare(userId, tradingSymbol, instrumentToken, quantity, exchange, price);
+        const fills = this.sinceClose.get(tradingSymbol) ?? [];
+        fills.push({ qty: quantity, px: Number(t.price), at: this.currentTime, reason: this.reason() });
+        this.sinceClose.set(tradingSymbol, fills);
+        return t;
+    }
+
+    // Every close goes through here: books the ledger entry, then the trade rows (one per buy fill when the fills add up to the closed quantity).
+    closeLeg(token: string, price: number): void {
+        const open = this.openTrades.get(token);
+        if (!open) return;
+        let unreal = 0;
+        for (const [tk, e] of this.openTrades) {
+            if (tk === token) continue;
+            const mk = this.latestPrice.get(tk.slice(4));
+            if (mk != null) unreal += (mk - e.entryPrice) * e.quantity;
+        }
+        const fills = this.sinceClose.get(open.tsym) ?? [];
+        this.sinceClose.delete(open.tsym);
+        const sum = fills.reduce((a, f) => a + f.qty, 0);
+        const parts: BuyFill[] = sum === open.quantity && fills.length > 0 ? fills : [{ qty: open.quantity, px: open.entryPrice, at: open.entryTime, reason: 'blended (the buy fills did not add up)' }];
+        parts.forEach((f) => this.rows.push({
+            tsym: open.tsym, qty: f.qty, buyAt: f.at, buyPx: f.px, buyReason: f.reason, sellAt: this.currentTime, sellPx: price,
+            sellReason: this.exitReason, pnl: (price - f.px) * f.qty, unrealAtExit: unreal,
+        }));
+        super.closeLeg(token, price);
     }
 
     async getPCR(): Promise<number | null> {
@@ -80,7 +117,9 @@ export class StrategyBroker extends BacktestOrderClient {
         if (!token) throw new Error(`unknown contract ${p.tradingSymbol}`);
         const price = this.latestPrice.get(token.slice(4));
         if (price == null) throw new Error(`No known price for ${p.tradingSymbol} at sell time`);
+        this.exitReason = `market exit: ${this.reason()}`;
         this.closeLeg(token, price);
+        this.exitReason = 'market sell';
         const mf = new Trade();
         mf.tsym = p.tradingSymbol; mf.token = token; mf.quantity = p.quantity; mf.price = price; mf.lastTradePrice = price;
         mf.action = 'Sell'; mf.status = 'COMPLETE'; mf.user = this.userName;
@@ -93,7 +132,9 @@ export class StrategyBroker extends BacktestOrderClient {
         const rest = this.sells.get(token);
         if (!rest || !(tickPrice >= rest.price)) return null;
         this.sells.delete(token);
+        this.exitReason = 'target: resting limit sell filled';
         this.closeLeg(token, rest.price);
+        this.exitReason = 'market sell';
         const t = new Trade();
         t.tsym = rest.tsym; t.token = token; t.quantity = rest.quantity; t.price = rest.price; t.lastTradePrice = rest.price;
         t.action = 'Sell'; t.status = 'COMPLETE'; t.user = this.userName;

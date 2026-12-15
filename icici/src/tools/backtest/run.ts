@@ -13,6 +13,7 @@
  * A strategy type that is enabled but not supported here is listed as skipped, never silently dropped.
  *
  * Usage (through scripts/backtest/run.sh):  --allDays <dir> [--day Dec-15,Dec-14] [--set key=value ...] [--maxInvestment N] [--json out.jsonl] [--verbose]
+ * Always writes the trades file for the report (see TRADES_OUT).
  *   --set key=value  overrides a config key of every enabled strategy block for this run (e.g. --set target=20 --set stop=20).
  */
 import * as fs from 'fs';
@@ -24,7 +25,8 @@ import { Strategy } from '../../strategy/strategy';
 import {
     getArg, getFlag, loadNiftyTicks, loadNiftyOptionTicks, loadPcr, buildContractDirectory, contractKey, fmtTime, round2, discoverDayFolders,
 } from '../backtestCsvUtils';
-import { StrategyBroker, BrokerRouter } from './mockBroker';
+import { StrategyBroker, BrokerRouter, TradeRow } from './mockBroker';
+import Log from '../../util/Log';
 import { installHooks, loadSurplus } from './hooks';
 
 // Strategies driven by the shared replay loop below: ContinuousHedgeBase / ScaledHedgeBase families (root + hedge legs, resting limit
@@ -40,6 +42,11 @@ const ALL_DAYS_DIR = getArg('allDays', '/home/karthikeyan/later/data/backups');
 const MAX_INVESTMENT_ARG = getArg('maxInvestment', '');
 const ONLY_DAYS = getArg('day', '').split(',').map((d) => d.trim()).filter(Boolean);
 const JSON_OUT = getArg('json', '');
+// Every trade row, open leg and total per strategy and day, always written next to dist/ in the scratch workspace: scripts/backtest/run.sh renders it to backtest-<date>.html.
+const TRADES_OUT = path.join(__dirname, '../../../.backtest-trades.json');
+
+interface Detail { day: string; userId: string; type: string; rows: TradeRow[]; open: { tsym: string; qty: number; entry: number; mark: number | null }[]; realized: number; unrealized: number; maxInvested: number; config: any }
+const details: Detail[] = [];
 
 interface Row {
     day: string; userId: string; type: string; root: string; bought: number; closed: number; wins: number; losses: number;
@@ -99,6 +106,18 @@ async function runDay(day: string, niftyFile: string, optionFile: string, pcrFil
         brokers.set(s, b);
     }
     router.install();
+    // The latest log line of each strategy (the line naming its userId in brackets) is the reason recorded with its buys and market exits.
+    const lastLog = new Map<string, string>();
+    const realLog = Log.log;
+    (Log as any).log = (...a: any[]) => {
+        const msg = a.map((x) => (x instanceof Error ? x.message : typeof x === 'object' ? JSON.stringify(x) : String(x))).join(' ');
+        for (const s of list) {
+            const tag = `[${s.userId}]`;
+            const at = msg.lastIndexOf(tag);
+            if (at >= 0 && !msg.slice(at + tag.length).trim().startsWith('gate:')) lastLog.set(s.userId, msg.slice(at + tag.length).trim().slice(0, 200));
+        }
+    };
+    for (const s of list) brokers.get(s)!.reason = () => lastLog.get(s.userId) ?? '';
     clearState(list);
     for (const s of list) s.stateLoaded = true;
 
@@ -148,6 +167,7 @@ async function runDay(day: string, niftyFile: string, optionFile: string, pcrFil
         }
     } finally {
         Date.now = realNow;
+        (Log as any).log = realLog;
     }
 
     const rows: Row[] = [];
@@ -169,6 +189,11 @@ async function runDay(day: string, niftyFile: string, optionFile: string, pcrFil
             b.closedTrades.forEach((t, k) => console.log(`${String(k + 1).padStart(3)} ${t.tsym.padEnd(20)} ${fmtTime(t.entryTime)} ${round2(t.entryPrice).toFixed(2).padStart(8)} -> ${fmtTime(t.exitTime)} ${round2(t.exitPrice).toFixed(2).padStart(8)} qty=${t.quantity} pnl=${round2(t.pnl)}`));
             open.forEach((l) => console.log(`  OPEN ${l}`));
         }
+        details.push({
+            day, userId: s.userId, type: s.getClassName(), rows: b.rows, realized, unrealized: round2(unrealized), maxInvested: Math.round(maxInvested.get(s)!),
+            open: [...b.openTrades].map(([token, e]) => ({ tsym: e.tsym, qty: e.quantity, entry: round2(e.entryPrice), mark: prices.get(token.slice(4)) ?? null })),
+            config: strategies.getExpandedConfig(s.userId),
+        });
         const err = errors.get(s);
         rows.push({
             day, userId: s.userId, type: s.getClassName(), root: rootLeg ? `${rootLeg.right} ${rootLeg.tsym}` : '-', bought: b.legsBought,
@@ -221,6 +246,7 @@ async function main() {
         console.log(`TOTAL ${s.userId}: realized=${round2(re)} unrealized=${round2(un)} net=${round2(re + un)} over ${mine.length} day(s)`);
     }
     console.log(`TOTAL all strategies: net=${round2(grand)}`);
+    fs.writeFileSync(TRADES_OUT, JSON.stringify(details));
     if (JSON_OUT) fs.writeFileSync(JSON_OUT, out.map((r) => JSON.stringify(r)).join('\n') + '\n');
     process.exit(0);
 }

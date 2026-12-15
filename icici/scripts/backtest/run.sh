@@ -2,6 +2,7 @@
 # Backtest: replays every ENABLED strategy of config.yml in one pass over each day's recorded ticks (src/tools/backtest/run.ts).
 #
 #   scripts/backtest/run.sh [--allDays <dir>] [--day Dec-15,Dec-14] [--set key=value ...] [--maxInvestment N] [--json out.jsonl] [--verbose]
+# Writes backtest-<today IST>.html in the repo root on every run (overwritten, not configurable).
 #
 # Pick the strategies by editing enabled: true/false in config.yml (the scratch copy gets that file as it is now). Nothing is cached.
 # Every run first compiles the repo (npx tsc), then rsyncs dist/, config.yml and package.json into a scratch workspace (only changed files
@@ -22,4 +23,11 @@ rsync -ac --delete --itemize-changes \
 [ -e "$WS/node_modules" ] || ln -s "$REPO/node_modules" "$WS/node_modules"
 
 cd "$WS"
-BACKTEST_SCRATCH="$WS" MOCK_BROKER=true CONFIG_PATH="$WS/config.yml" exec node "$WS/dist/tools/backtest/run.js" "$@"
+# Every run writes $REPO/backtest-<today, IST>.html (one row per trade), overwriting the earlier file of the same date. No parameter for it.
+rm -f "$WS/.backtest-trades.json"
+status=0
+BACKTEST_SCRATCH="$WS" MOCK_BROKER=true CONFIG_PATH="$WS/config.yml" node "$WS/dist/tools/backtest/run.js" "$@" || status=$?
+if [ -s "$WS/.backtest-trades.json" ]; then
+    python3 "$REPO/scripts/backtest/report.py" "$WS/.backtest-trades.json" "$REPO/backtest-$(TZ=Asia/Kolkata date +%F).html" >&2
+fi
+exit $status
