@@ -6,8 +6,10 @@ import { useLevelRules } from './LevelTable';
 
 // Flash Trade sends no size / target / stop of its own: the server sizes it from the user's investment mode and applies the user's
 // target / stop-loss points (else the global defaults). This popup edits those three user settings in one place.
-export default function FlashSettingsModal({ show, onHide, defaultTarget, defaultStopLoss }: {
+export default function FlashSettingsModal({ show, onHide, defaultTarget, defaultStopLoss, livePrices }: {
   show: boolean; onHide: () => void; defaultTarget: number | null; defaultStopLoss: number | null;
+  /** The live CE / PE prices on the Flash Trade buttons (none when the server has no live price). */
+  livePrices: number[];
 }) {
   const { user, refreshUser } = useAuth();
   // A Beginner's mode, target and stop-loss are fixed (the server enforces it too); Advanced users and admins edit them.
@@ -19,12 +21,23 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // The per-trade loss limit tightens a wider stop when the order is placed (it never reduces the quantity). It exists only in the capital
+  // mode, for an account with capital that is not a contractor; there the quantity is about capital / price, so the widest stop honoured is
+  // about that percent of the buy price (the server's rule: src/levelLimits.ts).
+  const level = user?.proficiencyLevel === 'advanced' ? 'advanced' : 'beginner';
+  const capital = user?.accountCapital ?? user?.investmentAmount ?? 0;
+  const percent = user?.role !== 'contractor' && mode === 'investmentAmount' && capital > 0 ? levelRules?.limits[level].perTrade : undefined;
+  const price = livePrices.length ? Math.min(...livePrices) : undefined;
+  // Floored to the 0.05 tick.
+  const maxStop = percent !== undefined && price !== undefined ? Math.floor(price * percent / 100 / 0.05 + 1e-9) * 0.05 : undefined;
+  const rupeeLimit = percent !== undefined ? `Rs ${Math.round(capital * percent / 100).toLocaleString('en-IN')}` : '';
+
   useEffect(() => {
     if (!show) return;
     setMode(user?.investmentMode ?? 'investmentAmount');
-    const t = user?.targetPoints ?? user?.defaultTargetPoints ?? defaultTarget;
+    const t = user?.manualTarget ?? user?.defaultManualTarget ?? defaultTarget;
     setTarget(t != null ? String(t) : '');
-    const sl = user?.stopLossPoints ?? user?.defaultStopLossPoints ?? defaultStopLoss;
+    const sl = user?.manualCompleteStop ?? user?.defaultManualCompleteStop ?? defaultStopLoss;
     setStopLoss(sl != null ? String(sl) : '');
     setError(null);
   }, [show, user, defaultTarget, defaultStopLoss]);
@@ -39,13 +52,17 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
     const tp = parse(target);
     const sl = parse(stopLoss);
     if (tp === undefined || sl === undefined) { setError('Target and stop loss must be numbers greater than 0 (or blank to go back to the platform default).'); return; }
+    if (sl !== null && maxStop !== undefined && sl > maxStop + 1e-9) {
+      setError(`Stop loss of ${sl} points will not be honoured. One trade may lose at most ${percent}% of capital (${rupeeLimit}); buying at the current price of Rs ${price!.toFixed(2)} that is a stop of about ${maxStop.toFixed(2)} points (${percent}% of the buy price). Enter ${maxStop.toFixed(2)} or less.`);
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
       const res = await apiFetch(`/users/${encodeURIComponent(user!.email)}/settings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...(user?.investmentModeLocked ? {} : { investmentMode: mode }), targetPoints: tp, stopLossPoints: sl }),
+        body: JSON.stringify({ ...(user?.investmentModeLocked ? {} : { investmentMode: mode }), manualTarget: tp, manualCompleteStop: sl }),
       });
       if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? 'Failed to save');
       await refreshUser();
@@ -63,11 +80,11 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
       <Modal.Body>
         <Form.Group className="mb-3">
           <Form.Label className="fw-semibold">How many to buy</Form.Label>
-          <Form.Select value={fixed ? 'investmentAmount' : mode} disabled={fixed || user?.investmentModeLocked === true} onChange={(e) => setMode(e.target.value as 'lotCount' | 'investmentAmount')}>
+          <Form.Select value={fixed ? 'lotCount' : mode} disabled={fixed || user?.investmentModeLocked === true} onChange={(e) => setMode(e.target.value as 'lotCount' | 'investmentAmount')}>
             <option value="lotCount">1 lot every time (65 for NIFTY, 20 for SENSEX)</option>
             <option value="investmentAmount">As many lots as my capital allows</option>
           </Form.Select>
-          <Form.Text className="text-muted">{fixed ? 'Fixed for Beginner accounts. Advanced accounts can also choose 1 lot every time. ' : ''}{user?.investmentModeLocked ? 'Locked by an admin - contact them to change it. ' : ''}Your daily loss limit still applies in both choices.{mode === 'investmentAmount' && user?.role !== 'admin' ? ' In this mode you can place at most 3 trades a day.' : ''}</Form.Text>
+          <Form.Text className="text-muted">{fixed ? 'Fixed for Beginner accounts. Advanced accounts can also size by capital. ' : ''}{user?.investmentModeLocked ? 'Locked by an admin - contact them to change it. ' : ''}Your daily loss limit still applies in both choices.{mode === 'investmentAmount' && user?.role !== 'admin' ? ' In this mode you can place at most 3 trades a day.' : ''}</Form.Text>
         </Form.Group>
         <Form.Group className="mb-3">
           <Form.Label className="fw-semibold">Target points</Form.Label>
@@ -80,7 +97,7 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
           <Form.Control type="number" min="0" value={stopLoss} readOnly={fixed} onChange={(e) => setStopLoss(e.target.value)}
             placeholder="Stop loss points" />
           <Form.Text className="text-muted">Sell automatically when the price falls by this many points. {fixed ? 'Fixed for Beginner accounts. Advanced accounts can set their own.' : 'Saved for your account.'}</Form.Text>
-          {!fixed && levelRules && <Form.Text className="text-muted d-block">Your position is sized so one stopped-out trade cannot lose more than {levelRules.limits.advanced.perTrade}% of your capital.</Form.Text>}
+          {!fixed && percent !== undefined && <Form.Text className="text-muted d-block">One trade may lose at most {percent}% of your capital ({rupeeLimit}). The quantity is not reduced to meet this: a wider stop is tightened instead, so the widest stop is about {percent}% of the option's buy price{maxStop !== undefined ? ` (about ${maxStop.toFixed(2)} points at the current price of Rs ${price!.toFixed(2)})` : ''}.</Form.Text>}
         </Form.Group>
         {error && <Alert variant="danger" className="mt-3 mb-0 py-2">{error}</Alert>}
       </Modal.Body>

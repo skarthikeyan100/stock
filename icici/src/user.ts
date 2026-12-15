@@ -1,7 +1,7 @@
 import Log from './util/Log';
 import Mongo from './tools/mongo';
 import configService from './prism/ConfigService';
-import { levelRules, ProficiencyLevel } from './levelRules';
+import { levelRules, normalizeLevel, ProficiencyLevel } from './levelRules';
 import { USER_BROKERS_TEXT, isUserBroker, normalizeBrokerName, normalizeBrokerList } from './util/brokerName';
 
 /** Starting capital and profit share of a level, from config.yml settings.levelRules (built-in defaults when absent). */
@@ -163,6 +163,8 @@ export function withCanonicalFields<T extends Record<string, any>>(doc: T): T {
         const value = out[canonical] ?? out[legacy];
         if (value !== undefined && value !== null) { out[canonical] = value; out[legacy] = value; }
     }
+    // A Beginner trades by lots only (1 lot every time, capped by lotLimit); the capital-sized mode is Advanced's. Applied on every read so stored values of older accounts need no migration. Admins and contractors keep their own.
+    if (out.role !== 'admin' && out.role !== 'contractor' && normalizeLevel(out.proficiencyLevel) !== 'advanced') out.investmentMode = 'lotCount';
     return out as T;
 }
 

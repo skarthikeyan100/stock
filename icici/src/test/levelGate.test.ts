@@ -21,10 +21,10 @@ const bn = gateBuy({ role: 'user', level: 'beginner', ...globals, globalTarget: 
 assert(bn.allowed && bn.target === undefined && bn.completeStop === 10, 'beginner with an unusable global default: that value stays unset (the server fallback applies), the other is forced');
 
 console.log('gateSettings');
-assert(gateSettings({ role: 'user', level: 'beginner', investmentMode: 'lotCount' }).allowed === false, 'beginner cannot pick lotCount');
+assert(gateSettings({ role: 'user', level: 'beginner', investmentMode: 'investmentAmount' }).allowed === false, 'beginner cannot pick investmentAmount');
 assert(gateSettings({ role: 'user', level: 'beginner', manualTarget: 5 }).allowed === false, 'beginner cannot set a target');
 assert(gateSettings({ role: 'user', level: 'beginner', manualCompleteStop: 5 }).allowed === false, 'beginner cannot set a stop-loss');
-assert(gateSettings({ role: 'user', level: 'beginner', investmentMode: 'investmentAmount', manualTarget: null, manualCompleteStop: null }).allowed === true, 'beginner: unchanged mode and cleared (null) overrides are fine');
+assert(gateSettings({ role: 'user', level: 'beginner', investmentMode: 'lotCount', manualTarget: null, manualCompleteStop: null }).allowed === true, 'beginner: unchanged mode and cleared (null) overrides are fine');
 assert(gateSettings({ role: 'user', level: 'beginner' }).allowed === true, 'beginner: nothing sensitive supplied is fine');
 assert(gateSettings({ role: 'user', level: 'advanced', investmentMode: 'lotCount', manualTarget: 5, manualCompleteStop: 5 }).allowed === true, 'advanced: all allowed');
 assert(gateSettings({ role: 'admin', level: 'beginner', investmentMode: 'lotCount', manualTarget: 5 }).allowed === true, 'admin: all allowed');
