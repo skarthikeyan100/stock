@@ -180,7 +180,7 @@ router.post('/users/:email/settings', requireSelfOrAdmin('email'), async functio
         if (profitSplitPercent !== undefined && !(finite(profitSplitPercent) && profitSplitPercent >= 0)) return bad('profitSplitPercent must be a number >= 0');
         if (proficiencyLevel !== undefined && proficiencyLevel !== 'beginner' && proficiencyLevel !== 'advanced') return bad("proficiencyLevel must be 'beginner' or 'advanced'");
         if (profitSplitPercent !== undefined && profitSplitPercent > 100) return bad('profitSplitPercent must be <= 100');
-        if (Object.values({ lossLimit, lotCount, investmentMode, investmentAmount, useGTT, broker, brokers, perOrderCap, allottedCapital, manualTarget, manualCompleteStop, profitSplitPercent, enabled, investmentModeLocked, proficiencyLevel }).every((v) => v === undefined)) return bad('No settings supplied');
+        if (Object.values({ lossLimit, lotCount, investmentMode, investmentAmount, useGTT, broker, brokers, perOrderCap, allottedCapital, manualTarget, manualCompleteStop, profitSplitPercent, enabled, investmentModeLocked, proficiencyLevel, lotsPerTrade }).every((v) => v === undefined)) return bad('No settings supplied');
         if (broker !== undefined && !isUserBroker(broker)) {
             res.status(400).json({ error: `Invalid broker '${broker}' (expected ${USER_BROKERS_TEXT})` });
             return;

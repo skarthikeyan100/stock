@@ -97,26 +97,26 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
             <option value="lotCount">A fixed number of lots every time</option>
             <option value="investmentAmount">As many lots as my capital allows</option>
           </Form.Select>
-          <Form.Text className="text-muted">{fixed ? 'Beginner accounts buy by lots. Advanced accounts can also size by capital. ' : ''}{user?.investmentModeLocked ? 'Locked by an admin - contact them to change it. ' : ''}Your daily loss limit still applies in both choices.{mode === 'investmentAmount' && user?.role !== 'admin' ? ' In this mode you can place at most 3 trades a day.' : ''}</Form.Text>
+          <Form.Text className="text-muted">{user?.investmentModeLocked ? 'Locked by an admin. ' : ''}{mode === 'investmentAmount' && user?.role !== 'admin' ? 'At most 3 trades a day in this mode.' : ''}</Form.Text>
         </Form.Group>
         {(fixed || mode === 'lotCount') && (
           <Form.Group className="mb-3">
             <Form.Label className="fw-semibold">Number of lots</Form.Label>
             <Form.Control type="number" min="1" step="1" max={10} value={lots} onChange={(e) => setLots(e.target.value)} />
-            <Form.Text className="text-muted">Lots bought in each trade (a lot is 65 for NIFTY, 20 for SENSEX).{(user?.lotLimit ?? user?.lotCount) !== undefined ? ` Up to 10. No new trade starts once your day's lots reach the admin limit of ${user?.lotLimit ?? user?.lotCount}.` : ' Up to 10.'}</Form.Text>
+            <Form.Text className="text-muted">Lots bought in each trade, 1 to 10.</Form.Text>
           </Form.Group>
         )}
         <Form.Group className="mb-3">
           <Form.Label className="fw-semibold">Target points</Form.Label>
           <Form.Control type="number" min="0" value={target} readOnly={fixed} onChange={(e) => setTarget(e.target.value)}
             placeholder="Target points" />
-          <Form.Text className="text-muted">Sell automatically when the price rises by this many points. {fixed ? 'Fixed for Beginner accounts. Advanced accounts can set their own.' : 'Saved for your account.'}</Form.Text>
+          <Form.Text className="text-muted">Sell when the price rises by this many points.{fixed ? ' Read only.' : ''}</Form.Text>
         </Form.Group>
         <Form.Group>
           <Form.Label className="fw-semibold">Stop loss points</Form.Label>
           <Form.Control type="number" min="0" value={stopLoss} readOnly={fixed} onChange={(e) => setStopLoss(e.target.value)}
             placeholder="Stop loss points" />
-          <Form.Text className="text-muted">Sell automatically when the price falls by this many points. {fixed ? 'Fixed for Beginner accounts. Advanced accounts can set their own.' : 'Saved for your account.'}</Form.Text>
+          <Form.Text className="text-muted">Sell when the price falls by this many points.{fixed ? ' Read only.' : ''}</Form.Text>
           {!fixed && percent !== undefined && <Form.Text className="text-muted d-block">One trade may lose at most {percent}% of your capital ({rupeeLimit}). The quantity is not reduced to meet this: a wider stop is tightened instead, so the widest stop is about {percent}% of the option's buy price{maxStop !== undefined ? ` (about ${maxStop.toFixed(2)} points at the current price of Rs ${price!.toFixed(2)})` : ''}.</Form.Text>}
         </Form.Group>
         {error && <Alert variant="danger" className="mt-3 mb-0 py-2">{error}</Alert>}
