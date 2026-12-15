@@ -17,11 +17,11 @@ import { nextSequence } from './util/sequence';
 export const EMPLOYEE_ROLE = 'employee';
 export const EMPLOYEE_EMAIL_DOMAIN = 'employee.invalid';
 export const USERNAME_RULE = 'Username: 3 to 32 characters (lower-case letters, digits, dot, underscore, hyphen), starting with a letter or digit';
-export const PASSWORD_RULE = 'Password: 8 to 128 characters';
+export const PASSWORD_RULE = 'Password: 6 to 128 characters';
 
 export const normalizeUsername = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
 export const validUsername = (v: unknown): boolean => typeof v === 'string' && /^[a-z0-9][a-z0-9._-]{2,31}$/.test(v);
-export const validPassword = (v: unknown): boolean => typeof v === 'string' && v.length >= 8 && v.length <= 128;
+export const validPassword = (v: unknown): boolean => typeof v === 'string' && v.length >= 6 && v.length <= 128;
 export const employeeEmail = (username: string): string => `${username}@${EMPLOYEE_EMAIL_DOMAIN}`;
 
 /** A refused request about an account; routes answer it with this status. */
@@ -60,8 +60,8 @@ async function ensureIndexes(): Promise<void> {
 
 export interface NewEmployee {
     username: unknown; name: unknown; password: unknown; lossLimit?: number; lotLimit?: number;
-    address: unknown; city: unknown; pincode: unknown; mobile: unknown; contactEmail?: unknown;
-    designation?: unknown; dateOfJoining: unknown; managerName?: unknown; salary: unknown;
+    address?: unknown; city?: unknown; pincode?: unknown; mobile: unknown; contactEmail?: unknown;
+    designation?: unknown; dateOfJoining?: unknown; level?: unknown; managerName?: unknown; salary: unknown;
 }
 
 const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ').slice(0, max) : '');
@@ -73,16 +73,14 @@ const todayIst = () => new Date(Date.now() + 5.5 * 3600_000).toISOString().slice
 function employmentDetails(a: NewEmployee) {
     const address = text(a.address, 200), city = text(a.city, 60), pincode = text(a.pincode, 6), mobile = text(a.mobile, 20);
     const contactEmail = text(a.contactEmail, 120).toLowerCase(), managerName = text(a.managerName, 80);
-    const designation = text(a.designation, 80) || DEFAULT_DESIGNATION, dateOfJoining = text(a.dateOfJoining, 10);
-    need(!!address, 'Address is required');
-    need(!!city, 'City is required');
-    need(/^\d{6}$/.test(pincode), 'PIN code must be 6 digits');
+    const designation = text(a.designation, 80) || DEFAULT_DESIGNATION, dateOfJoining = text(a.dateOfJoining, 10) || todayIst();
+    need(!pincode || /^\d{6}$/.test(pincode), 'PIN code must be 6 digits');
     need(/^(\+91)?\d{10}$/.test(mobile.replace(/[\s-]/g, '')), 'Mobile must be a 10 digit number (+91 optional)');
     need(!contactEmail || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail), 'Email is not valid');
-    need(isDate(dateOfJoining), 'Date of joining is required (YYYY-MM-DD)');
+    need(isDate(dateOfJoining), 'Date of joining must be YYYY-MM-DD');
     let salaryStructure;
     try { salaryStructure = parseStructure(a.salary); } catch (e) { if (e instanceof SalaryError) throw new EmployeeError(`Salary: ${e.message}`); throw e; }
-    return { address, city, pincode, phone: mobile, designation, dateOfJoining, salaryStructure, ...(contactEmail ? { contactEmail } : {}), ...(managerName ? { managerName } : {}) };
+    return { ...(address ? { address } : {}), ...(city ? { city } : {}), ...(pincode ? { pincode } : {}), phone: mobile, designation, dateOfJoining, salaryStructure, ...(contactEmail ? { contactEmail } : {}), ...(managerName ? { managerName } : {}) };
 }
 
 export async function createEmployee(a: NewEmployee): Promise<User> {
@@ -96,7 +94,9 @@ export async function createEmployee(a: NewEmployee): Promise<User> {
     const email = employeeEmail(username);
     const taken = new EmployeeError('That username is taken', 409);
     if (await users().findOne({ $or: [{ email }, { username }] })) throw taken;
-    const defaults = levelDefaultsFor('beginner');
+    need(a.level === undefined || a.level === 'beginner' || a.level === 'advanced', 'Level must be beginner or advanced');
+    const level = a.level === 'advanced' ? 'advanced' : 'beginner';
+    const defaults = levelDefaultsFor(level);
     const lotLimit = a.lotLimit ?? 10;
     const today = todayIst(), year = today.slice(0, 4);
     const employeeId = `EMP-${String(await nextSequence('employeeId')).padStart(3, '0')}`;
@@ -112,6 +112,7 @@ export async function createEmployee(a: NewEmployee): Promise<User> {
         accountCapital: defaults.accountCapital, investmentAmount: defaults.accountCapital, useGTT: true, role: EMPLOYEE_ROLE, createdAt: new Date(), enabled: true,
         emailVerified: false, phoneVerified: false, addressVerified: false, dobVerified: false, panVerified: false, aadharVerified: false,
         profitSplitPercent: defaults.profitSplitPercent, entityType: 'individual', gstVerified: false,
+        ...(level === 'advanced' ? { proficiencyLevel: 'advanced' as const, advancedSince: new Date() } : {}),
     };
     try {
         await users().insertOne({ ...user });

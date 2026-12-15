@@ -14,7 +14,7 @@ export default function ChangePasswordCard() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setError(''); setDone(false);
-    if (next.length < 8) { setError('The new password needs at least 8 characters'); return; }
+    if (next.length < 6) { setError('The new password needs at least 6 characters'); return; }
     if (next !== again) { setError('The two new passwords are not the same'); return; }
     setBusy(true);
     try {
@@ -41,7 +41,7 @@ export default function ChangePasswordCard() {
       <Card.Body>
         <Form onSubmit={submit} style={{ maxWidth: 360 }}>
           {field('current-password', 'Current password', current, setCurrent, 'current-password')}
-          {field('new-password', 'New password (at least 8 characters)', next, setNext, 'new-password')}
+          {field('new-password', 'New password (at least 6 characters)', next, setNext, 'new-password')}
           {field('new-password-again', 'New password again', again, setAgain, 'new-password')}
           <Button type="submit" size="sm" disabled={busy}>{busy ? <Spinner animation="border" size="sm" /> : 'Change password'}</Button>
         </Form>

@@ -1,12 +1,13 @@
 import { useState, useEffect, useRef, CSSProperties } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Container, Table, Form, Button, Spinner, Tabs, Tab, Card, Row, Col, Alert, OverlayTrigger, Tooltip, Modal, Accordion } from 'react-bootstrap';
+import { Container, Table, Form, Button, Spinner, Tabs, Tab, Card, Row, Col, Alert, OverlayTrigger, Tooltip, Modal, Accordion, Dropdown } from 'react-bootstrap';
 import { useAuth, AuthUser } from '../context/AuthContext';
 import DateRangeFilter, { DateRange, resolveDateRange, formatRangeLabel } from '../components/DateRangeFilter';
 import { apiFetch, apiPost, readError } from '../utils/api';
 import TradeTables from '../components/TradeTables';
 import ThemeToggle from '../components/ThemeToggle';
 import LevelRequestsPanel from '../components/LevelRequestsPanel';
+import LossBudgetPanel from '../components/LossBudgetPanel';
 import AdminStatus from '../components/AdminStatus';
 import NewEmployeeForm from '../components/NewEmployeeForm';
 import ReleaseSalaries from '../components/ReleaseSalaries';
@@ -102,8 +103,8 @@ async function patchVerify(email: string, field: 'phone' | 'address' | 'dob' | '
 
 interface UserEditRow {
   lossLimit: string; lotLimit: string; enabled: boolean; useGTT: boolean;
-  perOrderCap: string; strategyCapital: string; targetPoints: string;
-  stopLossPoints: string; accountCapital: string;
+  perOrderCap: string; strategyCapital: string; manualTarget: string;
+  manualCompleteStop: string; accountCapital: string;
   investmentMode: 'lotCount' | 'investmentAmount'; investmentModeLocked: boolean;
   brokers: string[];
 }
@@ -301,8 +302,8 @@ export default function AdminPage() {
   // what the user gets right now when they have no explicit override.
   const userDefaults = {
     allottedCapital: config?.continuousStrategy?.allottedCapital,
-    targetPoints: config?.settings?.targetPoints ?? config?.settings?.targetPriceDiff,
-    stopLossPoints: config?.settings?.stopLossPoints ?? config?.settings?.stopLossPriceDiff,
+    manualTarget: config?.settings?.manualTarget,
+    manualCompleteStop: config?.settings?.manualCompleteStop,
   };
 
   // Admin "use as another user": the server sets an acting-as cookie; a full page load then starts every context fresh as that user.
@@ -328,8 +329,8 @@ export default function AdminPage() {
         // Show the actual value in effect (override, else the resolved
         // default) rather than a blank field with a "default" placeholder.
         strategyCapital: String(u.strategyCapital ?? u.allottedCapital ?? userDefaults.allottedCapital ?? ''),
-        targetPoints: String(u.targetPoints ?? userDefaults.targetPoints ?? ''),
-        stopLossPoints: String(u.stopLossPoints ?? userDefaults.stopLossPoints ?? ''),
+        manualTarget: String(u.manualTarget ?? userDefaults.manualTarget ?? ''),
+        manualCompleteStop: String(u.manualCompleteStop ?? userDefaults.manualCompleteStop ?? ''),
         accountCapital: String(u.accountCapital ?? u.investmentAmount ?? 100000),
       },
     }));
@@ -393,8 +394,8 @@ export default function AdminPage() {
         accountCapital: numOrUndef(vals.accountCapital),
         perOrderCap: override(vals.perOrderCap, undefined),
         strategyCapital: override(vals.strategyCapital, userDefaults.allottedCapital),
-        targetPoints: override(vals.targetPoints, userDefaults.targetPoints),
-        stopLossPoints: override(vals.stopLossPoints, userDefaults.stopLossPoints),
+        manualTarget: override(vals.manualTarget, userDefaults.manualTarget),
+        manualCompleteStop: override(vals.manualCompleteStop, userDefaults.manualCompleteStop),
       };
       // Sent only when it changed, so an unrelated save never touches (or trips the admin-only rule on) the broker list.
       const before = users.find(u => u.email === email);
@@ -504,6 +505,17 @@ export default function AdminPage() {
     }
   };
 
+  const handleMakeAdvanced = async (u: UserRow) => {
+    if (!window.confirm(`Make ${u.name} an Advanced user? Advanced is permanent and moves them to the Advanced capital and profit split.`)) return;
+    try {
+      const res = await apiPost(`/users/${encodeURIComponent(u.email)}/settings`, { proficiencyLevel: 'advanced' });
+      if (!res.ok) throw new Error(await readError(res));
+      fetchUsers();
+    } catch (e: any) {
+      setUserError(e.message || 'Could not change the level');
+    }
+  };
+
   const handleDeleteUser = async (email: string) => {
     if (!confirm(`Are you sure you want to delete user ${email}?`)) return;
     try {
@@ -584,8 +596,8 @@ export default function AdminPage() {
 
     'continuousStrategy.enabled': { description: 'Turn this strategy on/off. Disabled: no new T1 entries, but already-open legs keep hedging/averaging/exiting normally.', values: 'On/Off.' },
     'continuousStrategy.initialQuantity': { description: 'Lot size of the root T1 entry.', values: 'Integer, must match the instrument lot size.' },
-    'continuousStrategy.slDistance': { description: 'Adverse-move step size (premium points) between each hedge/average level (levels 1-4).', values: 'Integer points, e.g. 10.' },
-    'continuousStrategy.squareOffDistance': { description: 'Adverse move (premium points) from entry at which the leg is force-sold at market and abandoned for good, regardless of hedging/averaging already in place.', values: 'Integer points, independent of SL Distance. Default 50.' },
+    'continuousStrategy.stop': { description: 'Adverse-move step size (premium points) between each hedge/average level (levels 1-4).', values: 'Integer points, e.g. 10.' },
+    'continuousStrategy.completeStop': { description: 'Adverse move (premium points) from entry at which the leg is force-sold at market and abandoned for good, regardless of hedging/averaging already in place.', values: 'Integer points, independent of Stop. Default 50.' },
     'continuousStrategy.minPremium': { description: 'Lowest option premium a contract must have to be eligible for a T1 entry or hedge spawn.', values: 'Integer, in ₹ premium, default 100.' },
     'continuousStrategy.maxInvestment': { description: 'Total capital (qty × price, across all open legs + pending refills) this strategy may deploy before new orders are permanently blocked for the session.', values: 'Integer, in ₹.' },
     'continuousStrategy.spawnQuantityMode': { description: "Multiplier applied to a leg's current size when spawning an opposite-direction hedge at an adverse level.", values: 'Positive number, e.g. 2 = double. Falls back to 1 if missing/non-numeric/≤0.' },
@@ -596,7 +608,7 @@ export default function AdminPage() {
 
     'sentimentStrategy.enabled': { description: 'Turn this strategy on/off.', values: 'On/Off.' },
     'sentimentStrategy.averageThreshold': { description: 'Adverse points moved (below last buy price) before averaging into the position.', values: 'Integer points.' },
-    'sentimentStrategy.targetPrice': { description: 'Profit target, in points above average entry, that closes the position.', values: 'Integer points.' },
+    'sentimentStrategy.target': { description: 'Profit target, in points above average entry, that closes the position.', values: 'Integer points.' },
     'sentimentStrategy.orderQuantity': { description: 'Lot size used for every entry/average.', values: 'Integer, must match the instrument lot size.' },
     'sentimentStrategy.sentiment': { description: 'Fixed market direction this strategy always trades.', values: "'call', 'put', or 'any' to let each entry decide." },
     'sentimentStrategy.loopCount': { description: 'Maximum number of entry cycles per day before this strategy stops for the session.', values: 'Integer, e.g. 3.' },
@@ -613,8 +625,8 @@ export default function AdminPage() {
     'gapStrategy.pointsThreshold': { description: "Today's opening gap from previous close must reach this magnitude to trigger an entry.", values: 'Integer points, checked as ±value.' },
     'gapStrategy.numberOfDatapointsReceived': { description: 'Number of recent NIFTY ticks required before the gap check is evaluated.', values: 'Integer count of datapoints, e.g. 50.' },
     'gapStrategy.quantity': { description: 'Lot size used for the entry.', values: 'Integer, must match the instrument lot size.' },
-    'gapStrategy.targetPrice': { description: 'Profit target, in points above entry, that closes the position.', values: 'Integer points.' },
-    'gapStrategy.stopLossPrice': { description: 'Loss, in points below entry, that force-closes the position.', values: 'Integer points.' },
+    'gapStrategy.target': { description: 'Profit target, in points above entry, that closes the position.', values: 'Integer points.' },
+    'gapStrategy.completeStop': { description: 'Loss, in points below entry, that force-closes the position.', values: 'Integer points.' },
     'gapStrategy.maxHoldTimeMinutes': { description: 'Force-close the position after this much time in the trade regardless of price.', values: 'Integer minutes.' },
     'gapStrategy.gapReversalThreshold': { description: 'When Gap Reversal Mode is on, a gap larger than this is treated as likely to reverse (fade the gap) instead of continue.', values: 'Integer points.' },
     'gapStrategy.gapReversalMode': { description: 'Fade large gaps (trade against the gap direction) instead of always trading with the gap.', values: 'On/Off.' },
@@ -622,8 +634,8 @@ export default function AdminPage() {
 
     'goodMorningStrategy.enabled': { description: 'Turn this strategy on/off.', values: 'On/Off.' },
     'goodMorningStrategy.quantity': { description: 'Lot size used for the entry.', values: 'Integer, must match the instrument lot size.' },
-    'goodMorningStrategy.targetPoints': { description: 'Profit target, in points above entry, that closes the position.', values: 'Integer points.' },
-    'goodMorningStrategy.stopLossPoints': { description: 'Loss, in points below entry, that force-closes the position.', values: 'Integer points.' },
+    'goodMorningStrategy.target': { description: 'Profit target, in points above entry, that closes the position.', values: 'Integer points.' },
+    'goodMorningStrategy.completeStop': { description: 'Loss, in points below entry, that force-closes the position.', values: 'Integer points.' },
     'goodMorningStrategy.previousClose': { description: "Baseline NIFTY close price this strategy compares the snapshot-time price against. Auto-updated after each trade/skip cycle.", values: 'Integer, in NIFTY points.' },
     'goodMorningStrategy.snapshotTime': { description: 'Time of day the strategy records its reference NIFTY price.', values: "'HH:mm' 24h format, e.g. '10:00'." },
     'goodMorningStrategy.confirmTime': { description: 'Time of day the strategy checks whether the move from the snapshot price has held, and enters if so.', values: "'HH:mm' 24h format, e.g. '10:30'." },
@@ -632,8 +644,8 @@ export default function AdminPage() {
 
     'goodMorningSensexStrategy.enabled': { description: 'Turn this strategy on/off.', values: 'On/Off.' },
     'goodMorningSensexStrategy.quantity': { description: 'Lot size used for the entry.', values: 'Integer, must match the instrument lot size.' },
-    'goodMorningSensexStrategy.targetPoints': { description: 'Profit target, in points above entry, that closes the position.', values: 'Integer points.' },
-    'goodMorningSensexStrategy.stopLossPoints': { description: 'Loss, in points below entry, that force-closes the position.', values: 'Integer points.' },
+    'goodMorningSensexStrategy.target': { description: 'Profit target, in points above entry, that closes the position.', values: 'Integer points.' },
+    'goodMorningSensexStrategy.completeStop': { description: 'Loss, in points below entry, that force-closes the position.', values: 'Integer points.' },
     'goodMorningSensexStrategy.previousClose': { description: 'Baseline SENSEX close price this strategy compares the snapshot-time price against. Auto-updated after each trade/skip cycle.', values: 'Integer, in SENSEX points.' },
     'goodMorningSensexStrategy.snapshotTime': { description: 'Time of day the strategy records its reference SENSEX price.', values: "'HH:mm' 24h format, e.g. '09:40'." },
     'goodMorningSensexStrategy.confirmTime': { description: 'Time of day the strategy checks whether the move from the snapshot price has held, and enters if so.', values: "'HH:mm' 24h format, e.g. '09:45'." },
@@ -642,8 +654,8 @@ export default function AdminPage() {
 
     'supportResistanceStrategy.enabled': { description: 'Turn this strategy on/off. Entries fire off the dynamic support/resistance breach detector (see the srHypothesis section above), not a fixed NIFTY level.', values: 'On/Off.' },
     'supportResistanceStrategy.quantity': { description: 'Lot size of the root entry.', values: 'Integer, must match the instrument lot size.' },
-    'supportResistanceStrategy.slDistance': { description: 'Adverse-move step size (premium points) between each hedge/average level.', values: 'Integer points, e.g. 10.' },
-    'supportResistanceStrategy.squareOffDistance': { description: 'Adverse move (premium points) from entry at which the leg is force-sold at market and abandoned for good.', values: 'Integer points, independent of SL Distance.' },
+    'supportResistanceStrategy.stop': { description: 'Adverse-move step size (premium points) between each hedge/average level.', values: 'Integer points, e.g. 10.' },
+    'supportResistanceStrategy.completeStop': { description: 'Adverse move (premium points) from entry at which the leg is force-sold at market and abandoned for good.', values: 'Integer points, independent of Stop.' },
     'supportResistanceStrategy.maxLevels': { description: 'Number of stacked hedge/average levels between entry and the hard square-off.', values: 'Integer, e.g. 4.' },
     'supportResistanceStrategy.minPremium': { description: 'Lowest option premium a contract must have to be eligible for an entry or hedge spawn.', values: 'Integer, in ₹ premium.' },
     'supportResistanceStrategy.maxInvestment': { description: 'Total capital (qty × price, across all open legs + pending refills) this strategy may deploy before new orders are permanently blocked for the session.', values: 'Integer, in ₹.' },
@@ -657,16 +669,16 @@ export default function AdminPage() {
     'targetReachStrategy.strike': { description: 'Strike price of the exact option contract this strategy watches.', values: 'Integer strike price.' },
     'targetReachStrategy.expiry': { description: 'Expiry date of the exact option contract this strategy watches.', values: "Date string, e.g. '2026-01-01'." },
     'targetReachStrategy.optionType': { description: 'Whether the watched contract is a call or a put.', values: "'CE' or 'PE'." },
-    'targetReachStrategy.targetPrice': { description: "Entry trigger: the strategy buys once this contract's own LTP reaches this price.", values: 'Integer, in ₹ premium.' },
+    'targetReachStrategy.entryPrice': { description: "Entry trigger: the strategy buys once this contract's own LTP reaches this price.", values: 'Integer, in ₹ premium.' },
     'targetReachStrategy.quantity': { description: 'Lot size used for the entry.', values: 'Integer, must match the instrument lot size.' },
-    'targetReachStrategy.targetPoints': { description: 'Profit target, in points above entry, that closes the position (applied after entry, separate from the entry trigger above).', values: 'Integer points.' },
-    'targetReachStrategy.stopLossPoints': { description: 'Loss, in points below entry, that force-closes the position.', values: 'Integer points.' },
+    'targetReachStrategy.target': { description: 'Profit target, in points above entry, that closes the position (applied after entry, separate from the entry trigger above).', values: 'Integer points.' },
+    'targetReachStrategy.completeStop': { description: 'Loss, in points below entry, that force-closes the position.', values: 'Integer points.' },
     'targetReachStrategy.logEnabled': { description: "Write this strategy's own decision/trade log lines.", values: 'On/Off.' },
 
     'ruleBasedStrategy.enabled': { description: 'Turn this rule on/off.', values: 'On/Off.' },
     'ruleBasedStrategy.quantity': { description: 'Lot size used for the entry.', values: 'Integer, must match the instrument lot size, e.g. 65 for NIFTY.' },
     'ruleBasedStrategy.target': { description: 'Profit target, in points above entry, that closes the position.', values: 'Integer points.' },
-    'ruleBasedStrategy.stopLoss': { description: 'Loss, in points below entry, that force-closes the position.', values: 'Integer points.' },
+    'ruleBasedStrategy.completeStop': { description: 'Loss, in points below entry, that force-closes the position.', values: 'Integer points.' },
     'ruleBasedStrategy.maxHoldTimeMinutes': { description: 'Force-close the position after this much time in the trade regardless of price.', values: 'Integer minutes.' },
     'ruleBasedStrategy.logEnabled': { description: "Write this strategy's own decision/trade log lines.", values: 'On/Off.' },
     'ruleBasedStrategy.indicators': { description: 'Technical indicators this rule evaluates to decide entries — one string per indicator, encoding its parameters.', values: "e.g. 'RSI_5_80_20' (RSI, period 5, overbought 80, oversold 20), 'MACD_12_26_9', 'EMA_5_13', 'Bollinger_20_2', 'ADX_14', 'Stochastic_14_3'. Must be valid JSON array of strings." },
@@ -674,7 +686,7 @@ export default function AdminPage() {
     'bulkPcrStrategy.enabled': { description: 'Turn this one-shot strategy on/off. It durably disables itself (writes enabled: false back to config.yml) after completing one full buy → target → sell cycle.', values: 'On/Off.' },
     'bulkPcrStrategy.brokers': { description: 'Which broker(s) place this block order. Checking more than one places the FULL configured quantity independently on each broker at once (not a split) - e.g. 13975 qty on Kite AND 13975 qty on Breeze. One PCR decision drives all of them; the cycle only self-disables once every checked broker is fully sold.', values: 'One or more of: Kite, Breeze.' },
     'bulkPcrStrategy.quantity': { description: 'Total quantity bought in one go, on each selected broker; split into exchange-compliant chunks automatically (NIFTY freeze quantity is 1755).', values: 'Integer, must be a multiple of the instrument lot size. Default 13975 (215 lots × 65).' },
-    'bulkPcrStrategy.targetPoints': { description: 'Profit target, in points above entry average, that triggers the exit. There is no stop-loss — the position holds indefinitely until this is hit.', values: 'Integer points.' },
+    'bulkPcrStrategy.target': { description: 'Profit target, in points above entry average, that triggers the exit. There is no stop-loss — the position holds indefinitely until this is hit.', values: 'Integer points.' },
     'bulkPcrStrategy.right': { description: 'Fixed entry direction, or auto-resolve from PCR (put/call OI ratio) when left as none.', values: "'call', 'put', or 'none' for PCR-based auto-resolve." },
     'bulkPcrStrategy.maxInvestment': { description: 'Capital cap in ₹ PER BROKER: every broker checked above gets this amount (with 2 brokers checked the combined exposure is twice this figure).', values: 'Integer, in ₹.' },
     'bulkPcrStrategy.logEnabled': { description: "Write this strategy's own decision/trade log lines.", values: 'On/Off.' },
@@ -799,6 +811,7 @@ export default function AdminPage() {
                   <th>User</th>
                   <th>Username</th>
                   <th>Status</th>
+                  <th>Level</th>
                   <th>Loss Limit</th>
                   <th>Lot Count</th>
                   <th>Investment Mode</th>
@@ -845,6 +858,7 @@ export default function AdminPage() {
                           </span>
                         )}
                       </td>
+                      <td>{u.role === 'admin' ? '-' : <span className={`badge ${u.proficiencyLevel === 'advanced' ? 'bg-success' : 'bg-secondary'}`}>{u.proficiencyLevel === 'advanced' ? 'Advanced' : 'Beginner'}</span>}</td>
                       <td>
                         {isEditing ? (
                           <Form.Control
@@ -946,13 +960,13 @@ export default function AdminPage() {
                           <Form.Control
                             size="sm"
                             type="number"
-                            value={editing[u.email].targetPoints}
-                            onChange={e => updateEditingField(u.email, { targetPoints: e.target.value })}
+                            value={editing[u.email].manualTarget}
+                            onChange={e => updateEditingField(u.email, { manualTarget: e.target.value })}
                             style={{ width: 100 }}
                           />
                         ) : (
-                          (u.targetPoints ?? userDefaults.targetPoints) != null
-                            ? <span title={u.targetPoints == null ? 'global default' : undefined}>{u.targetPoints ?? userDefaults.targetPoints}</span>
+                          (u.manualTarget ?? userDefaults.manualTarget) != null
+                            ? <span title={u.manualTarget == null ? 'global default' : undefined}>{u.manualTarget ?? userDefaults.manualTarget}</span>
                             : '—'
                         )}
                       </td>
@@ -961,13 +975,13 @@ export default function AdminPage() {
                           <Form.Control
                             size="sm"
                             type="number"
-                            value={editing[u.email].stopLossPoints}
-                            onChange={e => updateEditingField(u.email, { stopLossPoints: e.target.value })}
+                            value={editing[u.email].manualCompleteStop}
+                            onChange={e => updateEditingField(u.email, { manualCompleteStop: e.target.value })}
                             style={{ width: 100 }}
                           />
                         ) : (
-                          (u.stopLossPoints ?? userDefaults.stopLossPoints) != null
-                            ? <span title={u.stopLossPoints == null ? 'global default' : undefined}>{u.stopLossPoints ?? userDefaults.stopLossPoints}</span>
+                          (u.manualCompleteStop ?? userDefaults.manualCompleteStop) != null
+                            ? <span title={u.manualCompleteStop == null ? 'global default' : undefined}>{u.manualCompleteStop ?? userDefaults.manualCompleteStop}</span>
                             : '—'
                         )}
                       </td>
@@ -1069,24 +1083,16 @@ export default function AdminPage() {
                           ) : (
                             <>
                               <Button size="sm" variant="outline-primary" onClick={() => startEdit(u)}>Edit</Button>
-                              {u.role !== 'admin' && u.enabled !== false && (
-                                <Button size="sm" variant="outline-warning" onClick={() => handleActAs(u)} title="Open the app as this user">Use as</Button>
-                              )}
-                              {u.role === 'employee' && (
-                                <>
-                                  <Button size="sm" variant="outline-secondary" onClick={() => setSalaryFor(u)}>Salary</Button>
-                                  <Button size="sm" variant="outline-secondary" onClick={() => { setAdminPassword(''); setAdminPasswordError(''); setPasswordFor(u); }}>Password</Button>
-                                </>
-                              )}
-                              <Button
-                                size="sm"
-                                variant="outline-danger"
-                                onClick={() => handleDeleteUser(u.email)}
-                                disabled={u.email === user?.email || u.role === 'admin'}
-                                title={u.role === 'admin' ? 'An admin account cannot be deleted' : undefined}
-                              >
-                                Delete
-                              </Button>
+                              <Dropdown align="end">
+                                <Dropdown.Toggle size="sm" variant="outline-secondary" id={`more-${u.email}`} aria-label="More actions">More</Dropdown.Toggle>
+                                <Dropdown.Menu>
+                                  {u.role !== 'admin' && u.enabled !== false && <Dropdown.Item onClick={() => handleActAs(u)}>Use as</Dropdown.Item>}
+                                  {u.role === 'employee' && <Dropdown.Item onClick={() => setSalaryFor(u)}>Salary</Dropdown.Item>}
+                                  {u.role === 'employee' && <Dropdown.Item onClick={() => { setAdminPassword(''); setAdminPasswordError(''); setPasswordFor(u); }}>Password</Dropdown.Item>}
+                                  {u.role !== 'admin' && u.proficiencyLevel !== 'advanced' && <Dropdown.Item onClick={() => handleMakeAdvanced(u)}>Make Advanced</Dropdown.Item>}
+                                  <Dropdown.Item className="text-danger" disabled={u.email === user?.email || u.role === 'admin'} onClick={() => handleDeleteUser(u.email)}>Delete</Dropdown.Item>
+                                </Dropdown.Menu>
+                              </Dropdown>
                             </>
                           )}
                         </div>
@@ -1202,8 +1208,8 @@ export default function AdminPage() {
                         <>
                           <Row>
                             <Col md={6}>{renderConfigField('Initial Quantity', ['continuousStrategy', 'initialQuantity'], config.continuousStrategy?.initialQuantity)}</Col>
-                            <Col md={6}>{renderConfigField('SL Distance', ['continuousStrategy', 'slDistance'], config.continuousStrategy?.slDistance)}</Col>
-                            <Col md={6}>{renderConfigField('Square-off Distance', ['continuousStrategy', 'squareOffDistance'], config.continuousStrategy?.squareOffDistance)}</Col>
+                            <Col md={6}>{renderConfigField('Stop (hedge step)', ['continuousStrategy', 'stop'], config.continuousStrategy?.stop)}</Col>
+                            <Col md={6}>{renderConfigField('Complete Stop', ['continuousStrategy', 'completeStop'], config.continuousStrategy?.completeStop)}</Col>
                             <Col md={6}>{renderConfigField('Minimum Premium', ['continuousStrategy', 'minPremium'], config.continuousStrategy?.minPremium)}</Col>
                             <Col md={6}>{renderConfigField('Max Investment', ['continuousStrategy', 'maxInvestment'], config.continuousStrategy?.maxInvestment)}</Col>
                             <Col md={6}>{renderConfigField('Spawn Quantity Mode', ['continuousStrategy', 'spawnQuantityMode'], config.continuousStrategy?.spawnQuantityMode)}</Col>
@@ -1221,7 +1227,7 @@ export default function AdminPage() {
                       renderFields: () => (
                         <Row>
                           <Col md={6}>{renderConfigField('Average Threshold', ['sentimentStrategy', 'averageThreshold'], config.sentimentStrategy?.averageThreshold)}</Col>
-                          <Col md={6}>{renderConfigField('Target Price', ['sentimentStrategy', 'targetPrice'], config.sentimentStrategy?.targetPrice)}</Col>
+                          <Col md={6}>{renderConfigField('Target', ['sentimentStrategy', 'target'], config.sentimentStrategy?.target)}</Col>
                           <Col md={6}>{renderConfigField('Order Quantity', ['sentimentStrategy', 'orderQuantity'], config.sentimentStrategy?.orderQuantity)}</Col>
                           <Col md={6}>{renderConfigField('Sentiment', ['sentimentStrategy', 'sentiment'], config.sentimentStrategy?.sentiment, 'text')}</Col>
                           <Col md={6}>{renderConfigField('Loop Count', ['sentimentStrategy', 'loopCount'], config.sentimentStrategy?.loopCount)}</Col>
@@ -1252,8 +1258,8 @@ export default function AdminPage() {
                             <Col md={6}>{renderConfigField('Points Threshold', ['gapStrategy', 'pointsThreshold'], config.gapStrategy?.pointsThreshold)}</Col>
                             <Col md={6}>{renderConfigField('Data Points Window', ['gapStrategy', 'numberOfDatapointsReceived'], config.gapStrategy?.numberOfDatapointsReceived)}</Col>
                             <Col md={6}>{renderConfigField('Quantity', ['gapStrategy', 'quantity'], config.gapStrategy?.quantity)}</Col>
-                            <Col md={6}>{renderConfigField('Target Price', ['gapStrategy', 'targetPrice'], config.gapStrategy?.targetPrice)}</Col>
-                            <Col md={6}>{renderConfigField('Stop Loss Price', ['gapStrategy', 'stopLossPrice'], config.gapStrategy?.stopLossPrice)}</Col>
+                            <Col md={6}>{renderConfigField('Target', ['gapStrategy', 'target'], config.gapStrategy?.target)}</Col>
+                            <Col md={6}>{renderConfigField('Complete Stop', ['gapStrategy', 'completeStop'], config.gapStrategy?.completeStop)}</Col>
                             <Col md={6}>{renderConfigField('Max Hold Time (min)', ['gapStrategy', 'maxHoldTimeMinutes'], config.gapStrategy?.maxHoldTimeMinutes)}</Col>
                             <Col md={6}>{renderConfigField('Gap Reversal Threshold', ['gapStrategy', 'gapReversalThreshold'], config.gapStrategy?.gapReversalThreshold)}</Col>
                           </Row>
@@ -1269,8 +1275,8 @@ export default function AdminPage() {
                         <>
                           <Row>
                             <Col md={6}>{renderConfigField('Quantity', ['goodMorningStrategy', 'quantity'], config.goodMorningStrategy?.quantity)}</Col>
-                            <Col md={6}>{renderConfigField('Target Points', ['goodMorningStrategy', 'targetPoints'], config.goodMorningStrategy?.targetPoints)}</Col>
-                            <Col md={6}>{renderConfigField('Stop Loss Points', ['goodMorningStrategy', 'stopLossPoints'], config.goodMorningStrategy?.stopLossPoints)}</Col>
+                            <Col md={6}>{renderConfigField('Target', ['goodMorningStrategy', 'target'], config.goodMorningStrategy?.target)}</Col>
+                            <Col md={6}>{renderConfigField('Complete Stop', ['goodMorningStrategy', 'completeStop'], config.goodMorningStrategy?.completeStop)}</Col>
                             <Col md={6}>{renderConfigField('Previous Close', ['goodMorningStrategy', 'previousClose'], config.goodMorningStrategy?.previousClose)}</Col>
                             <Col md={6}>{renderConfigField('Snapshot Time', ['goodMorningStrategy', 'snapshotTime'], config.goodMorningStrategy?.snapshotTime, 'text')}</Col>
                             <Col md={6}>{renderConfigField('Confirm Time', ['goodMorningStrategy', 'confirmTime'], config.goodMorningStrategy?.confirmTime, 'text')}</Col>
@@ -1287,8 +1293,8 @@ export default function AdminPage() {
                         <>
                           <Row>
                             <Col md={6}>{renderConfigField('Quantity', ['goodMorningSensexStrategy', 'quantity'], config.goodMorningSensexStrategy?.quantity)}</Col>
-                            <Col md={6}>{renderConfigField('Target Points', ['goodMorningSensexStrategy', 'targetPoints'], config.goodMorningSensexStrategy?.targetPoints)}</Col>
-                            <Col md={6}>{renderConfigField('Stop Loss Points', ['goodMorningSensexStrategy', 'stopLossPoints'], config.goodMorningSensexStrategy?.stopLossPoints)}</Col>
+                            <Col md={6}>{renderConfigField('Target', ['goodMorningSensexStrategy', 'target'], config.goodMorningSensexStrategy?.target)}</Col>
+                            <Col md={6}>{renderConfigField('Complete Stop', ['goodMorningSensexStrategy', 'completeStop'], config.goodMorningSensexStrategy?.completeStop)}</Col>
                             <Col md={6}>{renderConfigField('Previous Close', ['goodMorningSensexStrategy', 'previousClose'], config.goodMorningSensexStrategy?.previousClose)}</Col>
                             <Col md={6}>{renderConfigField('Snapshot Time', ['goodMorningSensexStrategy', 'snapshotTime'], config.goodMorningSensexStrategy?.snapshotTime, 'text')}</Col>
                             <Col md={6}>{renderConfigField('Confirm Time', ['goodMorningSensexStrategy', 'confirmTime'], config.goodMorningSensexStrategy?.confirmTime, 'text')}</Col>
@@ -1305,8 +1311,8 @@ export default function AdminPage() {
                         <>
                           <Row>
                             <Col md={6}>{renderConfigField('Quantity', ['supportResistanceStrategy', 'quantity'], config.supportResistanceStrategy?.quantity)}</Col>
-                            <Col md={6}>{renderConfigField('SL Distance', ['supportResistanceStrategy', 'slDistance'], config.supportResistanceStrategy?.slDistance)}</Col>
-                            <Col md={6}>{renderConfigField('Square-off Distance', ['supportResistanceStrategy', 'squareOffDistance'], config.supportResistanceStrategy?.squareOffDistance)}</Col>
+                            <Col md={6}>{renderConfigField('Stop (hedge step)', ['supportResistanceStrategy', 'stop'], config.supportResistanceStrategy?.stop)}</Col>
+                            <Col md={6}>{renderConfigField('Complete Stop', ['supportResistanceStrategy', 'completeStop'], config.supportResistanceStrategy?.completeStop)}</Col>
                             <Col md={6}>{renderConfigField('Max Levels', ['supportResistanceStrategy', 'maxLevels'], config.supportResistanceStrategy?.maxLevels)}</Col>
                             <Col md={6}>{renderConfigField('Minimum Premium', ['supportResistanceStrategy', 'minPremium'], config.supportResistanceStrategy?.minPremium)}</Col>
                             <Col md={6}>{renderConfigField('Max Investment', ['supportResistanceStrategy', 'maxInvestment'], config.supportResistanceStrategy?.maxInvestment)}</Col>
@@ -1328,10 +1334,10 @@ export default function AdminPage() {
                             <Col md={6}>{renderConfigField('Strike', ['targetReachStrategy', 'strike'], config.targetReachStrategy?.strike)}</Col>
                             <Col md={6}>{renderConfigField('Expiry', ['targetReachStrategy', 'expiry'], config.targetReachStrategy?.expiry, 'text')}</Col>
                             <Col md={6}>{renderConfigField('Option Type', ['targetReachStrategy', 'optionType'], config.targetReachStrategy?.optionType, 'text')}</Col>
-                            <Col md={6}>{renderConfigField('Target Price', ['targetReachStrategy', 'targetPrice'], config.targetReachStrategy?.targetPrice)}</Col>
+                            <Col md={6}>{renderConfigField('Entry Price', ['targetReachStrategy', 'entryPrice'], config.targetReachStrategy?.entryPrice)}</Col>
                             <Col md={6}>{renderConfigField('Quantity', ['targetReachStrategy', 'quantity'], config.targetReachStrategy?.quantity)}</Col>
-                            <Col md={6}>{renderConfigField('Target Points', ['targetReachStrategy', 'targetPoints'], config.targetReachStrategy?.targetPoints)}</Col>
-                            <Col md={6}>{renderConfigField('Stop Loss Points', ['targetReachStrategy', 'stopLossPoints'], config.targetReachStrategy?.stopLossPoints)}</Col>
+                            <Col md={6}>{renderConfigField('Target', ['targetReachStrategy', 'target'], config.targetReachStrategy?.target)}</Col>
+                            <Col md={6}>{renderConfigField('Complete Stop', ['targetReachStrategy', 'completeStop'], config.targetReachStrategy?.completeStop)}</Col>
                           </Row>
                           {renderConfigField('Log Enabled', ['targetReachStrategy', 'logEnabled'], config.targetReachStrategy?.logEnabled, 'boolean')}
                         </>
@@ -1345,7 +1351,7 @@ export default function AdminPage() {
                           <Row>
                             <Col md={6}>{renderConfigField('Quantity', ['ruleBasedStrategy', 'quantity'], config.ruleBasedStrategy?.quantity)}</Col>
                             <Col md={6}>{renderConfigField('Target', ['ruleBasedStrategy', 'target'], config.ruleBasedStrategy?.target)}</Col>
-                            <Col md={6}>{renderConfigField('Stop Loss', ['ruleBasedStrategy', 'stopLoss'], config.ruleBasedStrategy?.stopLoss)}</Col>
+                            <Col md={6}>{renderConfigField('Complete Stop', ['ruleBasedStrategy', 'completeStop'], config.ruleBasedStrategy?.completeStop)}</Col>
                             <Col md={6}>{renderConfigField('Max Hold Time (min)', ['ruleBasedStrategy', 'maxHoldTimeMinutes'], config.ruleBasedStrategy?.maxHoldTimeMinutes)}</Col>
                           </Row>
                           <Form.Group className="mb-3">
@@ -1405,7 +1411,7 @@ export default function AdminPage() {
                               </Form.Group>
                             </Col>
                             <Col md={6}>{renderConfigField('Quantity', ['bulkPcrStrategy', 'quantity'], config.bulkPcrStrategy?.quantity)}</Col>
-                            <Col md={6}>{renderConfigField('Target Points', ['bulkPcrStrategy', 'targetPoints'], config.bulkPcrStrategy?.targetPoints)}</Col>
+                            <Col md={6}>{renderConfigField('Target', ['bulkPcrStrategy', 'target'], config.bulkPcrStrategy?.target)}</Col>
                             <Col md={6}>{renderConfigField('Right', ['bulkPcrStrategy', 'right'], config.bulkPcrStrategy?.right, 'text')}</Col>
                             <Col md={6}>{renderConfigField('Max Investment', ['bulkPcrStrategy', 'maxInvestment'], config.bulkPcrStrategy?.maxInvestment)}</Col>
                           </Row>
@@ -1569,6 +1575,7 @@ export default function AdminPage() {
           </Tab>
 
           <Tab eventKey="levels" title="Level Requests" mountOnEnter>
+            <LossBudgetPanel />
             <LevelRequestsPanel />
           </Tab>
 
@@ -1681,12 +1688,12 @@ export default function AdminPage() {
           <Modal.Header closeButton><Modal.Title>Set password</Modal.Title></Modal.Header>
           <Modal.Body>
             <p className="small">New password for <strong>{passwordFor?.name}</strong> ({passwordFor?.username}). They are signed out everywhere.</p>
-            <Form.Control type="password" autoComplete="new-password" placeholder="At least 8 characters" value={adminPassword} onChange={e => setAdminPassword(e.target.value)} />
+            <Form.Control type="password" autoComplete="new-password" placeholder="At least 6 characters" value={adminPassword} onChange={e => setAdminPassword(e.target.value)} />
             {adminPasswordError && <Alert variant="danger" className="mt-3 mb-0 py-2">{adminPasswordError}</Alert>}
           </Modal.Body>
           <Modal.Footer>
             <Button variant="secondary" onClick={() => setPasswordFor(null)}>Cancel</Button>
-            <Button disabled={adminPasswordBusy || adminPassword.length < 8} onClick={saveAdminPassword}>Set password</Button>
+            <Button disabled={adminPasswordBusy || adminPassword.length < 6} onClick={saveAdminPassword}>Set password</Button>
           </Modal.Footer>
         </Modal>
       </Container>

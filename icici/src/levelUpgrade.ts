@@ -22,7 +22,8 @@ async function ensureIndex(): Promise<void> {
     } catch (e) { Log.log('[upgrade] could not create the pending-request index (continuing):', e); }
 }
 
-export function canRequestUpgrade(u: { proficiencyLevel?: unknown; accountClosed?: boolean }): { ok: boolean; reason?: string } {
+export function canRequestUpgrade(u: { proficiencyLevel?: unknown; accountClosed?: boolean; role?: string }): { ok: boolean; reason?: string } {
+    if (u.role === 'employee') return { ok: false, reason: 'Employees are changed to Advanced by an admin' };
     if (normalizeLevel(u.proficiencyLevel) === 'advanced') return { ok: false, reason: 'You are already Advanced' };
     if (u.accountClosed === true) return { ok: false, reason: 'Your account is closed' };
     return { ok: true };

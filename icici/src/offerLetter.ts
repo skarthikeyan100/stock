@@ -10,7 +10,7 @@ import { Cell, INK, NAVY, GREY, SHADE, dmy, inr, tableRow } from './pdfLayout';
 
 export interface OfferLetterInput {
     ref: string; date: string; // YYYY-MM-DD (IST)
-    name: string; address: string; city: string; pincode: string; mobile: string; contactEmail?: string;
+    name: string; address?: string; city?: string; pincode?: string; mobile: string; contactEmail?: string;
     designation: string; dateOfJoining: string; managerName?: string; salary: SalaryStructure;
 }
 
@@ -48,8 +48,8 @@ export async function buildOfferLetterPdf(o: OfferLetterInput): Promise<Buffer> 
     gap(9);
     rich([['To,']]);
     rich([[o.name]]);
-    rich([o.address]);
-    rich([`${o.city}, Tamil Nadu - ${o.pincode}`]);
+    if (o.address) rich([o.address]);
+    if (o.city) rich([`${o.city}, Tamil Nadu${o.pincode ? ` - ${o.pincode}` : ''}`]);
     rich([`${o.contactEmail ? `Email: ${o.contactEmail} | ` : ''}Mobile: ${o.mobile}`]);
     gap(14);
     doc.font('B').fontSize(12).fillColor(NAVY).text('OFFER OF EMPLOYMENT', left, doc.y, { width, align: 'center', underline: true });
@@ -60,7 +60,7 @@ export async function buildOfferLetterPdf(o: OfferLetterInput): Promise<Buffer> 
 
     heading('1. Position, Reporting & Remote Work Location');
     bullet([['Designation: '], o.designation]);
-    bullet([['Work Mode & Location: '], 'Remote / Work From Home based out of your residence in ', [`${o.city}, Tamil Nadu`], '.']);
+    bullet([['Work Mode & Location: '], 'Remote / Work From Home', ...(o.city ? [' based out of your residence in ', [`${o.city}, Tamil Nadu`]] as Part[] : []), '.']);
     bullet([['Reporting To: '], o.managerName ? `Proprietor / ${o.managerName}` : 'Proprietor']);
     bullet([['Date of Joining: '], 'On or before ', [dmy(o.dateOfJoining)], '.']);
 

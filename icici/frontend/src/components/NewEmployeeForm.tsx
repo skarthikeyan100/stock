@@ -4,8 +4,8 @@ import { apiPost, readError } from '../utils/api';
 import { DEFAULT_STRUCTURE, STRUCTURE_FIELDS, SalaryStructure, rupees, structureGross } from '../utils/salary';
 
 const empty = () => ({
-  username: '', name: '', password: '', designation: 'Computer Operator', dateOfJoining: '', managerName: '',
-  address: '', city: '', pincode: '', mobile: '', contactEmail: '',
+  username: '', name: '', password: '', designation: 'Computer Operator', dateOfJoining: new Date().toLocaleDateString('en-CA'), managerName: '', level: 'beginner',
+  mobile: '', contactEmail: '',
   basic: String(DEFAULT_STRUCTURE.basic), vda: String(DEFAULT_STRUCTURE.vda), internetAllowance: String(DEFAULT_STRUCTURE.internetAllowance),
   lossLimit: '15000', lotLimit: '10',
 });
@@ -54,17 +54,14 @@ export default function NewEmployeeForm({ onCreated }: { onCreated: () => void }
           <div className="small text-muted fw-semibold mb-2">Sign-in</div>
           <Row>
             {field('username', 'Username', { placeholder: 'ramesh01', hint: '3 to 32: letters, digits, . _ -' })}
-            {field('password', 'Password', { type: 'password', autoComplete: 'new-password', hint: 'At least 8 characters. The employee can change it.' })}
+            {field('password', 'Password', { type: 'password', autoComplete: 'new-password', hint: 'At least 6 characters. The employee can change it.' })}
           </Row>
           <div className="small text-muted fw-semibold mb-2">Offer letter</div>
           <Row>
             {field('name', 'Full name', { placeholder: 'As it should appear on the letter' })}
             {field('designation', 'Designation')}
             {field('dateOfJoining', 'Date of joining', { type: 'date' })}
-            {field('address', 'Residential address', { md: 8 })}
             {field('managerName', 'Manager name', { required: false, hint: 'Blank: reports to the Proprietor' })}
-            {field('city', 'City', { placeholder: 'Chennai / Erode / Kanyakumari', hint: 'Tamil Nadu; also the work location' })}
-            {field('pincode', 'PIN code')}
             {field('mobile', 'Mobile', { placeholder: '+91 98765 43210' })}
             {field('contactEmail', 'Email', { type: 'email', required: false, hint: 'Printed on the letter; nothing is emailed' })}
           </Row>
@@ -72,6 +69,16 @@ export default function NewEmployeeForm({ onCreated }: { onCreated: () => void }
           <Row>{STRUCTURE_FIELDS.map(([k, label]) => field(k, `${label} (₹)`, { type: 'number' }))}</Row>
           <div className="small text-muted fw-semibold mb-2">Trading limits</div>
           <Row>
+            <Col md={4}>
+              <Form.Group className="mb-3" controlId="new-level">
+                <Form.Label>Level</Form.Label>
+                <Form.Select value={v.level} onChange={(e) => setV((prev) => ({ ...prev, level: e.target.value }))}>
+                  <option value="beginner">Beginner</option>
+                  <option value="advanced">Advanced</option>
+                </Form.Select>
+                <Form.Text className="text-muted">Only an admin can change it later.</Form.Text>
+              </Form.Group>
+            </Col>
             {field('lossLimit', 'Loss limit (₹)', { type: 'number' })}
             {field('lotLimit', 'Lot count', { type: 'number' })}
           </Row>

@@ -46,7 +46,7 @@ export async function buildSalarySlipPdf(r: SalaryRecord): Promise<Buffer> {
     const label = (text: string): Cell => ({ text, bold: true, fill: SHADE });
     const row = (a: string, b: string, c: string, e: string) => { y = tableRow(doc, left, y, info, [label(a), { text: b }, label(c), { text: e }], { size: 9 }); };
     row('Employee Name', d.name, 'Employee ID', d.employeeId ?? '-');
-    row('Designation', `${d.designation ?? '-'} (Remote)`, 'Work Location', d.city ?? '-');
+    row('Designation', `${d.designation ?? '-'} (Remote)`, 'Work Location', d.city ?? 'Remote');
     row('Date of Joining', d.dateOfJoining ? dmy(d.dateOfJoining) : '-', 'Pay Date', dmy(r.paidOn));
     row('Paid Days / Total Days', `${r.paidDays} / ${r.totalDays}`, 'Payment Mode & Ref', r.paymentRef ? `${r.paymentMode} / ${r.paymentRef}` : r.paymentMode);
     row('Bank Account No.', d.bankAccount, 'PAN / Aadhaar (Last 4)', d.idNumber);

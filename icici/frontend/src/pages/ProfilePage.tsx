@@ -333,7 +333,7 @@ export default function ProfilePage() {
           </Card.Body>
         </Card>
 
-        <AccountLevelCard />
+        {!isEmployee && <AccountLevelCard />}
 
         {/* Investment Mode */}
         <Card className="mb-3">

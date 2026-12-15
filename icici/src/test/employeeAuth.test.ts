@@ -56,7 +56,7 @@ async function main() {
 
         console.log('rules and hashing:');
         assert(validUsername('ramesh01') && validUsername('a.b-c_1') && !validUsername('ab') && !validUsername('Ramesh') && !validUsername('x@y') && !validUsername('.abc') && !validUsername('a'.repeat(33)), 'username rule');
-        assert(validPassword('12345678') && !validPassword('1234567') && !validPassword('a'.repeat(129)) && !validPassword(12345678 as any), 'password: 8 to 128 characters');
+        assert(validPassword('123456') && !validPassword('12345') && !validPassword('a'.repeat(129)) && !validPassword(12345678 as any), 'password: 6 to 128 characters');
         const h1 = await hashPassword('correct horse'), h2 = await hashPassword('correct horse');
         assert(h1 !== h2 && !h1.includes('correct'), 'salted: two hashes of one password differ and hide it');
         assert(await verifyPassword('correct horse', h1) && !(await verifyPassword('wrong horse', h1)) && !(await verifyPassword('correct horse', '')) && !(await verifyPassword('correct horse', 'garbage')), 'verify');

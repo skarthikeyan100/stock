@@ -13,12 +13,13 @@ async function throws(fn: () => Promise<unknown>, part: string): Promise<boolean
 async function main() {
     const db = installFakeDb();
     const users = db.collection('users');
-    const seed = (email: string, extra: Record<string, any> = {}) => users.insertOne({ email, name: email, role: 'employee', enabled: true, proficiencyLevel: 'beginner', accountCapital: 100000, investmentAmount: 100000, profitSplitPercent: 35, ...extra });
+    const seed = (email: string, extra: Record<string, any> = {}) => users.insertOne({ email, name: email, role: 'user', enabled: true, proficiencyLevel: 'beginner', accountCapital: 100000, investmentAmount: 100000, profitSplitPercent: 35, ...extra });
 
     console.log('canRequestUpgrade');
     assert(canRequestUpgrade({ proficiencyLevel: undefined }).ok, 'a Beginner can request');
     assert(!canRequestUpgrade({ proficiencyLevel: 'ADVANCED' }).ok && /already/i.test(canRequestUpgrade({ proficiencyLevel: 'advanced' }).reason ?? ''), 'an Advanced user cannot ("already")');
     assert(!canRequestUpgrade({ proficiencyLevel: 'beginner', accountClosed: true }).ok, 'a closed account cannot');
+    assert(!canRequestUpgrade({ proficiencyLevel: 'beginner', role: 'employee' }).ok, 'an employee cannot request; an admin changes them');
 
     console.log('createUpgradeRequest');
     await seed('a@x.com'); await seed('closed@x.com', { accountClosed: true }); await seed('adv@x.com', { proficiencyLevel: 'advanced' });
