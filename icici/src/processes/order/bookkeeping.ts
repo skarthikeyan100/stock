@@ -106,7 +106,7 @@ type DrawdownBreachListener = (userId: string) => void;
 interface UserSettings {
     lossLimit: number;
     lotLimit?: number;
-    lotsPerTrade?: number; // lotCount mode: lots in one manual buy (default 1), never more than the lots still free under lotLimit
+    lotsPerTrade?: number; // lotCount mode: lots in one manual buy (default 1, at most 10); lotLimit still stops new buys once the day's lots reach it
     maxInvestment?: number;
     // Per-broker investment caps (BulkPcr `maxInvestmentByBroker`, keyed by canonical broker name). A broker without an entry uses maxInvestment.
     maxInvestmentByBroker?: Record<string, number>;
@@ -572,9 +572,7 @@ class OrderBookkeeping {
         if (ctx.investmentMode !== 'investmentAmount') {
             const perTrade = this.userSettingsCache.get(userId)?.lotsPerTrade ?? 1;
             if (!(perTrade > 1)) return lotSize;
-            const scope = this.limitScope(userId, broker);
-            const free = this.getUserLotLimit(userId) - this.getTradedLots(userId, scope) - this.pendingLots(userId, scope);
-            return lotSize * Math.max(1, Math.min(Math.floor(perTrade), Math.floor(free)));
+            return lotSize * Math.floor(perTrade);
         }
         if (!(price > 0)) {
             Log.log(`[order] manual buy sizing for ${userId} ${tsym}: no usable price (${price}) - falling back to one lot (${lotSize})`);

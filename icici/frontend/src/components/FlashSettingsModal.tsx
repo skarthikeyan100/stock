@@ -51,8 +51,7 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
       return Number.isFinite(n) && n > 0 ? n : undefined;
     };
     const lotCount = Number(lots);
-    const lotCap = user?.lotLimit ?? user?.lotCount;
-    if (!Number.isInteger(lotCount) || lotCount < 1 || (lotCap !== undefined && lotCount > lotCap)) { setError(`Number of lots must be a whole number from 1${lotCap !== undefined ? ` to ${lotCap}` : ''}.`); return; }
+    if (!Number.isInteger(lotCount) || lotCount < 1 || lotCount > 10) { setError('Number of lots must be a whole number from 1 to 10.'); return; }
     if (fixed) {
       setSaving(true); setError(null);
       try {
@@ -103,8 +102,8 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
         {(fixed || mode === 'lotCount') && (
           <Form.Group className="mb-3">
             <Form.Label className="fw-semibold">Number of lots</Form.Label>
-            <Form.Control type="number" min="1" step="1" max={user?.lotLimit ?? user?.lotCount} value={lots} onChange={(e) => setLots(e.target.value)} />
-            <Form.Text className="text-muted">Lots bought in each trade (a lot is 65 for NIFTY, 20 for SENSEX).{(user?.lotLimit ?? user?.lotCount) !== undefined ? ` Your admin limits you to ${user?.lotLimit ?? user?.lotCount} lots a day.` : ''}</Form.Text>
+            <Form.Control type="number" min="1" step="1" max={10} value={lots} onChange={(e) => setLots(e.target.value)} />
+            <Form.Text className="text-muted">Lots bought in each trade (a lot is 65 for NIFTY, 20 for SENSEX).{(user?.lotLimit ?? user?.lotCount) !== undefined ? ` Up to 10. No new trade starts once your day's lots reach the admin limit of ${user?.lotLimit ?? user?.lotCount}.` : ' Up to 10.'}</Form.Text>
           </Form.Group>
         )}
         <Form.Group className="mb-3">

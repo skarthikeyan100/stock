@@ -163,8 +163,7 @@ router.post('/users/:email/settings', requireSelfOrAdmin('email'), async functio
         if (lotCount !== undefined && !(Number.isInteger(lotCount) && lotCount > 0)) return bad('lotCount must be a positive integer');
         if (lotsPerTrade !== undefined) {
             if (!(Number.isInteger(lotsPerTrade) && lotsPerTrade > 0)) return bad('lotsPerTrade must be a positive integer');
-            const cap = lotCount ?? ((await getUser(email))?.lotLimit ?? 10);
-            if (lotsPerTrade > cap) return bad(`lotsPerTrade cannot be more than the lot limit (${cap}) set by an admin`);
+            if (lotsPerTrade > 10) return bad('lotsPerTrade cannot be more than 10');
         }
         if (investmentMode !== undefined && investmentMode !== 'lotCount' && investmentMode !== 'investmentAmount') return bad("investmentMode must be 'lotCount' or 'investmentAmount'");
         if (investmentAmount !== undefined && !(finite(investmentAmount) && investmentAmount > 0 && investmentAmount <= MAX_INVESTMENT_AMOUNT)) return bad(`investmentAmount must be a number in (0, ${MAX_INVESTMENT_AMOUNT}]`);
