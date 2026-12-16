@@ -34,6 +34,16 @@ This file is a snapshot of pending/in-progress work, kept current by hand (there
 - **Breeze cover order / GTT for `RecommendationStrategy`** (kept as-is for now: Breeze uses a resting target sell + a tick-driven stop in the strategy; kite = GTT, ant = in-app exitMonitor). Neither `breezeconnect` 1.0.29 nor 1.0.31 has a GTT method, so it needs a raw signed `POST https://api.icicidirect.com/breezeapi/api/v1/gttorder` (as `Breeze.cancelOrder` does with `generateHeaders`). Open API questions, answer with a live 1-lot test: `gtt_type: "cover_oco"` is a fresh order + target + stoploss legs (the entry becomes part of the GTT, so fill tracking changes - like ANT's bracket entry); no documented post-fill two-sell OCO; the modify sample says `"ocox"` but the table says `"cover_oco"`; all legs must be LIMIT. Then add `Breeze.placeGtt` and a breeze branch in `src/processes/order/attachProtection.ts` (or a Breeze bracket entry). Also in `open-review-items.md` #61.
 
 
+## 2026-12-16 carry-over
+
+- **`grid: true` is set on every SimpleContinuous variant block (7 blocks, all `enabled: false`); the grid code loads at the next `npm run processes`.** First live day 2026-12-17: watch the first grid level end to end (item 234 in `open-review-items.md`). Enable SimpleContinuous and AddOnStop for Kite and Breeze after login, sync and status.
+- **Kite NIFTY26D2225700PE:** 65 lots are held without a tracked sell (probable duplicate untracked sell, 12:32 timeout). Check the Kite order book before enabling; the tagged-sell fix (item 235) loads at the next start.
+- **Max-profit latch persistence** (item 236) is unverified.
+- **Prism book quote path for Breeze:** `prismBook.ts` is untracked; confirm the log shows `Breeze quote source ... prism ticks` more often than `ANT REST`.
+- **Uncommitted code from 2026-12-16** (`prismBook.ts`, AddOnStop add-leg fix, pending-price card, Breeze logging, Kite sell fix, grid) is in the working tree, not committed: commit by path when the user says so.
+- **Contract masters** are 15 days old; the monthly refresh is due.
+
+
 ## Live verification still pending (code is committed and `tsc`-clean)
 
 - **Prism option quote guard (2026-11-19):** `Prism.getStockOptionQuote` now rejects a GetQuotes reply whose `tsym` is not the requested contract (or lp outside its circuit band) with one retry, then throws; `_placeOrderWithForce` refuses a price above half the strike. Root cause of the 10:00 index-price orders (two NFO GetQuotes replies came back as the NIFTY index quote) is not visible in the log because the request token is redacted; after the next trading-process restart watch for `[Prism.getStockOptionQuote] attempt N rejected` to see how often the broker replies with the wrong instrument.
