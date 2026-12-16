@@ -26,7 +26,7 @@ async function main() {
     assert(resolveSource(new ContinuousStrategy('c-kite')) === 'ant', 'Continuous with broker: kite stays on the ANT feed');
     assert(resolveSource(new SupportResistanceStrategy('sr-breeze')) === 'ant', 'SupportResistance with broker: breeze subscribes on the ANT feed');
     assert(BROKER_TO_FEED_SOURCE.prism === 'ant', 'a Prism fill subscribes its token on the ANT feed (the data process has no prism feed)');
-    assert(resolveSource(new BulkPcrStrategy('other-breeze')) === 'breeze', 'a strategy without ANT-token legs still routes by broker');
+    assert(resolveSource(new BulkPcrStrategy('other-breeze')) === 'ant', 'a strategy without ANT-token legs routes by broker, and every broker is on the one exchange-token feed');
 
     console.log(process.exitCode === 1 ? 'SOME TESTS FAILED' : 'ALL TESTS PASSED');
     process.exit(process.exitCode ?? 0);

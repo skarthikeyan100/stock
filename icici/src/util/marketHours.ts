@@ -105,7 +105,7 @@ export const TRADING_WINDOW_LABEL =
 // isPastMarketClose() for the end boundary instead of a separately
 // duplicated constant, so the two can never drift apart - a strategy staying
 // enabled past the same 15:25 cutoff that already halts WS reconnect
-// attempts elsewhere (AntStream.ts, AntDataStream.ts, prism.ts) would be a
+// attempts elsewhere (AntStream.ts, prism.ts) would be a
 // real bug, not just an inconsistency.
 export function isWithinTradingWindow(now: Date = new Date()): boolean {
   const afterStart =

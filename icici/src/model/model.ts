@@ -257,7 +257,7 @@ export class OptionQuote {
 
 
     // Confirmed live 2026-09-18 against a real NFO exchange-quotes tick (via
-    // BreezeDataStream, stockToken "4.1!<token>" subscription): the LTP field
+    // the removed BreezeDataStream, stockToken "4.1!<token>" subscription): the LTP field
     // is literally named "last", not "ltp", and "symbol" echoes back the
     // exact "<exch>.<dataType>!<token>" string subscribed with - stripping the
     // prefix recovers the bare token matching Trade.token's format (the same
@@ -289,7 +289,7 @@ export class OptionQuote {
     static fromAnt(response): OptionQuote {
         const quote = new OptionQuote();
         // Depth feed updates ('df') are sparse - a message carrying a fresh
-        // tbq/tsq does not always also carry 'lp' (see AntDataStream's
+        // tbq/tsq does not always also carry 'lp' (see PrismDataStream's
         // relaxed depth-token guard). Leave ltp undefined rather than NaN
         // when absent, so a momentum-only tick doesn't masquerade as a real
         // price update.

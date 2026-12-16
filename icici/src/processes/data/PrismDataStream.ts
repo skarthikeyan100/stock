@@ -1,8 +1,5 @@
 import Log from '../../util/Log';
-import { isPastMarketClose } from '../../util/marketHours';
-import AntSession from '../../ant/AntSession';
-import AntWebSocket from '../../ant/AntWebSocket';
-import ANT from '../../ant/ANT';
+import CaptureFeed from '../../prism/CaptureFeed';
 import Mongo from '../../tools/mongo';
 import configService from '../../prism/ConfigService';
 import AntContractMaster from '../../ant/AntContractMaster';
@@ -10,15 +7,15 @@ import { FutVwapTracker } from '../../lib/futVwap';
 import { localDayKey } from '../../strategy/dayKey';
 import { FutQuote, NiftyQuote, OptionQuote, SensexQuote } from '../../model/model';
 import { DataStream } from './DataStream';
-import { getTickStore, fromAntTick } from './TickStore';
-import { RECONNECT_INITIAL_MS, nextReconnectDelayMs, describeConnectError, isAuthError } from './connectRetry';
+import { getTickStore, fromPrismTick } from './TickStore';
+import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, nextReconnectDelayMs, describeConnectError } from './connectRetry';
 
-// data process's own tick source. Adapted from src/ant/AntStream.ts: same ANT
-// session/websocket plumbing, but ticks go to stdout (writeTick) instead of
-// Monitor/Decision/myEmitter - this process has no dependency on any of those.
-class AntDataStream implements DataStream {
-    private static instance: AntDataStream;
-    private ws: AntWebSocket | null = null;
+// data process's only tick source: every tick (index, NIFTY future, options of every broker) comes from the Prism capture's local tick
+// socket (src/prism/CaptureFeed.ts). The raw Prism ticks carry the same fields as ANT's (Noren), so the ANT parsers are reused. ANT and
+// Breeze are used for orders and order notifications only. Needs no broker login: only the capture running and logged in to Prism.
+class PrismDataStream implements DataStream {
+    private static instance: PrismDataStream;
+    private ws: CaptureFeed | null = null;
     private connected = false;
     private reconnectTimer: NodeJS.Timeout | null = null;
     private reconnectDelayMs = RECONNECT_INITIAL_MS;
@@ -36,6 +33,14 @@ class AntDataStream implements DataStream {
     private readonly futVwap = new FutVwapTracker();
     private futTicks = 0;
     private firstFutTickLogged = false;
+    // No-tick alert: the NIFTY index ticks all session, so 10 s of silence between 09:15 and 15:30 means the capture or its Prism socket
+    // is down. Logged once a minute while it lasts. Nothing else (no feed switch, no polling).
+    private lastNiftyTickAt = 0;
+    private lastNoTickAlertAt = 0;
+    private readonly startedAt = Date.now();
+    private noTickTimer: NodeJS.Timeout | null = null;
+    private readonly NO_TICK_MS = 10_000;
+    private readonly NO_TICK_REPEAT_MS = 60_000;
     private futDay = '';
     private readonly FUT_SESSION_START_SEC = 9 * 3600 + 15 * 60; // 09:15 local (IST in production): the VWAP starts with the first tick of the session
     private firstFutTickAt = 0;
@@ -63,18 +68,33 @@ class AntDataStream implements DataStream {
     // momentum-checked).
     private dynamicDepthTokens: Map<string, 'NFO' | 'BFO'> = new Map();
 
-    constructor(private writeTick: (tick: any) => void) {}
+    constructor(private writeTick: (tick: any) => void) {
+        this.noTickTimer = setInterval(() => this.checkNiftySilence(Date.now()), 5000);
+        this.noTickTimer.unref();
+    }
 
-    static getInstance(writeTick: (tick: any) => void): AntDataStream {
-        if (!AntDataStream.instance) {
-            AntDataStream.instance = new AntDataStream(writeTick);
+    // Public for the test: alerts when the market is open (09:15-15:30 local, IST in production) and no NIFTY tick came for NO_TICK_MS.
+    checkNiftySilence(now: number): void {
+        const d = new Date(now);
+        const minutes = d.getHours() * 60 + d.getMinutes();
+        if (d.getDay() === 0 || d.getDay() === 6 || minutes < 9 * 60 + 15 || minutes >= 15 * 60 + 30) return;
+        const open = new Date(now); open.setHours(9, 15, 0, 0);
+        const since = Math.max(this.lastNiftyTickAt, this.startedAt, open.getTime());
+        if (now - since < this.NO_TICK_MS || now - this.lastNoTickAlertAt < this.NO_TICK_REPEAT_MS) return;
+        this.lastNoTickAlertAt = now;
+        Log.log(`[PrismDataStream] ALERT: no NIFTY tick for ${Math.round((now - since) / 1000)}s during market hours (capture ${this.connected ? 'connected' : 'NOT connected'}) - check the Prism capture (~/later/data) and its Prism login`);
+    }
+
+    static getInstance(writeTick: (tick: any) => void): PrismDataStream {
+        if (!PrismDataStream.instance) {
+            PrismDataStream.instance = new PrismDataStream(writeTick);
         }
-        return AntDataStream.instance;
+        return PrismDataStream.instance;
     }
 
     async connect(): Promise<void> {
         if (this.connected) {
-            Log.log('[AntDataStream] Already connected');
+            Log.log('[PrismDataStream] Already connected');
             return;
         }
         // In-flight guard: concurrent callers share one attempt.
@@ -87,14 +107,7 @@ class AntDataStream implements DataStream {
 
     private async doConnect(): Promise<void> {
         this.manualDisconnect = false;
-        Log.log('[AntDataStream] Connecting to ANT streaming...');
-        const session = AntSession.getInstance();
-        const sessionId = await session.getSessionId();
-        await session.prepareWsSession(sessionId);
-        const susertoken = session.getSusertoken(sessionId);
-        const ant = ANT.getInstance();
-        const userId = ant.getUserId();
-        if (!userId) throw new Error('userId not available');
+        Log.log('[PrismDataStream] Connecting to the Prism capture tick socket...');
 
         // Drop any previous socket first so its late 'close' cannot schedule a duplicate reconnect.
         if (this.ws) {
@@ -103,11 +116,11 @@ class AntDataStream implements DataStream {
             try { old.close(); } catch (e) { /* already closed */ }
         }
 
-        const ws = new AntWebSocket();
+        const ws = new CaptureFeed();
         // Handlers are bound to THIS socket; events from a superseded socket are ignored.
         ws.on('open', () => {
             if (this.ws !== ws) return;
-            Log.log('[AntDataStream] WebSocket open, subscribing to always-on instruments...');
+            Log.log('[PrismDataStream] Capture socket open, subscribing to always-on instruments...');
             const fixedKeys = this.ALWAYS_ON.map((i) => `${i.exch}|${i.token}`);
             const futKey = this.resolveFuture();
             if (futKey) fixedKeys.push(futKey);
@@ -120,31 +133,29 @@ class AntDataStream implements DataStream {
 
         ws.on('quote', (_event, data) => {
             if (this.ws !== ws) return;
+            if (!this.wanted(data)) return;
             this.storeOptionTick(data);
             this.persistQuote(data);
             this.emitTick(data);
         });
 
         ws.on('error', (_event, error) => {
-            Log.log('[AntDataStream] WebSocket error:', error);
+            if (this.connected) Log.log('[PrismDataStream] Capture socket error:', error?.message ?? error); // a failed connect attempt is logged by its own failure line
         });
 
         ws.on('close', () => {
             if (this.ws !== ws) return; // superseded/manually closed socket
-            Log.log('[AntDataStream] WebSocket closed');
+            Log.log('[PrismDataStream] Capture socket closed');
             this.ws = null;
             this.connected = false;
             if (this.manualDisconnect) return;
-            if (isPastMarketClose()) {
-                Log.log('[AntDataStream] Past market close - not reconnecting');
-                return;
-            }
+            // Retried at any hour, also after the close: the capture is local and may restart overnight. The backoff caps at a minute.
             this.scheduleReconnect();
         });
 
         this.ws = ws;
         try {
-            await ws.connect({ susertoken, actid: userId + '_API', uid: userId + '_API' });
+            await ws.connect();
         } catch (e) {
             if (this.ws === ws) this.ws = null;
             try { ws.close(); } catch (_) { /* ignore */ }
@@ -155,62 +166,55 @@ class AntDataStream implements DataStream {
         this.connected = true;
         this.connectedAt = Date.now(); // the backoff resets only once the socket has stayed up (see scheduleReconnect), so connect-then-drop flapping backs off
         this.connectFailures = 0;
-        Log.log('[AntDataStream] Connected and streaming');
+        Log.log('[PrismDataStream] Connected and streaming');
     }
 
-    // Startup entry point (dataProcess): one connect attempt. A failure for want of a login is only logged - no retry, the login's
-    // 'reconnect' command connects the feed. Any other failure hands over to the SAME bounded backoff as a dropped socket
-    // (it used to log "will retry" and never retry: a 500 from createWsSess at start left the feed dead until a manual /ant/connect).
+    // Startup entry point (dataProcess): one connect attempt; a failure hands over to the same bounded backoff as a dropped socket
+    // (the capture may simply not be up yet).
     async connectWithRetry(): Promise<void> {
         try {
             await this.connect();
         } catch (e) {
-            if (isAuthError(e)) Log.log(`[AntDataStream] Connect failed at startup: ${describeConnectError(e)} - not retrying, connects on login`);
-            else this.onConnectFailed(e);
+            this.onConnectFailed(e);
             throw e; // the caller only logs it
         }
     }
 
-    // Every failed connect (initial, scheduled or manual) lands here: one log line per failure, then the next attempt is scheduled
-    // unless the feed was stopped on purpose or the market is closed. The delay doubles up to a cap (a login-needed failure backs off
-    // much slower, see connectRetry.ts).
+    // Every failed connect (initial, scheduled or manual) lands here: the next attempt is scheduled unless the feed was stopped on purpose
+    // (never stopped by the clock). The delay doubles up to a minute; once at the cap, only every 10th failure is logged (no log storm
+    // while the capture is down overnight).
     private onConnectFailed(e: unknown): void {
         if (this.manualDisconnect) return;
         this.connectFailures++;
-        if (isPastMarketClose()) {
-            Log.log(`[AntDataStream] Connect failed (${describeConnectError(e)}) - past market close, not retrying`);
-            return;
-        }
         if (this.reconnectTimer) return; // an attempt is already scheduled
         const delay = this.reconnectDelayMs;
-        Log.log(`[AntDataStream] Connect failed (attempt ${this.connectFailures}): ${describeConnectError(e)} - retrying in ${Math.round(delay / 1000)}s`);
+        if (delay < RECONNECT_MAX_MS || this.connectFailures % 10 === 0) {
+            Log.log(`[PrismDataStream] Connect failed (attempt ${this.connectFailures}): ${describeConnectError(e)} - retrying in ${Math.round(delay / 1000)}s`);
+        }
         this.reconnectDelayMs = nextReconnectDelayMs(delay, e);
         this.armReconnectTimer(delay);
     }
 
-    // Auto-reconnect after a dropped socket (exponential backoff). Manual reconnect ('reconnect' command, /ant/connect) still works
-    // via reconnect() below.
+    // Auto-reconnect after a dropped socket (exponential backoff). A manual 'reconnect' command still works via reconnect() below.
     private scheduleReconnect(): void {
         if (this.reconnectTimer) return;
         if (this.connectedAt && Date.now() - this.connectedAt >= 60_000) this.reconnectDelayMs = RECONNECT_INITIAL_MS; // it was stable: start the backoff over
         this.connectedAt = 0;
         const delay = this.reconnectDelayMs;
         this.reconnectDelayMs = nextReconnectDelayMs(delay, undefined);
-        Log.log(`[AntDataStream] Reconnecting in ${delay}ms...`);
+        Log.log(`[PrismDataStream] Reconnecting in ${delay}ms...`);
         this.armReconnectTimer(delay);
     }
 
     private armReconnectTimer(delayMs: number): void {
         this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
-            // A login done meanwhile writes the session file from another process: pick it up (cheap file read, no broker call).
-            try { ANT.getInstance().reloadSession(); } catch (e) { /* keep the in-memory session */ }
             this.connect().catch((e) => this.onConnectFailed(e));
         }, delayMs);
     }
 
     // Forces a fresh connection even if one is already considered active -
-    // mirrors the old /ant/connect route's semantics (idempotent-ish manual trigger).
+    // the 'reconnect' command's semantics (idempotent-ish manual trigger).
     // A connect already in flight is joined, not repeated: if it succeeds that is the fresh connection.
     async reconnect(): Promise<void> {
         if (this.reconnectTimer) {
@@ -318,10 +322,24 @@ class AntDataStream implements DataStream {
         }
     }
 
+    // The capture sends every contract it ticks to every client, as a touchline update (tk/tf) and, for contracts anyone asked depth of, a
+    // depth update (dk/df) of the same tick. ANT sent only what this process subscribed: touchline updates for the index, SENSEX, the
+    // future and the option tokens, depth updates for the depth tokens. The same filter here keeps one tick per update.
+    private wanted(data: any): boolean {
+        // The exchange is part of the identity: the capture serves NSE, BSE, NFO and BFO, whose token numbers can coincide.
+        const tk = String(data?.tk);
+        if (data?.t === 'dk' || data?.t === 'df') return this.dynamicDepthTokens.get(tk) === data.e;
+        if (tk === this.INDEX_TOKEN) return data.e === 'NSE';
+        if (tk === this.SENSEX_TOKEN) return data.e === 'BSE';
+        if (tk === this.futToken) return data.e === 'NFO';
+        return this.dynamicOptionTokens.get(tk) === data.e;
+    }
+
     private emitTick(data: any): void {
+        if (data.tk === this.INDEX_TOKEN) this.lastNiftyTickAt = Date.now();
         if (this.futToken && data.tk === this.futToken) {
             // A future update can carry only v/ap (no lp): it still moves the VWAP, so the usual "no lp, nothing new" guard is skipped for it.
-            try { this.onFutTick(data); } catch (e) { Log.log('[AntDataStream] fut tick failed:', e); }
+            try { this.onFutTick(data); } catch (e) { Log.log('[PrismDataStream] fut tick failed:', e); }
             return;
         }
         // Depth feed updates ('df') are sparse - a tick carrying a fresh
@@ -340,7 +358,7 @@ class AntDataStream implements DataStream {
                 this.writeTick({ type: 'option', quote: OptionQuote.fromAnt(data) });
             }
         } catch (e) {
-            Log.log('[AntDataStream] emitTick failed:', e);
+            Log.log('[PrismDataStream] emitTick failed:', e);
         }
     }
 
@@ -350,7 +368,7 @@ class AntDataStream implements DataStream {
         try {
             const exch = this.dynamicOptionTokens.get(data.tk) ?? this.dynamicDepthTokens.get(data.tk);
             if (!exch) return;
-            getTickStore().record(fromAntTick(data, exch, Date.now()));
+            getTickStore().record(fromPrismTick(data, exch, Date.now()));
         } catch (e) { /* the tick history never affects the feed */ }
     }
 
@@ -365,7 +383,7 @@ class AntDataStream implements DataStream {
                 Mongo.getInstance()?.tryInsert(OptionQuote.fromAnt(data));
             }
         } catch (e) {
-            Log.log('[AntDataStream] Mongo insert failed:', e);
+            Log.log('[PrismDataStream] Mongo insert failed:', e);
         }
     }
 
@@ -411,4 +429,4 @@ class AntDataStream implements DataStream {
     }
 }
 
-export default AntDataStream;
+export default PrismDataStream;

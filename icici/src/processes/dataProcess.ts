@@ -1,35 +1,25 @@
 // This host is dual-stack; Node's Happy-Eyeballs connection logic prefers
 // IPv6 when both are available, which bypasses AliceBlue/ANT's IPv4-only
-// allowlist for a3.aliceblueonline.com - AntDataStream.connect() ->
-// AntSession.prepareWsSession()'s createWsSess call hits that same host to
-// set up the tick WebSocket's session, so this process needs the override
-// too (see kiteDns.ts's comment for the full root-cause writeup and why this
-// is scoped to specific hostnames rather than forced process-wide).
+// allowlist for a3.aliceblueonline.com. The tick feed no longer calls ANT (ticks come from the local Prism capture socket), but the override
+// stays so any ANT call made from this process (e.g. the contract master) keeps working (see kiteDns.ts's comment for the root cause and
+// why this is scoped to specific hostnames rather than forced process-wide).
 import '../util/tz'; // pin TZ=Asia/Kolkata before any other module reads the clock
 import { installIpv4OnlyHostOverride } from './order/kiteDns';
 installIpv4OnlyHostOverride();
 
 import Log from '../util/Log';
 import Mongo from '../tools/mongo';
-import AntDataStream from './data/AntDataStream';
-import BreezeDataStream from './data/BreezeDataStream';
+import PrismDataStream from './data/PrismDataStream';
 import { DataStream } from './data/DataStream';
-import ANT from '../ant/ANT';
-import Breeze from '../breeze/Breeze';
 import { DataServer } from './data/DataServer';
 import { getTickStore } from './data/TickStore';
-import { PrismSubscribe } from './data/PrismSubscribe';
 import { FeedSource, DEFAULT_FEED_SOURCE } from '../ipc/feedSource';
 
-// Entry point for the `data` process. Owns every broker connection actually
-// used for ticks - one DataStream per FeedSource (see src/ipc/feedSource.ts),
-// registry-dispatched so adding a new source (e.g. Prism) is a new map entry,
-// not a rewrite of this dispatch logic. NIFTY + SENSEX are always subscribed
-// on ANT's connect only (index ticks stay ANT-sourced regardless of which
-// broker executes a trade - see the Breeze WS integration plan's scope note);
-// options are subscribed/unsubscribed on demand by `trading` and `frontend`
-// over the data Unix socket (src/ipc/dataProtocol.ts, DataServer). Ticks go
-// out on that same socket as newline-delimited JSON to every connected client.
+// Entry point for the `data` process. Its only tick source is the Prism capture's local tick socket (PrismDataStream); ANT and Breeze do
+// orders and order notifications only. The one stream serves the 'ant' FeedSource (the label now just means "exchange-token feed": Kite,
+// ANT, Breeze, Prism and paper all use the same exchange tokens, see src/ipc/feedSource.ts). NIFTY + SENSEX + the NIFTY future are always
+// subscribed; options are subscribed/unsubscribed on demand by `trading` and `frontend` over the data Unix socket
+// (src/ipc/dataProtocol.ts, DataServer). Ticks go out on that same socket as newline-delimited JSON to every connected client.
 
 async function main() {
     await Mongo.init().catch((e) => Log.log('[data] Mongo.init failed (continuing without persistence):', e));
@@ -37,15 +27,7 @@ async function main() {
     // Ticks are broadcast to every connected client (the server is created below, before any stream connects).
     let server: DataServer;
     const streams: Partial<Record<FeedSource, DataStream>> = {
-        ant: AntDataStream.getInstance((tick) => server.broadcast(tick)),
-        breeze: BreezeDataStream.getInstance((tick) => server.broadcast(tick)),
-    };
-    const reloadSessionFns: Partial<Record<FeedSource, () => void>> = {
-        // Re-read the session file first - the singleton's in-memory session may
-        // be stale (e.g. empty, from a startup attempt before login) since a
-        // fresh OAuth login writes the file from the frontend process instead.
-        ant: () => ANT.getInstance().reloadSession(),
-        breeze: () => Breeze.getInstance().reloadSession(),
+        ant: PrismDataStream.getInstance((tick) => server.broadcast(tick)),
     };
 
     const withStream = (source: string | undefined, op: (stream: DataStream, source: FeedSource) => void): void => {
@@ -57,8 +39,6 @@ async function main() {
         }
         op(stream, feed);
     };
-    // Every subscribed contract is also recorded by the Prism capture (~/later/data). Requests only: ticks still come from the streams above.
-    const prismCapture = new PrismSubscribe();
     // The exchange ('NFO'/'BFO') comes from DataLink callers (tokenRouter / exitMonitor); each DataStream defaults to 'NFO' when omitted.
     server = new DataServer({
         subscribe: (kind, token, source, exchange) => {
@@ -67,7 +47,6 @@ async function main() {
                 else if (stream.subscribeOptionDepth) stream.subscribeOptionDepth(token, exchange);
                 else Log.log(`[data] subscribeDepth: ${feed} stream does not support depth mode`);
             });
-            try { prismCapture.subscribe(token, exchange); } catch (e) { /* recording only, never the feed */ }
         },
         unsubscribe: (kind, token, source, exchange) => withStream(source, (stream, feed) => {
             if (kind === 'subscribe') stream.unsubscribeOption(token, exchange);
@@ -77,7 +56,6 @@ async function main() {
         other: (cmd) => {
             if (cmd.cmd === 'reconnect') {
                 withStream(cmd.source, (stream, feed) => {
-                    reloadSessionFns[feed]?.();
                     stream.reconnect().catch((e) => Log.log(`[data] Manual reconnect (${feed}) failed:`, e));
                 });
             } else {
@@ -86,7 +64,6 @@ async function main() {
         },
     });
     server.start();
-    prismCapture.start();
     // Tick history of option contracts (settings.storeTicks): starts its own flush timer; Mongo may still be down (retried, never fatal).
     getTickStore().start();
     process.on('SIGTERM', () => {
@@ -96,20 +73,15 @@ async function main() {
         getTickStore().stop().then(done, done);
     });
 
-    // Not fatal if any of these fail (e.g. no session yet for that broker -
-    // `data` typically starts before login completes): the command server
-    // above is already listening, so a later 'reconnect' (from
-    // /ant/callback, /breeze/callback, /ant/connect, etc. once authorized)
-    // still reaches a live process instead of one that already exited. A
-    // same-day session already on disk connects here immediately, same as
-    // before.
+    // Not fatal if it fails (e.g. the capture is not up yet): the command server above is already listening, and the stream retries with a
+    // bounded backoff (also after the market close).
     for (const [source, stream] of Object.entries(streams)) {
         stream!
             .connectWithRetry()
             .then(() => Log.log(`[data] ${source} stream ready`))
-            .catch((e) => Log.log(`[data] Initial ${source} connect failed (not retried without a login; other failures retry with backoff):`, e?.message ?? e));
+            .catch((e) => Log.log(`[data] Initial ${source} connect failed (retrying with backoff):`, e?.message ?? e));
     }
-    Log.log('[data] Ready - NIFTY/SENSEX always subscribed (ANT), streaming on the data socket.');
+    Log.log('[data] Ready - NIFTY/SENSEX always subscribed (Prism capture), streaming on the data socket.');
 }
 
 main().catch((e) => {

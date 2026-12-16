@@ -20,7 +20,7 @@ const orderClient = OrderClient.getInstance();
 const strategiesClient = StrategiesClient.getInstance();
 
 // ============================== ANT connect / raw stream ==============================
-// `data` auto-connects and auto-reconnects on its own now (see AntDataStream's
+// `data` auto-connects and auto-reconnects on its own now (see PrismDataStream's
 // backoff logic), so /ant/connect is a manual trigger for parity rather than
 // the only way to get connected - it sends a reconnect command to `data` over its socket.
 router.post('/ant/connect', requireAdmin, async function (req, res) {
@@ -263,7 +263,7 @@ router.get('/demo/subscribe', async function (req, res) {
 // Demo mode: resolves the ATM NIFTY CE/PE contract for the Up/Down flash-trade
 // buttons using the ANT-native contract master + the ANT-sourced live NIFTY
 // LTP already cached in `lastNiftyQuote` - deliberately NOT the Shoonya-based
-// /search (that returns a Kite instrument token, which AntDataStream can't
+// /search (that returns a Kite instrument token, which PrismDataStream can't
 // subscribe: see the "must never be stored as trade.token" warning in
 // AntContractMaster.ts).
 router.get('/demo/resolve', async function (req, res) {

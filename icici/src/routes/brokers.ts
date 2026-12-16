@@ -28,7 +28,7 @@ const orderClient = OrderClient.getInstance();
 // reconnect its stream once a session exists.
 interface BrokerRoute {
     callbackParams(req: express.Request): CallbackParams;
-    // Sent to `data` once a session exists so it (re)connects its stream; absent when `data` has no stream for this broker.
+    // Sent to `data` once a session exists so it (re)connects its stream. No broker has one now: `data` streams from the Prism capture, not from a broker login.
     reconnectCmd?: { cmd: 'reconnect'; source?: string };
 }
 
@@ -41,8 +41,6 @@ const BROKER_ROUTES: Record<BrokerName, BrokerRoute> = {
     },
     ant: {
         callbackParams: (req) => ({ authCode: req.query.authCode as string, userId: req.query.userId as string }),
-        // `data` typically started before this login completed and may not be connected yet.
-        reconnectCmd: { cmd: 'reconnect' },
     },
     kite: {
         callbackParams: (req) => ({ requestToken: req.query.request_token as string }),
@@ -56,8 +54,6 @@ const BROKER_ROUTES: Record<BrokerName, BrokerRoute> = {
             if (!apiSession) Log.log('Missing API_Session in Breeze callback', { queryKeys: Object.keys(req.query ?? {}), bodyKeys: Object.keys(req.body ?? {}) });
             return { apiSession };
         },
-        // Without this a Breeze login completing after `data` already started leaves BreezeDataStream stuck until a restart.
-        reconnectCmd: { cmd: 'reconnect', source: 'breeze' },
     },
 };
 

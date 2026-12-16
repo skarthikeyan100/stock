@@ -18,7 +18,7 @@ const PREPARE_RETRY_MS = 30_000;
 const LOG_EVERY_MS = 60_000;
 const NEGATIVE_CACHE_MS = 60_000;
 
-export type TickSource = 'ant' | 'breeze';
+export type TickSource = 'ant' | 'breeze' | 'prism';
 export interface RawOptionTick {
     src: TickSource;
     exch: string;
@@ -55,6 +55,12 @@ export function fromAntTick(d: any, exch: string, t: number): RawOptionTick | nu
     const ltp = num(d.lp), bp = num(d.bp1), sp = num(d.sp1);
     if (ltp === undefined && bp === undefined && sp === undefined) return null; // a depth update with neither a price nor a bid/ask for the contract
     return { src: 'ant', exch, tk: String(d.tk), t, ltp, v: num(d.v), ap: num(d.ap), bp, sp, bq: num(d.bq1 ?? d.bs1), sq: num(d.sq1 ?? d.ss1), tbq: num(d.tbq), tsq: num(d.tsq), oi: num(d.oi), ft: d.ft };
+}
+
+// Prism (capture socket) tick: the same Noren fields as ANT's, source 'prism'; resolved through the ANT contract master (same exchange tokens).
+export function fromPrismTick(d: any, exch: string, t: number): RawOptionTick | null {
+    const r = fromAntTick(d, exch, t);
+    return r ? { ...r, src: 'prism' } : null;
 }
 
 // Breeze exchange-quotes tick (symbol "4.1!<token>").
@@ -240,9 +246,9 @@ export function getTickStore(): TickStore {
     return instance;
 }
 
-// A token is an option when the contract master lists it as CE/PE. ANT: AntContractMaster (NFO/BFO json); Breeze: its Security Master.
+// A token is an option when the contract master lists it as CE/PE. ANT and Prism: AntContractMaster (NFO/BFO json); Breeze: its Security Master.
 async function productionResolve(src: TickSource, _exch: string, token: string): Promise<Resolution> {
-    if (src === 'ant') {
+    if (src === 'ant' || src === 'prism') {
         const AntContractMaster = require('../../ant/AntContractMaster').default;
         const r = AntContractMaster.getInstance().findByToken(token);
         if (!r) return { kind: 'unknown' };
