@@ -37,12 +37,16 @@ This file is a snapshot of pending/in-progress work, kept current by hand (there
 ## 2026-12-16 carry-over
 
 - **`grid: true` is set on every SimpleContinuous variant block (7 blocks, all `enabled: false`); the grid code loads at the next `npm run processes`.** First live day 2026-12-17: watch the first grid level end to end (item 234 in `open-review-items.md`). Enable SimpleContinuous and AddOnStop for Kite and Breeze after login, sync and status.
-- **Kite NIFTY26D2225700PE:** 65 lots are held without a tracked sell (probable duplicate untracked sell, 12:32 timeout). Check the Kite order book before enabling; the tagged-sell fix (item 235) loads at the next start.
 - **Max-profit latch persistence** (item 236) is unverified.
 - **Prism book quote path for Breeze:** `prismBook.ts` is untracked; confirm the log shows `Breeze quote source ... prism ticks` more often than `ANT REST`.
 - **Uncommitted code from 2026-12-16** (`prismBook.ts`, AddOnStop add-leg fix, pending-price card, Breeze logging, Kite sell fix, grid) is in the working tree, not committed: commit by path when the user says so.
-- **Contract masters** are 15 days old; the monthly refresh is due.
 
+
+## 2026-12-17 carry-over
+
+- **Resting target sell at buy fill for web buys** (Kite and Breeze, item 240): user's main concern, awaiting the go-ahead.
+- **Tomorrow:** all strategies are disabled; after login, sync and status enable SimpleContinuous and DoubledSimpleContinuous on kite and breeze if wanted (initialQuantity 65, target 10, stop 10, completeStop 50).
+- **Uncommitted:** today's fixes (cost basis, overnight carry, SENSEX change, Kite exit speed, scripts, trader.md commands) are in the working tree with earlier uncommitted work; commit by path when the user asks.
 
 ## Live verification still pending (code is committed and `tsc`-clean)
 
