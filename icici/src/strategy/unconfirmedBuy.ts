@@ -1,6 +1,6 @@
 import OrderClient from '../processes/strategies/OrderClient';
 import type { BrokerName } from '../util/brokerName';
-import { BUY_FILL_WAIT, BUY_ORDER_OVERHEAD_MS } from '../util/fillWait';
+import { BUY_FILL_WAIT, BUY_ORDER_OVERHEAD_MS, HEDGE_BUY_FILL_WAIT } from '../util/fillWait';
 import Log from '../util/Log';
 
 // A buy waits up to BUY_FILL_WAIT for its fill. The tick handler that placed it must not: one strategy's ticks are handled one after another
@@ -24,8 +24,9 @@ export async function holdTickBriefly(work: Promise<unknown>, tag: string): Prom
 
 // A buy recorded as in flight by a process that stopped in the middle of its wait: true while it still rests inside that wait. It is left alone
 // until then (the order process cancels it when the wait is over) and settled from the broker afterwards.
-export async function buyStillWaiting(userId: string, broker: BrokerName, tradingSymbol: string, recordedAt: number): Promise<boolean> {
-    if (Date.now() >= recordedAt + BUY_FILL_WAIT.ms + BUY_ORDER_OVERHEAD_MS) return false;
+// `hedge`: a hedge / add buy of the SimpleContinuous family: two waits of HEDGE_BUY_FILL_WAIT (the limit, then the market buy), not one BUY_FILL_WAIT.
+export async function buyStillWaiting(userId: string, broker: BrokerName, tradingSymbol: string, recordedAt: number, hedge = false): Promise<boolean> {
+    if (Date.now() >= recordedAt + (hedge ? 2 * HEDGE_BUY_FILL_WAIT.ms : BUY_FILL_WAIT.ms) + BUY_ORDER_OVERHEAD_MS) return false;
     return (await OrderClient.getInstance().getPendingBuys(userId, broker, tradingSymbol)).length > 0;
 }
 

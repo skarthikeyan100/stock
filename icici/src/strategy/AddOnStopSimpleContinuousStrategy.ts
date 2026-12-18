@@ -6,15 +6,17 @@ import { isInsufficientFunds } from './insufficientFunds';
 import { isOverBudget } from '../util/buyBudget';
 import { CarriedInput } from './dayRollover';
 import { INDEX_LOT_SIZE } from '../constants';
-import { Right,SimpleLeg,State,opposite } from './ContinuousHedgeBase';
+import { SimpleLeg,State,opposite } from './ContinuousHedgeBase';
 import SimpleContinuousStrategy from './SimpleContinuousStrategy';
 
 // AddOnStopSimpleContinuousStrategy: SimpleContinuousStrategy with ONE addition (2026-12-15, user's rule), everything else inherited unchanged:
-//   When an open leg falls to entry - stop and the OPPOSITE leg already exists (so SimpleContinuousStrategy would buy nothing), `initialQuantity` more of that
-//   opposite leg's own contract is bought and added to it (CE 65 -> 130). With no opposite leg the normal hedge is bought, as before.
-//   ONE ADD PER STEP (alternation): a stop that was served is not served again until the OTHER leg's stop has been served. The hedge buy that a leg's stop causes
-//   counts as that leg's step, so after "CE stop -> PE bought" the next add comes from PE's stop (-> CE +65), then from CE's (-> PE +65), and so on. A leg
-//   fluctuating around its stop (95 <-> 85) buys once. `state.lastAddTrigger` is the right whose stop was served last, `state.addSteps` counts the adds.
+//   Every `stop` points an open leg falls below its entry is one STEP of that leg (step n = price at or below entry - n * stop). While the OPPOSITE leg is open,
+//   each step buys `initialQuantity` more of that opposite leg's own contract and adds it to it (CE 65 -> 130): a PE that falls 50 points with a CE hedge gets 5 adds
+//   (2026-12-18, user's rule; the earlier alternation between the two legs gave a falling leg one hedge and never an add). With no opposite leg the normal hedge is
+//   bought, as before, and it counts as the leg's steps so far (a hedge at step 1 is step 1, the next add is step 2). Steps are per leg (`leg.addServed`, persisted):
+//   a served step is never served again (a price fluctuating around a step buys once), a price that jumps several steps is caught up one add per tick, and a new leg of
+//   the same side starts at 0. An added leg (see below) is not a trigger. A leg saved without `addServed` takes the step it is at on its first tick as served (no
+//   adds for what happened before). `state.addSteps` counts the adds; `state.lastAddTrigger` is no longer used.
 //   SEPARATE ORDER (2026-12-16): the added lots are NOT blended into the opposite leg: they are a new leg of the same contract (`added`, `ended`: no hedge or
 //   follow-up of its own) with its own entry, target (entry + target), stop (completeStop from its own entry) and resting sell; the existing leg keeps its own.
 //   Fills of the shared contract are matched to the leg whose resting sell is at the fill's price (legOfSellFill).
@@ -22,12 +24,17 @@ import SimpleContinuousStrategy from './SimpleContinuousStrategy';
 //   later. An add is skipped for a leg whose profit is locked (lockPrice). A refused-for-funds add is reported and not retried.
 //   An add whose outcome is unconfirmed is recorded (`state.pendingAdd`, persisted) and settled against the broker: nothing bought -> the step is given back and
 //   the add is retried; bought -> booked as an add. Every buy of the strategy waits meanwhile (buysBlocked).
-//   `grid: true` only prices the buys (the add and the hedge): the limit is the grid price of ContinuousHedgeBase (header grid in SimpleContinuousStrategy); it never adds a buy.
+//   `grid: true` prices only the HEDGE buy (grid price of ContinuousHedgeBase, header grid in SimpleContinuousStrategy). The ADD never uses the grid (2026-12-18): the grid level is
+//   at or below the market, so the add rested for a dip, timed out unfilled and the step was never bought; the add is bought at the normal order price (best bid) at the stop.
+//   The add waits 30 s (HEDGE_BUY_FILL_WAIT), not 300 s; unfilled it is cancelled and the same quantity is bought at the market (2026-12-18), so the step is not given back (header 9 of SimpleContinuousStrategy).
 //   `trailPoints` (trailing exit instead of the resting sell) is the shared rule of ContinuousHedgeBase, see TrailExit.ts.
 // Config type: AddOnStopSimpleContinuousStrategy (keys as SimpleContinuousStrategy). Its state file is .AddOnStopSimpleContinuousStrategy.<userId>.json.
 export default class AddOnStopSimpleContinuousStrategy extends SimpleContinuousStrategy {
 
     name = 'AddOnStopSimpleContinuousStrategy';
+
+    // The add buy waits HEDGE_BUY_FILL_WAIT (30 s) and is then bought at the market (hedgeMarket); AveragingStrategy's own add buy keeps the 300 s wait.
+    protected addBuysAtMarket(): boolean { return true; }
 
     protected adding = new Set<string>(); // ids of the open legs an add buy is in flight for
     protected nextAddTry = 0; // an add that was not placed is tried again after this time (ms)
@@ -41,14 +48,25 @@ export default class AddOnStopSimpleContinuousStrategy extends SimpleContinuousS
     }
 
 
+    // Steps of the fall of `leg` reached at `ltp` (0 = above entry - stop).
+    protected stepOf(leg: SimpleLeg, ltp: number): number {
+        const g = this.stopGap();
+        return g > 0 ? Math.max(0, Math.floor((leg.entry - ltp) / g + 1e-9)) : 0;
+    }
+
+
     protected async legTick(leg: SimpleLeg, ltp: number): Promise<void> {
-        if (leg.status === 'open' && ltp <= leg.entry - this.stopGap() && this.needsHedge(leg) && this.state.lastAddTrigger !== leg.right) {
-            // This leg's stop is served by the hedge the inherited path buys now: it is this leg's step.
-            this.state.lastAddTrigger = leg.right;
-            this.save();
+        if (leg.status === 'open' && !leg.added) {
+            const step = this.stepOf(leg, ltp);
+            if (leg.addServed === undefined) { leg.addServed = step; this.save(); } // saved before this field: what happened earlier is not added now
+            else if (step >= 1 && this.needsHedge(leg) && leg.addServed < step) {
+                // The hedge the inherited path buys now covers the steps down to here.
+                leg.addServed = step;
+                this.save();
+            }
         }
         await super.legTick(leg, ltp);
-        if (leg.status === 'open' && ltp <= leg.entry - this.stopGap()) await this.maybeAdd(leg, ltp);
+        if (leg.status === 'open' && !leg.added && this.stepOf(leg, ltp) > (leg.addServed ?? 0)) await this.maybeAdd(leg, ltp);
     }
 
 
@@ -60,7 +78,6 @@ export default class AddOnStopSimpleContinuousStrategy extends SimpleContinuousS
     // The hedge buys and the adds of a leg may not run together: an add waits while this leg's hedge is in flight.
     protected addAllowed(trigger: SimpleLeg, open: SimpleLeg): boolean {
         if (!this.enabled || this.isStopped() || this.manualReview || this.buysBlocked()) return false;
-        if (this.state.lastAddTrigger === trigger.right) return false; // this stop was already served
         if (Date.now() < this.nextAddTry) return false;
         if (this.adding.size > 0 || this.hedging.has(trigger.id) || this.hedging.has(open.id) || this.pendingSides.has(open.right)) return false;
         if (this.busy.has(open.id) || this.settling.has(open.id) || this.exits.awaiting(open) || this.exits.awaiting(trigger)) return false;
@@ -70,7 +87,8 @@ export default class AddOnStopSimpleContinuousStrategy extends SimpleContinuousS
 
 
     protected async maybeAdd(trigger: SimpleLeg, ltp: number): Promise<void> {
-        const open = this.openLegs().find((l) => l.right === opposite(trigger.right));
+        const opp = this.openLegs().filter((l) => l.right === opposite(trigger.right));
+        const open = opp.find((l) => !l.added) ?? opp[0];
         if (!open || !this.addAllowed(trigger, open)) return;
         if (!this.brokerRetry.due(`add:${open.id}`)) return;
         await holdTickBriefly(this.runAdd(trigger, open, ltp), this.tag);
@@ -93,17 +111,18 @@ export default class AddOnStopSimpleContinuousStrategy extends SimpleContinuousS
         }
         this.addCapLogged.delete(key);
         const heldBefore = this.heldInLegs(open.tsym);
-        const previousTrigger = this.state.lastAddTrigger;
+        const previousServed = trigger.addServed ?? 0;
+        const step = previousServed + 1;
         // Synchronous, before any await: a second tick must not buy a second add for this step.
-        this.state.lastAddTrigger = trigger.right;
+        trigger.addServed = step;
         this.adding.add(open.id);
-        this.state.pendingAdd = { tsym: open.tsym, token: open.token, exchange: open.exchange, right: open.right, premium: priceNow, qty, strike: open.strike, legId: open.id, triggerLegId: trigger.id, heldBefore, at: Date.now(), inFlight: true };
+        this.state.pendingAdd = { tsym: open.tsym, token: open.token, exchange: open.exchange, right: open.right, premium: priceNow, qty, strike: open.strike, legId: open.id, triggerLegId: trigger.id, heldBefore, at: Date.now(), inFlight: true, step };
         this.save();
-        Log.log(`${this.tag} ${trigger.tsym} fell to ${ltp} (entry ${trigger.entry.toFixed(2)} - stop ${this.stopGap()}) and ${open.tsym} is open: adding ${qty} to ${open.tsym} @~${priceNow} (held ${heldBefore}, step ${(this.state.addSteps ?? 0) + 1})`);
+        Log.log(`${this.tag} ${trigger.tsym} fell to ${ltp} (entry ${trigger.entry.toFixed(2)} - stop ${this.stopGap()}) and ${open.tsym} is open: adding ${qty} to ${open.tsym} @~${priceNow} (held ${heldBefore}, step ${step} of ${trigger.id})`);
         try {
             let trade: Trade;
             try {
-                trade = await OrderClient.getInstance().buyContractBare(this.userId, open.tsym, open.token, qty, open.exchange, priceNow, this.broker(), { hedgeRebuy: true, maxCost: room, limitPrice: this.gridLimit(open.right, priceNow) });
+                trade = await OrderClient.getInstance().buyContractBare(this.userId, open.tsym, open.token, qty, open.exchange, priceNow, this.broker(), { hedgeRebuy: true, hedgeMarket: true, maxCost: room }); // no grid limit: a grid level below the market would wait for a dip and the step would not be bought (2026-12-18)
             } catch (e) {
                 if (this.noteBuyError(e, `add buy ${open.tsym}`, false)) { // definitely not placed
                     this.state.pendingAdd = undefined;
@@ -111,7 +130,7 @@ export default class AddOnStopSimpleContinuousStrategy extends SimpleContinuousS
                     if (isInsufficientFunds(e)) { // reported once, not retried: the step stays used
                         Log.log(`${this.tag} ALERT: add buy ${open.tsym} (${this.userId}) refused for insufficient funds - not retried this step: ${(e as any)?.message ?? e}`);
                     } else {
-                        this.state.lastAddTrigger = previousTrigger; // the step was not used
+                        trigger.addServed = previousServed; // the step was not used
                         if (isOverBudget(e)) Log.log(`${this.tag} add to ${open.tsym} not placed:`, e);
                         else { this.brokerRetry.fail(this.brokerOrKite(), `add:${open.id}`, e); Log.log(`${this.tag} add buy of ${open.tsym} failed (not placed, will retry):`, e); }
                     }
@@ -122,7 +141,7 @@ export default class AddOnStopSimpleContinuousStrategy extends SimpleContinuousS
                 const res = await resolveUnconfirmedBuyShared(this.userId, this.brokerOrKite(), { tradingSymbol: open.tsym, premium: priceNow }, heldBefore);
                 if (res.kind === 'none') {
                     this.state.pendingAdd = undefined;
-                    this.state.lastAddTrigger = previousTrigger;
+                    trigger.addServed = previousServed;
                     this.nextAddTry = Date.now() + 30_000;
                     this.save();
                     Log.log(`${this.tag} add buy of ${open.tsym} was cancelled with 0 filled - the step is given back, will retry`);
@@ -138,7 +157,7 @@ export default class AddOnStopSimpleContinuousStrategy extends SimpleContinuousS
                 return;
             }
             if (!(Number(trade.quantity) > 0)) { // the order process reports nothing bought: the step is given back
-                this.state.pendingAdd = undefined; this.state.lastAddTrigger = previousTrigger; this.nextAddTry = Date.now() + 30_000; this.save();
+                this.state.pendingAdd = undefined; trigger.addServed = previousServed; this.nextAddTry = Date.now() + 30_000; this.save();
                 Log.log(`${this.tag} add buy of ${open.tsym} filled nothing - the step is given back, will retry`);
                 return;
             }
@@ -170,13 +189,6 @@ export default class AddOnStopSimpleContinuousStrategy extends SimpleContinuousS
     }
 
 
-    // A new step cycle starts clean after a completeStop exit (the surviving leg's next hedge counts as its step again).
-    protected restartStepsAfterStop(stopped: SimpleLeg): void {
-        super.restartStepsAfterStop(stopped);
-        this.state.lastAddTrigger = undefined;
-    }
-
-
     // The recorded add buy is settled against the broker before the inherited pending hedge buys.
     protected async settlePendingHedges(force: boolean, onlyTsym?: string): Promise<void> {
         await this.settlePendingAdd(force, onlyTsym);
@@ -190,14 +202,15 @@ export default class AddOnStopSimpleContinuousStrategy extends SimpleContinuousS
         if (!force && Date.now() - this.lastPendingAddSettle < 30_000) return;
         this.lastPendingAddSettle = Date.now();
         try {
-            if (p.inFlight && !this.isStopped() && await buyStillWaiting(this.userId, this.brokerOrKite(), p.tsym, p.at)) return; // left in flight by a restart: still resting inside its wait
+            if (p.inFlight && !this.isStopped() && await buyStillWaiting(this.userId, this.brokerOrKite(), p.tsym, p.at, this.addBuysAtMarket())) return; // left in flight by a restart: still resting inside its wait
             const res = await resolveUnconfirmedBuyShared(this.userId, this.brokerOrKite(), { tradingSymbol: p.tsym, premium: p.premium }, p.heldBefore);
             if (this.state.pendingAdd !== p) return; // settled / reset meanwhile
             if (res.kind === 'unknown') { Log.log(`${this.tag} pending add buy ${p.tsym} still unresolved (${res.why}) - retrying`); return; }
             const open = this.state.legs[p.legId];
             if (res.kind === 'none') {
                 this.state.pendingAdd = undefined;
-                if (this.state.lastAddTrigger === (opposite(p.right) as Right)) this.state.lastAddTrigger = undefined; // the step is given back
+                const trig = this.state.legs[p.triggerLegId];
+                if (trig && p.step !== undefined && trig.addServed === p.step) trig.addServed = p.step - 1; // the step is given back
                 this.save();
                 Log.log(`${this.tag} pending add buy ${p.tsym} was cancelled with 0 filled - the step is given back, will retry`);
                 return;

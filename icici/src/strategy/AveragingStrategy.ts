@@ -25,6 +25,8 @@ export default class AveragingStrategy extends AddOnStopSimpleContinuousStrategy
 
     name = 'AveragingStrategy';
 
+    protected addBuysAtMarket(): boolean { return false; } // its add buys keep the 300 s wait and the give-back
+
 
     // The ladder as configured: positive finite numbers only, [] when absent or not a list.
     protected stepDistances(): number[] {

@@ -1,6 +1,6 @@
 /**
  * AddOnStopSimpleContinuousStrategy (2026-12-15): when an open leg falls to entry - stop and the opposite leg exists, initialQuantity more of the opposite
- * leg is bought as a SEPARATE order of its own (own entry, target and stop; the existing leg is untouched). One add per step: a stop is served again only after the other leg's stop was.
+ * leg is bought as a SEPARATE order of its own (own entry, target and stop; the existing leg is untouched). One add per `stop` step of the falling leg (leg.addServed; the hedge buy is step 1).
  * Run: npx tsc, then: node ./dist/test/addOnStopSimpleContinuous.test.js
  */
 import fs from 'fs';
@@ -19,8 +19,9 @@ const leg = (id: string, right: 'CE' | 'PE', token: string, extra: any = {}) => 
 });
 
 const buys: any[] = [];
+let refuse = false; // the order process reports nothing bought
 (OrderClient as any).getInstance = () => ({
-    buyContractBare: async (_u: string, tsym: string, _t: string, qty: number, _e: string, price: number) => { buys.push({ tsym, qty, price }); return { quantity: qty, price }; },
+    buyContractBare: async (_u: string, tsym: string, _t: string, qty: number, _e: string, price: number) => { buys.push({ tsym, qty, price }); return refuse ? { quantity: 0, price: 0 } : { quantity: qty, price }; },
 });
 
 function make(id: string, legs: any[], cfg: any = {}) {
@@ -41,54 +42,58 @@ function make(id: string, legs: any[], cfg: any = {}) {
 const tick = async (s: any, id: string, ltp: number) => { const l = s.state.legs[id]; l.lastLtp = ltp; s.ticks.set(l, { ltp, at: Date.now() }); await s.legTick(l, ltp); };
 
 (async () => {
-    console.log('PE (hedge) at its stop with CE open: 65 are bought as a separate CE order, the old CE leg untouched');
-    let s = make('A', [leg('L1', 'CE', '1', { role: 'root', hedged: true, entry: 100 }), leg('L2', 'PE', '2', { entry: 100 })]);
-    s.state.lastAddTrigger = 'CE'; // CE's stop bought the PE hedge
-    await tick(s, 'L1', 100); // CE back to its entry: the opposite leg's price is known
-    await tick(s, 'L2', 90);
-    assert(buys.length === 1 && buys[0].tsym === 'N1CE' && buys[0].qty === 65, 'one buy of 65 on the CE contract');
-    const L3 = s.state.legs.L3;
-    assert(s.state.legs.L1.qty === 65 && s.state.legs.L1.reprice === undefined && s.hedgeCalls.length === 0, 'old CE leg still 65, not re-priced, no hedge buy path used');
-    assert(!!L3 && L3.right === 'CE' && L3.tsym === 'N1CE' && L3.qty === 65 && Math.abs(L3.entry - 100) < 1e-9 && L3.added === true && L3.status === 'open', 'new CE leg L3: 65 @100, its own order');
-    assert(s.state.lastAddTrigger === 'PE' && s.state.addSteps === 1, 'PE stop served');
-
-    console.log('PE fluctuating around its stop (95 <-> 85): no second add');
-    for (const p of [95, 85, 90, 84, 88]) await tick(s, 'L2', p);
-    assert(buys.length === 1, 'still one add');
-
-    console.log('CE (now 130) reaches its stop: PE gets 65 more; CE wobbling after that buys nothing');
-    const ce = s.state.legs.L1;
-    await tick(s, 'L1', ce.entry - 10);
-    assert(buys.length === 2 && buys[1].tsym === 'N2PE' && buys[1].qty === 65 && s.state.legs.L2.qty === 65 && s.state.legs.L4?.tsym === 'N2PE' && s.state.legs.L4.qty === 65, 'PE: a second PE leg L4 of 65, L2 still 65');
-    for (const p of [ce.entry - 5, ce.entry - 12, ce.entry - 11]) await tick(s, 'L1', p);
-    assert(buys.length === 2, 'CE wobble: no more');
-
-    console.log('the add has its own entry and target; the old leg keeps its own');
-    buys.length = 0;
-    s = make('B', [leg('L1', 'CE', '1', { role: 'root', hedged: true, entry: 100 }), leg('L2', 'PE', '2', { entry: 100 })]);
-    s.state.lastAddTrigger = 'CE';
-    await tick(s, 'L1', 90); // CE at its own stop, latch = CE: already served
-    assert(buys.length === 0, 'CE stop already served by the PE hedge: nothing');
+    console.log('CE alone falls 1 step: hedge requested and it counts as step 1; PE hedge then present, CE at step 2 and 3 adds PE once each');
+    let s = make('A', [leg('L1', 'CE', '1', { role: 'root', hedged: false, entry: 100, addServed: 0 })]);
+    await tick(s, 'L1', 90);
+    assert(buys.length === 0 && s.hedgeCalls.length === 1 && s.state.legs.L1.addServed === 1, 'hedge requested, no add, CE step 1 served by the hedge');
+    s.state.legs.L2 = leg('L2', 'PE', '2', { entry: 100, addServed: 0 }); s.state.seq = 2; // the hedge arrived
+    s.state.legs.L1.hedged = true;
+    await tick(s, 'L2', 100); // the opposite leg's price is known
+    await tick(s, 'L1', 90);
+    assert(buys.length === 0, 'CE still at step 1: nothing');
     await tick(s, 'L1', 80);
+    assert(buys.length === 1 && buys[0].tsym === 'N2PE' && buys[0].qty === 65 && s.state.legs.L1.addServed === 2, 'step 2: one PE add of 65');
+    const L3 = s.state.legs.L3;
+    assert(!!L3 && L3.right === 'PE' && L3.qty === 65 && L3.added === true && L3.status === 'open' && s.state.legs.L2.qty === 65, 'new PE leg L3 of 65, old PE leg L2 untouched');
+    await tick(s, 'L1', 70);
+    assert(buys.length === 2 && buys[1].tsym === 'N2PE' && s.state.legs.L1.addServed === 3 && s.state.legs.L4?.qty === 65, 'step 3: a second PE add (L4)');
+    assert(s.state.addSteps === 2, 'two adds counted');
+
+    console.log('price fluctuating around a served step (70): no re-add');
+    for (const p of [75, 68, 72, 69, 71]) await tick(s, 'L1', p);
+    assert(buys.length === 2 && s.state.legs.L1.addServed === 3, 'still two adds');
+
+    console.log('symmetric: PE (hedge, step 1 served) falls further with CE open: CE gets the add');
+    buys.length = 0;
+    s = make('B', [leg('L1', 'CE', '1', { role: 'root', hedged: true, entry: 100, addServed: 3 }), leg('L2', 'PE', '2', { entry: 100, addServed: 1 })]);
+    await tick(s, 'L1', 80); // CE at step 2 but its steps 1-3 are already served
+    await tick(s, 'L2', 90);
+    assert(buys.length === 0, 'PE at step 1 = the hedge buy: nothing');
     await tick(s, 'L2', 80);
-    assert(buys.length === 1 && s.state.legs.L1.qty === 65 && s.state.legs.L3?.qty === 65, 'PE stop: CE +65 @80 as leg L3 (order price = CE last 80)');
+    assert(buys.length === 1 && buys[0].tsym === 'N1CE' && s.state.legs.L1.qty === 65 && s.state.legs.L3?.qty === 65 && s.state.legs.L2.addServed === 2, 'PE step 2: CE +65 as leg L3, L1 still 65');
     assert(Math.abs(s.state.legs.L3.entry - 80) < 1e-9 && s.targetOf(s.state.legs.L3) === 90 && s.state.legs.L1.entry === 100 && s.targetOf(s.state.legs.L1) === 110, 'L3 entry 80 target 90; L1 entry 100 target 110');
+    await tick(s, 'L2', 95); await tick(s, 'L2', 79); await tick(s, 'L2', 85);
+    assert(buys.length === 1, 'PE wobbling around step 2: no more');
     const hit = s.legOfSellFill({ token: '1', tsym: 'N1CE', price: 90 });
     assert(true, 'routing: no resting sells recorded in this fixture, first leg returned ('+hit?.id+')');
 
-    console.log('no opposite leg: the inherited hedge path runs (no add), the step is that leg\'s');
+    console.log('an add that is not placed gives the step back; it is bought on the retry');
     buys.length = 0;
-    s = make('C', [leg('L1', 'CE', '1', { role: 'root', hedged: false, entry: 100 })]);
-    await tick(s, 'L1', 90);
-    assert(buys.length === 0 && s.hedgeCalls.length === 1 && s.state.lastAddTrigger === 'CE', 'hedge requested, latch = CE');
+    s = make('C', [leg('L1', 'CE', '1', { role: 'root', hedged: true, entry: 100, addServed: 0 }), leg('L2', 'PE', '2', { entry: 100, addServed: 1 })]);
+    await tick(s, 'L1', 100);
+    refuse = true;
+    await tick(s, 'L2', 80);
+    assert(buys.length === 1 && s.state.legs.L2.addServed === 1 && !s.state.pendingAdd && s.state.legs.L3 === undefined, 'refused: step 2 not used, nothing booked');
+    refuse = false; s.nextAddTry = 0;
+    await tick(s, 'L2', 80);
+    assert(buys.length === 2 && s.state.legs.L2.addServed === 2 && s.state.legs.L3?.qty === 65, 'retry buys it and serves step 2');
 
     console.log('maxInvestment room: no add when not even one lot fits, step not used');
     buys.length = 0;
-    s = make('D', [leg('L1', 'CE', '1', { role: 'root', hedged: true, entry: 100 }), leg('L2', 'PE', '2', { entry: 100 })], { maxInvestment: 13000 });
-    s.state.lastAddTrigger = 'CE';
+    s = make('D', [leg('L1', 'CE', '1', { role: 'root', hedged: true, entry: 100, addServed: 0 }), leg('L2', 'PE', '2', { entry: 100, addServed: 0 })], { maxInvestment: 13000 });
     await tick(s, 'L1', 100);
     await tick(s, 'L2', 90);
-    assert(buys.length === 0 && s.state.lastAddTrigger === 'CE' && s.state.legs.L1.qty === 65, 'nothing bought, latch kept');
+    assert(buys.length === 0 && s.state.legs.L2.addServed === 0 && s.state.legs.L1.qty === 65, 'nothing bought, step kept unserved');
 
     console.log('unconfirmed add recorded blocks every buy');
     s = make('E', [leg('L1', 'CE', '1', { hedged: true }), leg('L2', 'PE', '2')]);

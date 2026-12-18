@@ -1346,7 +1346,7 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
             case 'buyContractBare': {
                 const estimatedValue = req.payload.price && req.payload.quantity ? req.payload.price * req.payload.quantity : undefined;
                 return await placeOrderWithPendingGuard(req, estimatedValue, () =>
-                    marketBuyBareChunked(getBrokerExecutor(req.userId, req.payload.broker), req.userId, req.payload.tradingSymbol, req.payload.instrumentToken, req.payload.quantity, req.payload.exchange, undefined, req.payload.maxCost, req.payload.limitPrice),
+                    marketBuyBareChunked(getBrokerExecutor(req.userId, req.payload.broker), req.userId, req.payload.tradingSymbol, req.payload.instrumentToken, req.payload.quantity, req.payload.exchange, undefined, req.payload.maxCost, req.payload.limitPrice, req.payload.hedgeMarket === true),
                 );
             }
 
@@ -1385,7 +1385,9 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
                 return { kind: 'response', id: req.id, ok: false, error: `Unknown request type: ${(req as any).type}` };
         }
     } catch (e: any) {
-        Log.log('[order] Request failed:', req.type, e);
+        // A buy that did not fill in its wait is an expected outcome the strategy settles itself (cancel, re-check, retry): one WARN line, no stack.
+        if (/did not fill within timeout/.test(String(e?.message))) Log.log(`[order] WARN: ${req.type}: ${e.message}`);
+        else Log.log('[order] Request failed:', req.type, e);
         // [NOT_PLACED] marks a definite refusal (nothing reached the broker), so a strategy can safely
         // re-arm; any other failure (timeout, transport error) is ambiguous - the order may be live - and must not be retried blind.
         const message = e?.message ?? String(e);

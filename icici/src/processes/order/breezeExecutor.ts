@@ -22,7 +22,7 @@ import { BuyRequest, OptionExchange, cancelOrderWithFillRecheck, cancelRestingSe
 import { estimateOptionPricesBatch } from './antExecutor';
 import { setPendingBreezeLimitOrderPrice, trackPendingBreezeLimitOrder, untrackPendingBreezeLimitOrder, pendingBreezeOrderExchange, findPendingOrdersForSymbol as findPendingBreezeOrdersForSymbol, beginCancelOfBreezePendingLimitOrders, endCancelOfBreezePendingLimitOrders, silenceListenersOfBreezePendingLimitOrders, breezeRestingSells, awaitBreezeBuy } from './breezePendingLimitOrders';
 import { ceilToTick, roundToTick } from '../../util/tick';
-import { orderPriceOf } from './orderPrice';
+import { orderPriceOf, marketableBuyPriceOf } from './orderPrice';
 import { PrismBook } from './prismBook';
 import { markNotPlaced } from '../../util/notPlaced';
 import { fillWaitPlan, pushOrPause, BUY_FILL_WAIT } from '../../util/fillWait';
@@ -68,18 +68,18 @@ import { calendarDayUtc } from '../../util/expirySkip';
 // `buy` (an entry buy): the order is waited for fillWait.BUY_FILL_WAIT before it is cancelled - the push alone first, then REST polls with
 // the push still listened to. Sells and exits keep the short plan.
 const BREEZE_FILL_PLAN = fillWaitPlan();
-async function waitForBreezeFill(orderId: string, exchange: BreezeExchange, notifyTimeoutMs = BREEZE_FILL_PLAN.pushMs, restMaxAttempts = BREEZE_FILL_PLAN.restAttempts, restIntervalMs = BREEZE_FILL_PLAN.restIntervalMs, cancelOnTimeout = true, buy = false): Promise<number> {
+async function waitForBreezeFill(orderId: string, exchange: BreezeExchange, notifyTimeoutMs = BREEZE_FILL_PLAN.pushMs, restMaxAttempts = BREEZE_FILL_PLAN.restAttempts, restIntervalMs = BREEZE_FILL_PLAN.restIntervalMs, cancelOnTimeout = true, buy = false, buyWaitMs = BUY_FILL_WAIT.ms): Promise<number> {
     const started = Date.now();
     const notify = (ms: number) => BreezeOrderNotifyStream.getInstance().waitForFill(orderId, ms);
     try {
-        const price = await notify(buy ? Math.min(notifyTimeoutMs, BUY_FILL_WAIT.ms) : notifyTimeoutMs);
+        const price = await notify(buy ? Math.min(notifyTimeoutMs, buyWaitMs) : notifyTimeoutMs);
         Log.log(`[order] Breeze order ${orderId} filled at ${price} via order-notify push`);
         return price;
     } catch (waitErr) {
         Log.log(`[order] waitForFill failed for Breeze order ${orderId} - falling back to REST fill check:`, waitErr);
         let pushed = false;
         const price = await (buy
-            ? Breeze.getInstance().getFillPrice(exchange, orderId, restMaxAttempts, restIntervalMs, cancelOnTimeout, { until: started + BUY_FILL_WAIT.ms, pause: pushOrPause(notify, () => { pushed = true; }) })
+            ? Breeze.getInstance().getFillPrice(exchange, orderId, restMaxAttempts, restIntervalMs, cancelOnTimeout, { until: started + buyWaitMs, pause: pushOrPause(notify, () => { pushed = true; }) })
             : Breeze.getInstance().getFillPrice(exchange, orderId, restMaxAttempts, restIntervalMs, cancelOnTimeout));
         Log.log(pushed ? `[order] Breeze order ${orderId} filled at ${price} via order-notify push`
             : `[order] REST fallback confirmed fill for Breeze order ${orderId} at ${price} (not confirmed during the order-notify wait; confirmed by REST order detail)`);
@@ -90,9 +90,9 @@ async function waitForBreezeFill(orderId: string, exchange: BreezeExchange, noti
 // waitForBreezeFill, but if the order ends partially filled (REST fallback throws driftCancelled with
 // filledQuantity) the real partial is booked via `record` before the error is rethrown - otherwise it'd be an
 // untracked position/sale at the broker. `buy`: an entry buy's longer wait.
-async function waitForBreezeFillBooking(orderId: string, exchange: BreezeExchange, tpl: Partial<Trade>, record: (t: Trade) => Promise<unknown>, buy = false): Promise<number> {
+async function waitForBreezeFillBooking(orderId: string, exchange: BreezeExchange, tpl: Partial<Trade>, record: (t: Trade) => Promise<unknown>, buy = false, buyWaitMs?: number): Promise<number> {
     try {
-        return await waitForBreezeFill(orderId, exchange, undefined, undefined, undefined, undefined, buy);
+        return await waitForBreezeFill(orderId, exchange, undefined, undefined, undefined, undefined, buy, buyWaitMs);
     } catch (e: any) {
         if (e?.driftCancelled && e.filledQuantity > 0) {
             const t = Object.assign(new Trade(), tpl, {
@@ -843,17 +843,18 @@ function parseTsym(tradingSymbol: string): { shortName: string; expiryDate?: str
 // Kite bare path (see LegManager.ts's "ANT token, not Kite's instrumentToken"
 // comment) - trade.token is deliberately set to antToken, not contract.token, since
 // live option ticks and LegManager's legsByToken map are keyed by ANT's token.
-export async function marketBuyBareOnBreeze(userId: string, tradingSymbol: string, antToken: string, quantity: number, _exchange: 'NFO' | 'BFO' = 'NFO', maxCost?: number, limitPrice?: number): Promise<Trade> {
+export async function marketBuyBareOnBreeze(userId: string, tradingSymbol: string, antToken: string, quantity: number, _exchange: 'NFO' | 'BFO' = 'NFO', maxCost?: number, limitPrice?: number, hedge?: { waitMs: number; atMarket?: boolean }): Promise<Trade> {
     const breeze = Breeze.getInstance();
     await requireBreezeSession();
     const contract = await resolveBreezeContract(tradingSymbol, antToken);
-    const buyPrice = limitPrice ?? await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: antToken, exchange: contract.exchange as 'NFO' | 'BFO', broker: 'breeze' });
+    const priceReq = { tsym: tradingSymbol, token: antToken, exchange: contract.exchange as 'NFO' | 'BFO', broker: 'breeze' };
+    const buyPrice = limitPrice ?? (hedge?.atMarket ? await marketableBuyPriceOf(priceReq) : await orderPriceOf({ side: 'BUY', ...priceReq }));
     quantity = fitToBudget(tradingSymbol, quantity, buyPrice, maxCost);
-    Log.log(`[order] Bare Breeze limit buy (at the best bid) ${tradingSymbol} qty=${quantity} @ ${buyPrice} for ${userId}`);
+    Log.log(`[order] Bare Breeze limit buy (at the best ${hedge?.atMarket ? 'offer: hedge at market' : 'bid'}) ${tradingSymbol} qty=${quantity} @ ${buyPrice} for ${userId}`);
     const { orderId } = await placeLimitOptionOrder(contract, 'buy', quantity, buyPrice);
     // Tracked from placement until the fill is booked - same restart-window reasoning as marketBuyBareOnKite.
     return awaitBreezeBuy({ orderId, userId, tradingSymbol, antToken, quantity, exchange: contract.exchange }, async () => {
-        const entryPrice = await waitForBreezeFillBooking(orderId, contract.exchange, { tsym: tradingSymbol, token: antToken, action: 'Buy', user: userId }, (t) => bookkeeping.recordFill(t), true);
+        const entryPrice = await waitForBreezeFillBooking(orderId, contract.exchange, { tsym: tradingSymbol, token: antToken, action: 'Buy', user: userId }, (t) => bookkeeping.recordFill(t), true, hedge?.waitMs);
 
         const trade = new Trade();
         trade.tsym = tradingSymbol;

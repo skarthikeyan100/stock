@@ -91,6 +91,8 @@ import ContinuousHedgeBase,{ WAITING_HEDGE_RETRY_MS,EOD_RETRY_MS,Right,SimpleLeg
 export const MAX_HEDGE_STEP = 4;
 
 export default class SteppedSimpleContinuousStrategy extends ContinuousHedgeBase {
+    protected hedgeBuysAtMarket(): boolean { return true; } // hedge buys wait 30 s, then are bought at the market (header)
+
 
     name = 'SteppedSimpleContinuousStrategy';
 
@@ -390,7 +392,7 @@ export default class SteppedSimpleContinuousStrategy extends ContinuousHedgeBase
             let trade: Trade;
             try {
                 // The cap applies again at the order price (util/buyBudget.ts): the option chain's premium can be lower than the bid the order goes in at.
-                trade = await OrderClient.getInstance().buyContractBare(this.userId, contract.tradingSymbol, contract.token, hedgeQty, contract.exchange, contract.premium, this.broker(), { hedgeRebuy: true, maxCost: room, limitPrice: this.gridLimit(right, contract.premium) });
+                trade = await OrderClient.getInstance().buyContractBare(this.userId, contract.tradingSymbol, contract.token, hedgeQty, contract.exchange, contract.premium, this.broker(), { hedgeRebuy: true, hedgeMarket: true, maxCost: room, limitPrice: this.gridLimit(right, contract.premium) });
             } catch (e) {
                 if (this.noteBuyError(e, `hedge buy ${contract.tradingSymbol}`, false)) {
                     leg.pendingHedge = undefined;

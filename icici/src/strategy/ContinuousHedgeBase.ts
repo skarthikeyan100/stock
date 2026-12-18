@@ -97,6 +97,7 @@ export interface SimpleLeg {
     hedgeStepChildren?: number; // closed child legs there were at the last step: the next step needs one more
     capBlocked?: number; // the maxInvestment that could not pay one lot of this leg's hedge: nothing is done until the configured value differs
     hedgeSteps?: number; // hedge buys made for this leg, one per `stop` step (absent on legs saved before the per-step re-hedge: normalised in the adverse trigger)
+    addServed?: number; // AddOnStop: `stop` steps of this leg's fall already served (the hedge buy counts as the first step, then one add per further step); absent = not seen yet
     cancelSell?: boolean; // reconcile found this leg gone from the order side while a resting sell was recorded for it: that sell is cancelled from the tick path (a reconcile never trades)
     added?: boolean; // a later buy of the same contract was added to this leg (blended entry); the leg is no longer a never-hedged first order
     yielded?: boolean; // closed with nothing bought after it because the contract its follow-up would buy already had an open leg
@@ -133,7 +134,7 @@ export interface State {
     // AddOnStopSimpleContinuousStrategy: the right whose stop was served last (one add per step), the adds made, and an add buy still in flight / unconfirmed.
     lastAddTrigger?: Right;
     addSteps?: number;
-    pendingAdd?: { tsym: string; token: string; exchange: 'NFO' | 'BFO'; right: Right; premium: number; qty: number; strike?: number; legId: string; triggerLegId: string; heldBefore: number; at: number; inFlight?: boolean };
+    pendingAdd?: { tsym: string; token: string; exchange: 'NFO' | 'BFO'; right: Right; premium: number; qty: number; strike?: number; legId: string; triggerLegId: string; heldBefore: number; at: number; inFlight?: boolean; step?: number };
 }
          // what earlier days left unresolved (see dayRollover.ts)
 
@@ -1362,6 +1363,11 @@ export default abstract class ContinuousHedgeBase extends Strategy {
     }
 
 
+    // The hedge buys of this strategy wait HEDGE_BUY_FILL_WAIT (30 s) and are then bought at the market (OrderClient.buyContractBare hedgeMarket): true in
+    // SimpleContinuous and SteppedSimpleContinuous (and so Doubled / ModifiedDoubled / SizedByNeed / AddOnStop), false elsewhere. Sizes the restart settle window.
+    protected hedgeBuysAtMarket(): boolean { return false; }
+
+
     // Every buy waits while a human review is pending or a hedge buy is unconfirmed (it may be live: a second one would double-buy).
     protected buysBlocked(): boolean {
         return this.manualReview || Object.values(this.state.legs).some((l) => !!l.pendingHedge && !this.hedging.has(l.id)); // a hedge buy still in flight blocks only its own leg / side
@@ -1382,7 +1388,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
             this.settling.add(leg.id);
             try {
                 // Left in flight by a restart: not cancelled while it still rests inside its wait.
-                if (p.inFlight && !this.isStopped() && await buyStillWaiting(this.userId, this.brokerOrKite(), p.tsym, p.at)) continue;
+                if (p.inFlight && !this.isStopped() && await buyStillWaiting(this.userId, this.brokerOrKite(), p.tsym, p.at, this.hedgeBuysAtMarket())) continue;
                 const res = await this.resolveUnconfirmedBuy({ tradingSymbol: p.tsym, premium: p.premium });
                 if (leg.pendingHedge !== p) continue; // settled / reset meanwhile
                 if (res.kind === 'unknown') { Log.log(`${this.tag} pending hedge buy ${p.tsym} of ${leg.tsym} still unresolved (${res.why}) - retrying`); continue; }

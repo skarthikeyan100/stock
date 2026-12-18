@@ -15,6 +15,10 @@ export const BUY_FILL_WAIT = {
     },
     set ms(value: number) { buyFillWaitOverrideMs = value; },
 };
+// A HEDGE buy of the SimpleContinuous family (hedge, '(target met)' same-direction re-buy, AddOnStop add) waits only this long (30 s; user's rule 2026-12-18:
+// the 300 s wait is for a fresh buy; a hedge that waits that long loses its purpose). Unfilled after it, the order is cancelled and the SAME quantity is bought
+// at the market (a limit at the best offer): see chunkedOrder.marketBuyBareChunked. An object so a unit test can change it.
+export const HEDGE_BUY_FILL_WAIT = { ms: 30_000 };
 // What one buy order may take on top of its fill wait: pricing, placement, the cancel, the status re-check and ANT's trade-book settlement.
 export const BUY_ORDER_OVERHEAD_MS = 2 * 60_000;
 

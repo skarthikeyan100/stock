@@ -49,6 +49,10 @@ import ContinuousHedgeBase,{ SimpleLeg,opposite } from './ContinuousHedgeBase';
 //   8. A hedge buy whose outcome is unconfirmed (timeout) is resolved against the broker instead of freezing the strategy: the resting
 //      buy is cancelled and the live position read. Nothing bought -> the hedge flag is cleared and the hedge is retried; bought ->
 //      the position is adopted as the hedge leg; unreadable -> manual review, as before.
+//   9. Fill wait of a HEDGE buy (2026-12-18, user's rule): the 300 s wait (BUY_FILL_WAIT) is for a FRESH buy (root, new cycle) only. A hedge buy (the opposite-right hedge, the
+//      same-direction '(target met)' re-buy, the AddOnStop add) waits HEDGE_BUY_FILL_WAIT = 30 s; unfilled, the order is cancelled (broker book re-checked) and the SAME quantity
+//      (less a partial fill the cancel caught) is bought at the market (a limit at the best offer, Kite and Breeze), so the hedge is established and no step is given back. A cancel
+//      that failed / an unknown fill state is never re-bought: the unconfirmed path (8) settles it. Done in the order process (chunkedOrder.marketBuyBareChunked, `hedgeMarket`).
 //   10. First order (2026-11-13): a root whose sell fills at a profit with no hedge ever bought does not re-buy the same direction; it is marked
 //      `restarted`, the one-root gate opens and the contract selection runs again for a new root.
 //   11. Last leg closed (stop loss or target) with a stale `hedged` flag and nothing open / waiting / in flight (2026-11-25): it is hedged again from that
@@ -60,11 +64,13 @@ import ContinuousHedgeBase,{ SimpleLeg,opposite } from './ContinuousHedgeBase';
 //      decides when to buy. The grid of a right is the entry of its first leg of the day (the root, or the first hedge of that right) plus multiples of `stop` (first 100, stop 10:
 //      110, 120, 130, ... and 90, 80 below). The buy rests at the grid price at or below the price it would have been placed at (premium 113: limit 110; premium 125: limit 120), so a
 //      follow-up lands the exact distance from the first buy and the larger hedge quantities still end in profit at the stop. The first buy of a right has no grid yet: normal order price.
-//      The order waits for the price to come back to the limit (BUY_FILL_WAIT = settings.entryTimeoutMinutes); unfilled it is cancelled by the unconfirmed-buy path and the next tick decides again with a new price.
+//      The order waits for the price to come back to the limit for 30 s (a hedge buy, 9); unfilled it is cancelled and bought at the market.
 //      See ContinuousHedgeBase.gridLimit and docs/guides/strategies.md.
 // State (hedged / quantities) is kept per day in a JSON file and checked against the broker's open trades at reconcile.
 
 export default class SimpleContinuousStrategy extends ContinuousHedgeBase {
+    protected hedgeBuysAtMarket(): boolean { return true; } // hedge buys wait 30 s, then are bought at the market (header)
+
 
     name = 'SimpleContinuousStrategy';
 
@@ -147,7 +153,7 @@ export default class SimpleContinuousStrategy extends ContinuousHedgeBase {
             this.save();
             let trade: Trade;
             try {
-                trade = await OrderClient.getInstance().buyContractBare(this.userId, contract.tradingSymbol, contract.token, qty, contract.exchange, contract.premium, this.broker(), { hedgeRebuy: true, limitPrice: this.gridLimit(right, contract.premium) });
+                trade = await OrderClient.getInstance().buyContractBare(this.userId, contract.tradingSymbol, contract.token, qty, contract.exchange, contract.premium, this.broker(), { hedgeRebuy: true, hedgeMarket: true, limitPrice: this.gridLimit(right, contract.premium) });
             } catch (e) {
                 if (this.noteBuyError(e, `hedge buy ${contract.tradingSymbol}`, false)) {
                     leg.pendingHedge = undefined;

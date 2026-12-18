@@ -398,7 +398,9 @@ export interface BrokerExecutor {
     enterShort(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO'): Promise<Trade>;
     buyToClose(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO'): Promise<Trade>;
     // maxCost: the order is cut to the whole lots that fit in it at the order price (util/buyBudget.ts), or refused when not even one does.
-    marketBuy(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO', maxCost?: number, limitPrice?: number): Promise<Trade>;
+    // hedge: a SimpleContinuous-family hedge buy (Kite and Breeze only; other executors ignore it): `waitMs` is its fill wait instead of BUY_FILL_WAIT, `atMarket` prices
+    // it at the best offer (marketable) instead of the best bid.
+    marketBuy(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO', maxCost?: number, limitPrice?: number, hedge?: { waitMs: number; atMarket?: boolean }): Promise<Trade>;
     marketSell(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO'): Promise<Trade>;
     placeLimitBuy(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, price: number, exchange: 'NFO' | 'BFO'): Promise<{ orderId: string }>;
 

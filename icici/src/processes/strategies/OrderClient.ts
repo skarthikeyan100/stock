@@ -540,8 +540,9 @@ class OrderClient {
     // opts.hedgeRebuy: see placeLimitBuyBare (BulkPcr's hedge top-up buys lots of a slot the cap already counted).
     // maxCost: the order process cuts the order to what fits in it at the order price (a maxInvestment cap).
     // limitPrice: the buy rests at this price (the strategy's grid price) instead of the central order price (the best bid).
-    async buyContractBare(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO', price?: number, broker?: BrokerName, opts?: { hedgeRebuy?: boolean; maxCost?: number; limitPrice?: number }): Promise<any> {
-        return this.call('buyContractBare', userId, { tradingSymbol, instrumentToken, quantity, exchange, price, broker, ...(opts?.hedgeRebuy ? { hedgeRebuy: true } : {}), ...(opts?.maxCost != null ? { maxCost: opts.maxCost } : {}), ...(opts?.limitPrice != null ? { limitPrice: opts.limitPrice } : {}) }, buyRequestTimeoutMs(quantity));
+    // hedgeMarket: a SimpleContinuous-family hedge buy: waits HEDGE_BUY_FILL_WAIT (30 s), then the unbought quantity is bought at the market (Kite / Breeze).
+    async buyContractBare(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO', price?: number, broker?: BrokerName, opts?: { hedgeRebuy?: boolean; maxCost?: number; limitPrice?: number; hedgeMarket?: boolean }): Promise<any> {
+        return this.call('buyContractBare', userId, { tradingSymbol, instrumentToken, quantity, exchange, price, broker, ...(opts?.hedgeRebuy ? { hedgeRebuy: true } : {}), ...(opts?.maxCost != null ? { maxCost: opts.maxCost } : {}), ...(opts?.limitPrice != null ? { limitPrice: opts.limitPrice } : {}), ...(opts?.hedgeMarket ? { hedgeMarket: true } : {}) }, buyRequestTimeoutMs(quantity));
     }
 
 

@@ -6,7 +6,7 @@ import Kite from '../../kite/Kite';
 import { ceilToTick, roundToTick } from '../../util/tick';
 import KiteContractMaster from '../../kite/KiteContractMaster';
 import AntContractMaster from '../../ant/AntContractMaster';
-import { orderPriceOf } from './orderPrice';
+import { orderPriceOf, marketableBuyPriceOf } from './orderPrice';
 import ANT from '../../ant/ANT';
 import configService from '../../prism/ConfigService';
 import { Trade } from '../../model/model';
@@ -772,17 +772,18 @@ export async function buyResolvedOnKite(request: BuyRequest): Promise<Trade> {
 // call sites as part of this change - see the BrokerExecutor plan's
 // migration notes.
 
-export async function marketBuyBareOnKite(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO' = 'NFO', maxCost?: number, limitPrice?: number): Promise<Trade> {
+export async function marketBuyBareOnKite(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO' = 'NFO', maxCost?: number, limitPrice?: number, hedge?: { waitMs: number; atMarket?: boolean }): Promise<Trade> {
     const kite = Kite.getInstance();
     if (!(await kite.hasValidSession())) {
         throw new Error('Kite session not active - complete /kite/login first.');
     }
-    Log.log(`[order] Bare market buy ${tradingSymbol} qty=${quantity} for ${userId}`);
+    Log.log(`[order] Bare market buy ${tradingSymbol} qty=${quantity} for ${userId}${hedge?.atMarket ? ' (hedge at market: limit at the best offer)' : ''}`);
     // instrumentToken here is the ANT commonToken (LegManager's callers
     // always resolve it that way - live option ticks are keyed by ANT's
     // token, not Kite's own instrumentToken), which is what
     // getMarketableKitePrice needs to query ANT for a live quote.
-    const buyPrice = limitPrice ?? await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: String(instrumentToken), exchange, broker: 'kite' });
+    const priceReq = { tsym: tradingSymbol, token: String(instrumentToken), exchange, broker: 'kite' };
+    const buyPrice = limitPrice ?? (hedge?.atMarket ? await marketableBuyPriceOf(priceReq) : await orderPriceOf({ side: 'BUY', ...priceReq }));
     quantity = fitToBudget(tradingSymbol, quantity, buyPrice, maxCost);
     const { orderId } = await kite.placeLimitBuyOption(tradingSymbol, quantity, buyPrice, exchange);
     // awaitKiteBuy: tracked (persisted, owner-ledgered) from placement until its fill is booked: this call waits for the fill in-process, so
@@ -791,7 +792,7 @@ export async function marketBuyBareOnKite(userId: string, tradingSymbol: string,
     // brokerOrderId, so it is booked once. Left tracked if the wait throws: the poller resolves it.
     const mk = (qty: number, price: number): Trade => kiteFillTrade({ tsym: tradingSymbol, token: instrumentToken, action: 'Buy', userId: userId, orderId: orderId }, qty, price);
     return awaitKiteBuy({ orderId, userId, tradingSymbol, instrumentToken, quantity, exchange }, async () => {
-        const entryPrice = await getFillBookingPartial(kite, orderId, mk, (t) => bookkeeping.recordFill(t), BUY_FILL_WAIT.ms);
+        const entryPrice = await getFillBookingPartial(kite, orderId, mk, (t) => bookkeeping.recordFill(t), hedge?.waitMs ?? BUY_FILL_WAIT.ms);
         const trade = mk(quantity, entryPrice);
         await bookkeeping.recordFill(trade);
         return trade;

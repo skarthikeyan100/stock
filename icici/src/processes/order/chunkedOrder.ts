@@ -9,6 +9,7 @@ import { inUrgentOrderContext } from '../../util/brokerOrderQueue';
 import type { BrokerName } from '../../util/brokerName';
 import type { ChunkedFillResult } from '../../ipc/orderProtocol';
 import { Trade } from '../../model/model';
+import { HEDGE_BUY_FILL_WAIT } from '../../util/fillWait';
 
 
 // Confirmed live 2026-09-23: a burst of back-to-back chunk placements (an
@@ -146,6 +147,40 @@ export async function buyChunked(
 // exchange freeze quantity is rejected outright, so a buy is split like buyChunked's. Returns ONE Trade for what was filled (quantity
 // summed, price volume-weighted); each chunk's fill is already booked by the executor. If a later chunk fails after earlier ones filled,
 // the filled part is returned (never thrown away): the caller must track the position that exists. Nothing filled -> the error propagates.
+// One chunk of a hedge buy: the resting limit waits HEDGE_BUY_FILL_WAIT; unfilled, its clean cancel is followed by the same quantity (less any partial fill
+// the cancel caught) bought at the market, also waiting HEDGE_BUY_FILL_WAIT. The second order is placed only after the first is terminal at the broker
+// (`orderTerminal`: cancel went through and the re-check shows nothing / the partial) - never while the first may still be live.
+async function hedgeChunkBuy(
+    executor: BrokerExecutor, userId: string, tradingSymbol: string, instrumentToken: string, qty: number, exchange: 'NFO' | 'BFO', maxCost?: number, limitPrice?: number,
+): Promise<Trade> {
+    const waitMs = HEDGE_BUY_FILL_WAIT.ms;
+    let first: Trade | undefined;
+    try {
+        return await executor.marketBuy(userId, tradingSymbol, instrumentToken, qty, exchange, maxCost, limitPrice, { waitMs });
+    } catch (e: any) {
+        const timedOut = /did not fill within timeout/.test(String(e?.message)) && e?.orderTerminal === true && e?.orderMayBeLive !== true && !(e?.filledQuantity > 0);
+        const partial = e?.timeoutPartial === true && e?.filledQuantity > 0 && e?.orderMayBeLive !== true;
+        if (!timedOut && !partial) throw e;
+        const got = partial ? Math.min(Number(e.filledQuantity), qty) : 0; // the partial is already booked by the executor
+        if (got > 0) first = Object.assign(new Trade(), { quantity: got, price: Number(e.averagePrice) });
+        const left = qty - got;
+        if (!(left > 0)) return first as Trade;
+        Log.log(`[order] hedge buy ${tradingSymbol} not filled within ${waitMs / 1000}s (${got}/${qty} filled, order cancelled): buying the remaining ${left} at the market for ${userId}`);
+        try {
+            const rest = await executor.marketBuy(userId, tradingSymbol, instrumentToken, left, exchange, maxCost == null ? undefined : maxCost - got * (first?.price ?? 0), undefined, { waitMs, atMarket: true });
+            if (!first) return rest;
+            const total = got + rest.quantity;
+            return Object.assign(new Trade(), rest, { quantity: total, price: (got * first.price + rest.quantity * rest.price) / total, lastTradePrice: (got * first.price + rest.quantity * rest.price) / total });
+        } catch (e2: any) {
+            if (first) { // the partial exists at the broker: return it so it is tracked (the caller sees a smaller quantity than asked)
+                Log.log(`[order] ALERT: hedge market buy of the remaining ${left} ${tradingSymbol} failed after ${got} filled for ${userId}: ${e2?.message ?? e2}`);
+                return first;
+            }
+            throw e2;
+        }
+    }
+}
+
 export async function marketBuyBareChunked(
     executor: BrokerExecutor,
     userId: string,
@@ -157,8 +192,13 @@ export async function marketBuyBareChunked(
     // The whole request's cost cap: each chunk gets what the earlier chunks' fills left of it.
     maxCost?: number,
     // A fixed limit price for every chunk (the strategy's grid price) instead of the central order price.
-    limitPrice?: number
+    limitPrice?: number,
+    // A SimpleContinuous-family hedge buy (Kite / Breeze): each chunk waits HEDGE_BUY_FILL_WAIT, not BUY_FILL_WAIT; what is still unbought after that (a
+    // clean cancel with 0 filled, or the unfilled remainder of a cancelled partial) is bought at once at the market (a limit at the best offer), so the hedge
+    // is established and not given back. A cancel that failed / an unknown fill state is never retried here (double-buy risk): it propagates as before.
+    hedgeMarket?: boolean
 ): Promise<Trade> {
+    const hedge = hedgeMarket === true && (executor.brokerName === 'kite' || executor.brokerName === 'breeze');
     const chunks = splitIntoFreezeQtyChunks(quantity, freezeQty);
     let filledQty = 0;
     let filledValue = 0;
@@ -166,9 +206,11 @@ export async function marketBuyBareChunked(
     for (let i = 0; i < chunks.length; i++) {
         if (chunks.length > 1) await throttleOrderPlacement(executor.brokerName);
         try {
-            const trade = maxCost == null && limitPrice == null
-                ? await executor.marketBuy(userId, tradingSymbol, instrumentToken, chunks[i], exchange)
-                : await executor.marketBuy(userId, tradingSymbol, instrumentToken, chunks[i], exchange, maxCost == null ? undefined : maxCost - filledValue, limitPrice);
+            const trade = hedge
+                ? await hedgeChunkBuy(executor, userId, tradingSymbol, instrumentToken, chunks[i], exchange, maxCost == null ? undefined : maxCost - filledValue, limitPrice)
+                : maxCost == null && limitPrice == null
+                    ? await executor.marketBuy(userId, tradingSymbol, instrumentToken, chunks[i], exchange)
+                    : await executor.marketBuy(userId, tradingSymbol, instrumentToken, chunks[i], exchange, maxCost == null ? undefined : maxCost - filledValue, limitPrice);
             filledQty += trade.quantity;
             filledValue += trade.quantity * trade.price;
             last = trade;
