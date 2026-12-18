@@ -136,3 +136,10 @@ This file is a snapshot of pending/in-progress work, kept current by hand (there
 - Fill double-booking and top-up retry storm (2026-11-23): bookkeeping stores a copy of a Buy/SellToOpen fill as the aggregate row (a later same-instant fill no longer inflates the earlier fill's quantity ...
 - Breeze cancelled-order terminal fix
 - NEVER-SHORT guard, same-contract / GTT root cause
+
+## 2026-12-18 carry-over
+
+- **Enable tomorrow after login, sync and status:** every strategy block is `enabled: false` (SimpleContinuousStrategy disabled 12:44, Doubled/ModifiedDoubled/AddOnStop at 15:30). `trailPoints: 6` is set on Simple, Doubled, ModifiedDoubled and AddOnStop; SimpleContinuousStrategy `initialQuantity` is 260 (maxInvestment per broker still 100000, one 260 leg is about 32,500).
+- **First live check next session:** AddOnStop per-step adds at best bid and the 60 s hedge buy rule (items 242, 243 in `open-review-items.md`).
+- **Not run:** `src/test/addOnStopSimpleContinuous.test.ts` was rewritten and not run.
+- **Reconcile the user's net figure** (40,267 at about 12:50 vs platform 31,040.75 at close; `status net` at close 31,044.00).
