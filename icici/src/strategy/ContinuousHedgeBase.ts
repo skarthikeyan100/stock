@@ -36,7 +36,7 @@ import { BrokerName,normalizeBrokerName } from '../util/brokerName';
 import { NOT_PLACED_TAG,OrderCancelledNotification } from '../ipc/orderProtocol';
 import { MOCK_BROKER,INDEX_LOT_SIZE,NIFTY_FREEZE_QUANTITY } from '../constants';
 
-// Common code of SimpleContinuousStrategy, DoubledSimpleContinuousStrategy, ScaledHedgedStrategy.
+// Common code of SimpleContinuousStrategy, DoubledOnceSimpleContinuousStrategy, ScaledHedgedStrategy.
 // What a strategy does differently is an override in its own class (the two Scaled ones share ScaledHedgeBase).
 
 
@@ -105,8 +105,8 @@ export interface SimpleLeg {
     // Set on the legs that stay open when an opposite leg is exited by completeStop (restartStepsAfterStop); all persisted.
     ladderQty?: number; // quantity of the next hedge / follow-up bought for this leg (starts at initialQuantity), instead of the size from its own quantity
     levelFrom?: number; // price its hedge level is counted from, instead of its entry
-    stepBase?: number; // DoubledSimpleContinuous: child legs of this leg that do not count as used hedge steps (they were bought before the steps restarted)
-    noStepDown?: boolean; // DoubledSimpleContinuous: the steps of this leg restarted after a completeStop, its hedge size is not stepped down any more
+    stepBase?: number; // DoubledOnceSimpleContinuous: child legs of this leg that do not count as used hedge steps (they were bought before the steps restarted)
+    noStepDown?: boolean; // DoubledOnceSimpleContinuous: the steps of this leg restarted after a completeStop, its hedge size is not stepped down any more
     levelReset?: boolean; // a hedge buy of this leg was already in flight / unconfirmed at the restart: the leg it creates is level 1
     ended?: boolean; // closed leg settled by a reset(): no follow-up of any kind (lost follow-up, stale hedged flag, queued hedge) is ever run for it; kept for P&L / sell ownership / fill matching
     avgDone?: number; // AveragingStrategy: adds made to this leg (the index of the next step)
@@ -1364,7 +1364,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
 
 
     // The hedge buys of this strategy wait HEDGE_BUY_FILL_WAIT (30 s) and are then bought at the market (OrderClient.buyContractBare hedgeMarket): true in
-    // SimpleContinuous and SteppedSimpleContinuous (and so Doubled / ModifiedDoubled / SizedByNeed / AddOnStop), false elsewhere. Sizes the restart settle window.
+    // SimpleContinuous and SteppedSimpleContinuous (and so DoubledOnce / DoubledAlways / SizedByNeed / AddOnStop), false elsewhere. Sizes the restart settle window.
     protected hedgeBuysAtMarket(): boolean { return false; }
 
 
@@ -1810,7 +1810,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
 
     // A reset starts the hedge SIZE over too (2026-12-15), as a completeStop restart does for the surviving legs: the next hedge of a live leg is initialQuantity
     // (ladderQty, persisted), its level counts from its price now, and a hedge already in flight is booked at level 1. Used by the strategies that size from steps /
-    // levels (Stepped, Doubled, Scaled): a live leg of 260 must not bring a 520 hedge into the fresh chain.
+    // levels (Stepped, DoubledOnce, DoubledAlways, Scaled): a live leg of 260 must not bring a 520 hedge into the fresh chain.
     protected restartLadderAfterReset(leg: SimpleLeg): void {
         const initial = Math.floor(Number(this.cfg()?.initialQuantity) / INDEX_LOT_SIZE.NIFTY) * INDEX_LOT_SIZE.NIFTY;
         if (initial > 0) leg.ladderQty = initial;

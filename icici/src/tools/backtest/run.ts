@@ -34,7 +34,7 @@ import AddOnStopVariant from './AddOnStopVariant';
 // Strategies driven by the shared replay loop below: ContinuousHedgeBase / ScaledHedgeBase families (root + hedge legs, resting limit
 // sells, market buys, PCR from Pcr.csv).
 const SUPPORTED = new Set([
-    'SimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'DoubledSimpleContinuousStrategy', 'ModifiedDoubledSimpleContinuousStrategy',
+    'SimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'DoubledOnceSimpleContinuousStrategy', 'DoubledAlwaysSimpleContinuousStrategy',
     'AddOnStopSimpleContinuousStrategy', 'AveragingStrategy', 'ScaledHedgedStrategy',
 ]);
 

@@ -1,7 +1,7 @@
 import SteppedSimpleContinuousStrategy from './SteppedSimpleContinuousStrategy';
 import { SimpleLeg } from './ContinuousHedgeBase';
 
-// DoubledSimpleContinuousStrategy: SteppedSimpleContinuousStrategy with ONE change to the size of a hedge (2026-12-16, user's rule): a hedge is
+// DoubledOnceSimpleContinuousStrategy: SteppedSimpleContinuousStrategy with ONE change to the size of a hedge (2026-12-16, user's rule): a hedge is
 // DOUBLE the quantity of the open leg it protects, once, and stays that size for as long as it protects that leg. There are no growing steps
 // (until 2026-12-16 the hedge of an open leg doubled with each step: 130, 260, 520, 1040).
 //   CE root 130 -> its hedge PE is 260; the PE closes at a profit -> the next hedge of the CE is again 260;
@@ -9,10 +9,10 @@ import { SimpleLeg } from './ContinuousHedgeBase';
 // The quantity of the leg being protected is the base (not initialQuantity), so after a completeStop or a reset the size is not restarted at initialQuantity
 // either: the ladder those set (ladderQty) is cleared again. Everything else is inherited: maxHedgeQuantity / maxInvestment trim, step-down (inert here: the
 // halved size never goes below 2 x the open quantity, which is the full size), targets, stops, max profit.
-// Config type: DoubledSimpleContinuousStrategy. Its state file is .DoubledSimpleContinuousStrategy.<userId>.json.
-export default class DoubledSimpleContinuousStrategy extends SteppedSimpleContinuousStrategy {
+// Config type: DoubledOnceSimpleContinuousStrategy. Its state file is .DoubledOnceSimpleContinuousStrategy.<userId>.json.
+export default class DoubledOnceSimpleContinuousStrategy extends SteppedSimpleContinuousStrategy {
 
-    name = 'DoubledSimpleContinuousStrategy';
+    name = 'DoubledOnceSimpleContinuousStrategy';
 
 
     // Every step is the same size: 2 x the protected leg's quantity.

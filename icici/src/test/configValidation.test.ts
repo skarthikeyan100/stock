@@ -248,7 +248,7 @@ async function main() {
     const simple = (type: string, initialQuantity: number) => validateConfigFile({ settings: {}, strategies: [{ type, enabled: true, brokers: ['ant'], initialQuantity, maxInvestment: 50000, target: 10, stop: 10, maxProfit: 10000 }] });
     assert(simple('SimpleContinuousStrategy', 0).length === 0, 'SimpleContinuous initialQuantity 0 (size by maxInvestment) is accepted');
     assert(simple('SimpleContinuousStrategy', -65).some((e) => e.includes('initialQuantity')), 'a negative SimpleContinuous initialQuantity is refused');
-    assert(simple('DoubledSimpleContinuousStrategy', 0).some((e) => e.includes('initialQuantity')), 'other strategies still need initialQuantity > 0');
+    assert(simple('DoubledOnceSimpleContinuousStrategy', 0).some((e) => e.includes('initialQuantity')), 'other strategies still need initialQuantity > 0');
 
     fs.rmSync(cfgDir, { recursive: true, force: true });
 

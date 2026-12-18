@@ -5,7 +5,8 @@
  */
 import SimpleContinuousStrategy from '../strategy/SimpleContinuousStrategy';
 import SteppedSimpleContinuousStrategy from '../strategy/SteppedSimpleContinuousStrategy';
-import DoubledSimpleContinuousStrategy from '../strategy/DoubledSimpleContinuousStrategy';
+import DoubledOnceSimpleContinuousStrategy from '../strategy/DoubledOnceSimpleContinuousStrategy';
+import DoubledAlwaysSimpleContinuousStrategy from '../strategy/DoubledAlwaysSimpleContinuousStrategy';
 import AddOnStopSimpleContinuousStrategy from '../strategy/AddOnStopSimpleContinuousStrategy';
 import ScaledHedgedStrategy from '../strategy/ScaledHedgedStrategy';
 import AveragingStrategy from '../strategy/AveragingStrategy';
@@ -15,7 +16,7 @@ function assert(condition: boolean, message: string) {
     if (!condition) process.exitCode = 1;
 }
 
-for (const Cls of [SimpleContinuousStrategy, SteppedSimpleContinuousStrategy, DoubledSimpleContinuousStrategy, AddOnStopSimpleContinuousStrategy, ScaledHedgedStrategy] as any[]) {
+for (const Cls of [SimpleContinuousStrategy, SteppedSimpleContinuousStrategy, DoubledOnceSimpleContinuousStrategy, DoubledAlwaysSimpleContinuousStrategy, AddOnStopSimpleContinuousStrategy, ScaledHedgedStrategy] as any[]) {
     console.log(Cls.name);
     const cfg: any = { initialQuantity: 65, target: 10, stop: 10, completeStop: 50, grid: true };
     const s: any = new Cls('GRID');
