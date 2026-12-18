@@ -146,6 +146,7 @@ export async function ensureOrderIndexes(): Promise<void> {
     if (!db) return;
     try {
         await db.collection('Trade').createIndex({ brokerOrderId: 1, action: 1 });
+        await db.collection('Trade').createIndex({ tsym: 1, action: 1 }); // the per-contract restore
         // brokerOrderKey = '<broker>:<orderId>': the fill dedupe and every order-id lookup read it (util/orderKey.ts). Non-unique: a fill may be stored as several raw docs.
         await db.collection('Trade').createIndex({ [ORDER_KEY_FIELD]: 1, action: 1 });
         await db.collection('closedTrades').createIndex({ [ORDER_KEY_FIELD]: 1 }, { sparse: true });

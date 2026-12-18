@@ -84,28 +84,40 @@ export class NiftyQuote {
     }
 }
 
-// SENSEX touchline ticks from ANT - Prism never carries SENSEX, so this only
-// needs the fromAnt() partial-update shape (see NiftyQuote.fromAnt).
+// SENSEX touchline ticks, the fromAnt() partial-update shape (see NiftyQuote.fromAnt).
 export class SensexQuote {
     token
     ltp
     ltt
+    prevClose
+    change
     changePercent
 
-    private static lastChangePercent = new Map<string, number>();
+    private static lastPrevClose = new Map<string, number>();
+    private static prevCloseDay = '';
 
     static fromAnt(response): SensexQuote {
+        const today = new Date().toDateString();
+        if (SensexQuote.prevCloseDay !== today) { SensexQuote.lastPrevClose.clear(); SensexQuote.prevCloseDay = today; }
         const quote = new SensexQuote();
         quote.ltp = parseFloat(response.lp)
         quote.ltt = response.ft
         quote.token = response.tk
 
-        if (response.pc !== undefined) {
-            quote.changePercent = parseFloat(response.pc)
-            SensexQuote.lastChangePercent.set(quote.token, quote.changePercent)
-        } else {
-            quote.changePercent = SensexQuote.lastChangePercent.get(quote.token)
+        // change / changePercent come from the live ltp against the day's previous close. The feed's own `pc` is rounded to 2 decimals
+        // (steps of ~8 SENSEX points), so passing it through left the shown difference frozen while the price moved.
+        // `c` (the previous close) comes with the subscribe snapshot; it is used only when it agrees with `pc`, because the capture's
+        // replayed snapshot can hold an older day's `c`. Without it, the previous close is derived once from `pc`.
+        const pc = parseFloat(response.pc)
+        const c = parseFloat(response.c)
+        if (c > 0 && (!Number.isFinite(pc) || Math.abs((quote.ltp - c) / c * 100 - pc) <= 0.011)) {
+            SensexQuote.lastPrevClose.set(quote.token, c)
+        } else if (!SensexQuote.lastPrevClose.has(quote.token) && Number.isFinite(pc)) {
+            SensexQuote.lastPrevClose.set(quote.token, quote.ltp / (1 + pc / 100))
         }
+        quote.prevClose = SensexQuote.lastPrevClose.get(quote.token)
+        quote.changePercent = quote.prevClose ? (quote.ltp - quote.prevClose) / quote.prevClose * 100 : undefined
+        quote.change = quote.prevClose ? quote.ltp - quote.prevClose : undefined
 
         return quote;
     }

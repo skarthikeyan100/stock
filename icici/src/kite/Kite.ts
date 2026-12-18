@@ -123,6 +123,11 @@ class Kite {
         return Kite.instance;
     }
 
+    /** For the order-update websocket (KiteOrderNotifyStream); null without a session. */
+    tickerCredentials(): { api_key: string; access_token: string } | null {
+        return this.accessToken ? { api_key: this.apiKey, access_token: this.accessToken } : null;
+    }
+
     // Public re-read hook: `order` calls this after `frontend` completes a fresh
     // OAuth login in a different process, so this already-running singleton picks
     // up the new token without a restart (see reloadSession in orderProcess.ts).
@@ -395,6 +400,64 @@ class Kite {
         return { live, openSells, sellable: live - openSells };
     }
 
+    // Sells whose placement got no answer and whose tag was not (yet) seen in the broker's book: the next sell of the contract settles them first.
+    private unansweredSells = new Map<string, { tag: string; at: number }[]>();
+    private static sellTagSeq = 0;
+    private static readonly UNANSWERED_SELL_TTL_MS = 10 * 60_000;
+    static nextSellTag(): string { return `S${Date.now().toString(36)}${(Kite.sellTagSeq++ % 1296).toString(36)}`.slice(0, 20).toUpperCase(); }
+
+    // After a placement error that is not a definite refusal: reads the broker's order book (3 tries, 1.5 s apart) for the order carrying `tag`.
+    // Found open or filled = returned (adopt it); found rejected/cancelled = a definite refusal (markNotPlaced is thrown); not found or the book
+    // unreadable = null and the tag is remembered, so the next sell of the contract settles it before placing.
+    private async settleUnansweredSell(tradingSymbol: string, tag: string, err: any): Promise<{ order_id: string; quantity: number } | null> {
+        if (isNotPlaced(err)) return null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+            if (attempt > 0) await sleep(1500);
+            let orders: any[];
+            try { orders = await this.kc.getOrders(); } catch { continue; }
+            const o = orders.find((x: any) => x.tag === tag && x.tradingsymbol === tradingSymbol);
+            if (!o) continue;
+            const status = String(o.status).toUpperCase();
+            if (status === 'REJECTED' || status === 'CANCELLED') {
+                if (Number(o.filled_quantity ?? 0) > 0) return { order_id: String(o.order_id), quantity: Number(o.quantity) };
+                throw markNotPlaced(err);
+            }
+            return { order_id: String(o.order_id), quantity: Number(o.quantity) };
+        }
+        const list = (this.unansweredSells.get(tradingSymbol) ?? []).filter((x) => Date.now() - x.at < Kite.UNANSWERED_SELL_TTL_MS);
+        list.push({ tag, at: Date.now() });
+        this.unansweredSells.set(tradingSymbol, list);
+        Log.log(`[Kite] ALERT: sell of ${tradingSymbol} (tag ${tag}) got no answer and is not (yet) in the broker's book - the next sell of this contract checks the book first`);
+        return null;
+    }
+
+    // Runs under the sell lock before the guard: an unanswered earlier sell (same contract) that is in the book now is returned as the placed order.
+    // The book unreadable -> throws a plain error (the caller's back-off retries; placing blind could duplicate the sell).
+    private async adoptEarlierUnansweredSell(tradingSymbol: string, quantity: number, price: number): Promise<{ orderId: string; quantity: number; clamped: boolean } | null> {
+        const list = (this.unansweredSells.get(tradingSymbol) ?? []).filter((x) => Date.now() - x.at < Kite.UNANSWERED_SELL_TTL_MS);
+        if (list.length === 0) { this.unansweredSells.delete(tradingSymbol); return null; }
+        let orders: any[];
+        try { orders = await this.kc.getOrders(); } catch (e: any) {
+            throw new Error(`Kite order book unreadable while an earlier sell of ${tradingSymbol} is unconfirmed - not placing another sell blind (${errorText(e)})`);
+        }
+        this.unansweredSells.delete(tradingSymbol);
+        for (const u of list) {
+            const o = orders.find((x: any) => x.tag === u.tag && x.tradingsymbol === tradingSymbol);
+            if (!o) continue;
+            const status = String(o.status).toUpperCase();
+            if ((status === 'REJECTED' || status === 'CANCELLED') && !(Number(o.filled_quantity ?? 0) > 0)) continue;
+            const oq = Number(o.quantity);
+            if (Number(o.price) !== price || oq > quantity) {
+                Log.log(`[Kite] ALERT: earlier unanswered sell ${o.order_id} of ${tradingSymbol} is live (${oq} @ ${o.price}) but differs from this sell (${quantity} @ ${price}) - not adopted`);
+                continue;
+            }
+            Log.log(`[Kite] earlier sell of ${tradingSymbol} that got no answer is in the broker's book as ${o.order_id} (${oq} @ ${o.price}) - adopted, not placed again`);
+            this.placedOrderIds.add(String(o.order_id));
+            return { orderId: String(o.order_id), quantity: oq, clamped: oq < quantity };
+        }
+        return null;
+    }
+
     // `ownerCap`: the most the CALLING owner may sell while other platform owners hold the same contract on this (shared) account (ownerSellCap); the
     // account's net position is one number, so an owner's sell may never take another owner's lots. Omitted = no owner awareness.
     async placeLimitSellOption(tradingSymbol: string, quantity: number, price: number, exchange: 'NFO' | 'BFO' = 'NFO', ownerCap?: () => number | undefined): Promise<{ orderId: string; quantity: number; clamped: boolean }> {
@@ -406,6 +469,9 @@ class Kite {
         // for the next check): two concurrent sells for one contract can never both pass; the later one waits its turn.
         const releaseSellLock = await this.acquireSellLock(tradingSymbol);
         try {
+        // An earlier sell of this contract got no answer from Kite: settle it against the broker's book BEFORE placing anything (a blind retry rests a duplicate).
+        const earlier = await this.adoptEarlierUnansweredSell(tradingSymbol, quantity, price);
+        if (earlier) return earlier;
         const cached = this.sellRefusals.get(tradingSymbol);
         if (cached && Date.now() < cached.until) {
             cached.suppressed++;
@@ -455,15 +521,28 @@ class Kite {
                 quantity = allowed;
             }
             Log.log(`[Kite] Placing NRML limit sell: ${tradingSymbol} qty=${quantity} price=${price} exchange=${exchange}`);
-            const response = await this.queuedPlaceOrder({
-                exchange,
-                tradingsymbol: tradingSymbol,
-                transaction_type: 'SELL',
-                quantity,
-                product: 'NRML',
-                order_type: 'LIMIT',
-                price,
-            });
+            const tag = Kite.nextSellTag();
+            let response: { order_id: string };
+            try {
+                response = await this.queuedPlaceOrder({
+                    exchange,
+                    tradingsymbol: tradingSymbol,
+                    transaction_type: 'SELL',
+                    quantity,
+                    product: 'NRML',
+                    order_type: 'LIMIT',
+                    price,
+                    tag,
+                });
+            } catch (e: any) {
+                // No answer (timeout / socket error) does not mean the order is not there (live 2026-12-16 12:32: a timed-out sell landed, its retry rested a second one).
+                // The order carries our tag, so the broker's book says whether it landed.
+                const settled = await this.settleUnansweredSell(tradingSymbol, tag, e);
+                if (!settled) throw e;
+                Log.log(`[Kite] sell of ${quantity} ${tradingSymbol} got no answer but order ${settled.order_id} (tag ${tag}) is in the broker's book - adopted, not placed again`);
+                this.placedOrderIds.add(settled.order_id);
+                return { orderId: settled.order_id, quantity: settled.quantity, clamped: settled.quantity < requestedQuantity };
+            }
             Log.log(`[Kite] Limit sell order placed: ${response.order_id}`);
             this.placedOrderIds.add(response.order_id);
             // quantity/clamped let callers see that less than requested was actually placed.
@@ -486,6 +565,13 @@ class Kite {
         waitMs?: number
     ): Promise<number> {
         const deadline = waitMs ? Date.now() + waitMs : undefined;
+        // A sell's default wait (no timing given): a marketable sell fills within a second, so it is polled quickly at first and then every
+        // intervalMs, for the same total time. A caller's own timing, and a buy's wait (waitMs), keep a fixed interval.
+        const ramp = !waitMs && arguments.length <= 1 ? [250, 500, 750, 1000, 1000, 1500] : [];
+        if (ramp.length) {
+            const extra = Math.ceil(((maxAttempts - 1) * intervalMs - ramp.reduce((s, ms) => s + ms, 0)) / intervalMs);
+            maxAttempts = ramp.length + 1 + Math.max(0, extra);
+        }
         for (let attempt = 0; deadline ? attempt === 0 || Date.now() < deadline : attempt < maxAttempts; attempt++) {
             // A transient history-fetch failure must not abort the wait: that would skip the
             // timeout-cancel below and leave a live order resting, untracked.
@@ -566,7 +652,7 @@ class Kite {
                 }
             }
 
-            await sleep(intervalMs);
+            await sleep(ramp[attempt] ?? intervalMs);
         }
         // Give up waiting - but an order left resting at the broker after we stop watching it is an orphan: no bookkeeping, no
         // target/SL, no exit monitoring, yet still live and able to fill later on its own. Cancel it (best effort; a market-protection

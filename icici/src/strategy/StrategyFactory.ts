@@ -9,7 +9,12 @@ import SupportResistanceStrategy from './SupportResistanceStrategy';
 import TargetReachStrategy from './TargetReachStrategy';
 import ContinuousStrategy from './ContinuousStrategy';
 import SimpleContinuousStrategy from './SimpleContinuousStrategy';
+import SteppedSimpleContinuousStrategy from './SteppedSimpleContinuousStrategy';
+import SizedByNeedSimpleContinuousStrategy from './SizedByNeedSimpleContinuousStrategy';
 import DoubledSimpleContinuousStrategy from './DoubledSimpleContinuousStrategy';
+import ModifiedDoubledSimpleContinuousStrategy from './ModifiedDoubledSimpleContinuousStrategy';
+import AddOnStopSimpleContinuousStrategy from './AddOnStopSimpleContinuousStrategy';
+import AveragingStrategy from './AveragingStrategy';
 import ScaledHedgedStrategy from './ScaledHedgedStrategy';
 import BulkPcrStrategy from './BulkPcrStrategy';
 import BulkPcrAutoStartStrategy from './BulkPcrAutoStartStrategy';
@@ -56,10 +61,20 @@ STRATEGY_REGISTRY.set('ExpiryStrategy', ExpiryStrategy);
 STRATEGY_REGISTRY.set('ExpiryRocStrategy', ExpiryRocStrategy);
 STRATEGY_REGISTRY.set('HighLowStrategy', HighLowStrategy);
 STRATEGY_REGISTRY.set('SimpleContinuousStrategy', SimpleContinuousStrategy);
+STRATEGY_REGISTRY.set('SteppedSimpleContinuousStrategy', SteppedSimpleContinuousStrategy);
+STRATEGY_REGISTRY.set('SizedByNeedSimpleContinuousStrategy', SizedByNeedSimpleContinuousStrategy);
 STRATEGY_REGISTRY.set('DoubledSimpleContinuousStrategy', DoubledSimpleContinuousStrategy);
+STRATEGY_REGISTRY.set('ModifiedDoubledSimpleContinuousStrategy', ModifiedDoubledSimpleContinuousStrategy);
+STRATEGY_REGISTRY.set('AddOnStopSimpleContinuousStrategy', AddOnStopSimpleContinuousStrategy);
+STRATEGY_REGISTRY.set('AveragingStrategy', AveragingStrategy);
 STRATEGY_REGISTRY.set('ScaledHedgedStrategy', ScaledHedgedStrategy);
 STRATEGY_REGISTRY.set('FrontendStrategy', FrontendStrategy);
 STRATEGY_REGISTRY.set('WeeklyMomentumStrategy', WeeklyMomentumStrategy);
+
+// Backtest only: swaps the class of a strategy type (src/tools/backtest/run.ts).
+export function registerStrategy(type: string, cls: new (userId?: string) => Strategy): void {
+    STRATEGY_REGISTRY.set(type, cls);
+}
 
 export function createStrategy(config: StrategyInstanceConfig): Strategy | null {
     const StrategyClass = STRATEGY_REGISTRY.get(config.type);

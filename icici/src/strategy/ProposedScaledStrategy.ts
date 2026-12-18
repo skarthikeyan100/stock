@@ -503,7 +503,7 @@ export default class ProposedScaledStrategy extends Strategy {
             rights.add(right);
             const leg: SimpleLeg = {
                 id: this.newLegId(), broker: this.brokerOrKite(), tsym: t.tsym, token: String(t.token), exchange: contract?.exch === 'BFO' ? 'BFO' : 'NFO',
-                strike: contract?.strike ?? 0, right, role: 'root', entry: Number(t.originalEntryPrice ?? t.price), qty: Number(t.quantity),
+                strike: contract?.strike ?? 0, right, role: 'root', entry: Number(t.price ?? t.originalEntryPrice), qty: Number(t.quantity),
                 soldQty: 0, soldValue: 0, hedged: false, doubled: true, status: 'open', sellQty: 0, sellPrice: 0,
             };
             this.state.legs[leg.id] = leg;

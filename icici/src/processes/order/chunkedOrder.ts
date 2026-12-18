@@ -66,7 +66,7 @@ function carryFillStateFlags(target: Error, cause: any): void {
 // partial entry from a clean failure), a clean refusal of the FIRST chunk stays a clean refusal of the whole request, and an
 // unsettled fill state is passed on. With nothing filled yet and the state unknown the order may have filled, so no 0 quantity is
 // reported (a consumer reads fillStateUnknown and sizes from the broker instead).
-function wrapChunkError(
+export function wrapChunkError(
     label: string, verb: string, notVerb: string, i: number, chunkCount: number, total: number, filledQty: number, filledValue: number, cause: any
 ): Error {
     const err = Object.assign(new Error(
@@ -155,7 +155,9 @@ export async function marketBuyBareChunked(
     exchange: 'NFO' | 'BFO',
     freezeQty: number = defaultFreezeQty(tradingSymbol, exchange),
     // The whole request's cost cap: each chunk gets what the earlier chunks' fills left of it.
-    maxCost?: number
+    maxCost?: number,
+    // A fixed limit price for every chunk (the strategy's grid price) instead of the central order price.
+    limitPrice?: number
 ): Promise<Trade> {
     const chunks = splitIntoFreezeQtyChunks(quantity, freezeQty);
     let filledQty = 0;
@@ -164,9 +166,9 @@ export async function marketBuyBareChunked(
     for (let i = 0; i < chunks.length; i++) {
         if (chunks.length > 1) await throttleOrderPlacement(executor.brokerName);
         try {
-            const trade = maxCost == null
+            const trade = maxCost == null && limitPrice == null
                 ? await executor.marketBuy(userId, tradingSymbol, instrumentToken, chunks[i], exchange)
-                : await executor.marketBuy(userId, tradingSymbol, instrumentToken, chunks[i], exchange, maxCost - filledValue);
+                : await executor.marketBuy(userId, tradingSymbol, instrumentToken, chunks[i], exchange, maxCost == null ? undefined : maxCost - filledValue, limitPrice);
             filledQty += trade.quantity;
             filledValue += trade.quantity * trade.price;
             last = trade;
@@ -186,7 +188,7 @@ export async function marketBuyBareChunked(
 }
 
 export async function squareOffChunked(
-    executor: Pick<BrokerExecutor, 'squareOff' | 'brokerName'>,
+    executor: Pick<BrokerExecutor, 'squareOff' | 'brokerName' | 'squareOffSplit'>,
     userId: string,
     tradingSymbol: string,
     quantity: number,
@@ -197,6 +199,11 @@ export async function squareOffChunked(
     minSellPrice?: number
 ): Promise<ChunkedFillResult> {
     const chunks = splitIntoFreezeQtyChunks(quantity, freezeQty);
+    // A broker that can place every chunk without waiting for the earlier fills does the whole split itself (and throws the same chunk errors).
+    if (chunks.length > 1 && executor.squareOffSplit) {
+        const sold = await executor.squareOffSplit(userId, tradingSymbol, quantity, exchange, freezeQty, minSellPrice);
+        return { quantity: sold.quantity, avgPrice: sold.quantity > 0 ? sold.price : 0 };
+    }
     let filledQty = 0;
     let filledValue = 0;
     for (let i = 0; i < chunks.length; i++) {
@@ -235,8 +242,8 @@ export async function squareOffChunked(
 // (user decision 2026-11-17: frontend trades chunk like strategies; before this the sizing clamped the quantity to one freeze order).
 // `placeOne(qty, inAppExit)` is the broker's own single-order buy (it books its fill, so each chunk's fill merges into the user's ONE
 // bookkeeping row keyed by tsym+user+broker). `inAppExit` is true whenever the buy is split: a position of several fills is protected by
-// the in-app exit monitor (target/stop on the aggregate row, sold in freeze-sized chunks), NOT by one broker bracket/GTT per chunk,
-// because only the first id survives a restart and a single exit order above the freeze is refused. Returns ONE Trade (quantity summed,
+// the in-app exit monitor (target/stop on the aggregate row, sold in freeze-sized chunks), not by the per-order broker exit of each chunk.
+// Kite covers the aggregate row with one GTT per freeze-sized part as chunks book (`onChunk`, gttRelease.coverWithGtts). Returns ONE Trade (quantity summed,
 // price volume-weighted). A chunk that fails or fills short stops the run: the filled part is already booked and protected, so it throws
 // an error carrying {partial, filledQuantity, averagePrice} (a clean failure of the first chunk stays a clean failure). A single-chunk
 // request is passed straight to `placeOne` unchanged. Non-index (stock option) symbols are never split (see defaultFreezeQty).
@@ -248,6 +255,8 @@ export async function manualBuyChunked(opts: {
     exchange: 'NFO' | 'BFO';
     quantity: number;
     placeOne: (quantity: number, inAppExit: boolean) => Promise<Trade>;
+    // Called after each chunk of a split buy has booked (Kite: the broker GTT of what is held so far).
+    onChunk?: () => void;
     // Called once after the last chunk that booked anything (also on a partial run): re-points the exit watch at the aggregate row.
     onBooked?: () => void;
     // Called once after the run, single order or chunked, whatever the outcome (the loss-budget stop of the merged position, bookkeeping.tightenStopToLossBudget).
@@ -259,7 +268,7 @@ export async function manualBuyChunked(opts: {
     if (chunks.length === 1) {
         try { return await placeOne(quantity, false); } finally { opts.afterBook?.(); }
     }
-    Log.log(`[order] ${label}: ${tradingSymbol} qty=${quantity} for ${userId} placed as ${chunks.length} orders (${chunks.join(' + ')}), exits watched in-app on the whole position`);
+    Log.log(`[order] ${label}: ${tradingSymbol} qty=${quantity} for ${userId} placed as ${chunks.length} orders (${chunks.join(' + ')}), exits on the whole position`);
     let filledQty = 0;
     let filledValue = 0;
     let last: Trade | undefined;
@@ -280,6 +289,7 @@ export async function manualBuyChunked(opts: {
             filledQty += trade.quantity;
             filledValue += trade.quantity * trade.price;
             last = trade;
+            opts.onChunk?.();
             Log.log(`[order] ${label}: ${tradingSymbol} chunk ${i + 1}/${chunks.length} filled qty=${trade.quantity} @ ${trade.price} for ${userId} (bought ${filledQty}/${quantity})`);
             if (trade.quantity < chunks[i] && i < chunks.length - 1) {
                 // Filled short (a partial that was cancelled): do not stack more orders behind it.
@@ -310,7 +320,7 @@ export async function manualBuyChunked(opts: {
 // monitor, manual squareoff, force-close, mirror) goes through here. Returns ONE Trade for what was confirmed sold; a failing chunk throws
 // (earlier chunks are booked, so a retry sizes itself from what is left).
 export async function squareOffAutoChunked(
-    executor: Pick<BrokerExecutor, 'squareOff' | 'brokerName'>,
+    executor: Pick<BrokerExecutor, 'squareOff' | 'brokerName' | 'squareOffSplit'>,
     userId: string,
     tradingSymbol: string,
     quantity: number,

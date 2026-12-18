@@ -1,9 +1,20 @@
+import configService from '../prism/ConfigService';
 import Log from './Log';
 import { sleep } from './sleep';
 
 // How long an unfilled or partly filled platform BUY waits for its fill before it is cancelled (user's rule 2026-11-27). Counted from the
-// moment the wait starts, right after placement. Sells and square-off exits keep their own, shorter waits. An object so a unit test can shorten it.
-export const BUY_FILL_WAIT = { ms: 5 * 60_000 };
+// moment the wait starts, right after placement. Sells and square-off exits keep their own, shorter waits. The wait is settings.entryTimeoutMinutes
+// (read on every use, so a config change applies to the next buy), 5 minutes when that is unset or 0. A unit test can shorten it by assigning `ms`.
+const DEFAULT_BUY_FILL_WAIT_MINUTES = 5;
+let buyFillWaitOverrideMs: number | undefined;
+export const BUY_FILL_WAIT = {
+    get ms(): number {
+        if (buyFillWaitOverrideMs !== undefined) return buyFillWaitOverrideMs;
+        const minutes = Number((configService as any).config?.settings?.entryTimeoutMinutes);
+        return (minutes > 0 ? minutes : DEFAULT_BUY_FILL_WAIT_MINUTES) * 60_000;
+    },
+    set ms(value: number) { buyFillWaitOverrideMs = value; },
+};
 // What one buy order may take on top of its fill wait: pricing, placement, the cancel, the status re-check and ANT's trade-book settlement.
 export const BUY_ORDER_OVERHEAD_MS = 2 * 60_000;
 

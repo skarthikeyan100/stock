@@ -11,6 +11,8 @@ import AntContractMaster from '../../ant/AntContractMaster';
 import ANT from '../../ant/ANT';
 import { roundDownToTick } from '../../util/orderPriceCore';
 import * as exitMonitor from './exitMonitor';
+import { throttleOrderPlacement } from './chunkedOrder';
+import { splitIntoFreezeQtyChunks } from '../../util/quantityChunks';
 import { BuyRequest, BrokerPosition, cancelOrderWithFillRecheck, cancelRestingSellsAheadOfExit, neverShortSellable, emptyExitTrade } from './BrokerExecutor';
 import { setPendingPrismLimitOrderPrice, trackPendingPrismLimitOrder, untrackPendingPrismLimitOrder, findPendingOrdersForSymbol, beginCancelOfPendingPrismLimitOrders, endCancelOfPendingPrismLimitOrders, silenceListenersOfPendingPrismLimitOrders, prismRestingSells, awaitPrismBuy } from './pendingPrismLimitOrders';
 import { sleep } from '../../util/sleep';
@@ -106,7 +108,12 @@ export async function sellContract(userId: string, contract: string, quantity: n
     // Resting sells were cancelled by squareOffOnPrism, so none count against the live position.
     quantity = await neverShortSellable({ ...ownerFields('prism', contract, userId), label: `${contract} (${userId}, Prism)`, quantity, livePosition: () => liveNetQuantityOnPrism(contract), restingSellQuantity: 0, explainRefusal: () => bookkeeping.explainNeverShort('prism', contract) });
     const { orderId } = await prism.placeLimitSellBare(contract, token, quantity, limitPrice, userId, exchange);
+    exitMonitor.noteExitOrderSent('prism', userId, contract);
+    return settlePrismSell(userId, contract, token, orderId, quantity, limitPrice);
+}
 
+// Waits for one placed exit sell and books its fill.
+async function settlePrismSell(userId: string, contract: string, token: string, orderId: string, quantity: number, limitPrice: number): Promise<Trade> {
     const book = async (qty: number, px: number): Promise<Trade> => {
         const trade = new Trade();
         trade.tsym = contract;
@@ -284,7 +291,7 @@ export async function buyOnPrism(request: BuyRequest): Promise<Trade> {
     // waitForPrismBuyFill's comment).
     Log.log(`[order] Buying (Prism) ${tradingSymbol} qty=${quantity} for ${userId} via verified limit order`);
     const prism = Prism.getInstance();
-    const limitPrice = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: instrumentId, exchange: (exchange as 'NFO' | 'BFO') ?? 'NFO', broker: 'prism' });
+    const limitPrice = request.limitPrice ?? await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: instrumentId, exchange: (exchange as 'NFO' | 'BFO') ?? 'NFO', broker: 'prism' });
     quantity = fitToBudget(tradingSymbol, quantity, limitPrice, request.maxCost);
     const { orderId } = await prism.placeLimitBuyBare(tradingSymbol, instrumentId, quantity, limitPrice, userId, (exchange as 'NFO' | 'BFO') ?? 'NFO');
     // On the pending list from placement (awaitPrismBuy): lock-profits and the stop cancels find it, a restart does not orphan it.
@@ -403,7 +410,7 @@ function assertPrismExchange(op: string, exchange?: string): void {
     if (exchange !== undefined && exchange !== 'NFO') throw new Error(`${op}: Prism supports NFO only (got ${exchange})`);
 }
 
-export async function squareOffOnPrism(userId: string, tsym: string, quantity: number, exchange?: string): Promise<Trade> {
+export async function squareOffOnPrism(userId: string, tsym: string, quantity: number, exchange?: string, freezeQty?: number): Promise<Trade> {
     assertPrismExchange('squareOffOnPrism', exchange);
     // Same in-flight guard as the other brokers (broker-prefixed key), so a manual square-off and an exitMonitor stop cannot both sell.
     const pendingKey = `prism:${userId}:${tsym}`;
@@ -413,13 +420,13 @@ export async function squareOffOnPrism(userId: string, tsym: string, quantity: n
     }
     bookkeeping.pendingSquareOffs.add(pendingKey);
     try {
-        return await squareOffOnPrismUnguarded(userId, tsym, quantity);
+        return await squareOffOnPrismUnguarded(userId, tsym, quantity, freezeQty);
     } finally {
         bookkeeping.pendingSquareOffs.delete(pendingKey);
     }
 }
 
-async function squareOffOnPrismUnguarded(userId: string, tsym: string, quantity: number): Promise<Trade> {
+async function squareOffOnPrismUnguarded(userId: string, tsym: string, quantity: number, freezeQty?: number): Promise<Trade> {
     // This broker's rows only (an ant+prism pseudo-user can hold the same tsym on both).
     const isPrismRow = (t: Trade) => t.broker === undefined || t.broker === 'prism';
     const existing = bookkeeping.trades.find((t) => t.tsym === tsym && t.user === userId && isPrismRow(t));
@@ -453,7 +460,50 @@ async function squareOffOnPrismUnguarded(userId: string, tsym: string, quantity:
         Log.log(`[order] squareOffOnPrism: nothing left to sell for ${tsym} (${userId}) after resting sells settled`);
         return emptyExitTrade(userId, tsym, 'prism');
     }
-    return sellContract(userId, tsym, settled.quantity);
+    if (!freezeQty || settled.quantity <= freezeQty) return sellContract(userId, tsym, settled.quantity);
+    return sellSplitOnPrism(userId, tsym, settled.quantity, freezeQty);
+}
+
+// A sell above one freeze order: every order is placed (paced by the order throttle) before any fill is waited for.
+async function sellSplitOnPrism(userId: string, tsym: string, wanted: number, freezeQty: number): Promise<Trade> {
+    assertNoPrismCover(userId, tsym);
+    const prism = Prism.getInstance();
+    const exchange: 'NFO' | 'BFO' = exchangeForTsym(tsym);
+    const token = await prism.getToken(tsym);
+    // One never-short check for the whole quantity (resting sells were cancelled above); the orders add up to no more than it allows.
+    const quantity = await neverShortSellable({ ...ownerFields('prism', tsym, userId), label: `${tsym} (${userId}, Prism)`, quantity: wanted, livePosition: () => liveNetQuantityOnPrism(tsym), restingSellQuantity: 0, explainRefusal: () => bookkeeping.explainNeverShort('prism', tsym) });
+    const waits: Promise<{ trade?: Trade; error?: any }>[] = [];
+    let placementFailure: { error: any } | undefined;
+    for (const chunk of splitIntoFreezeQtyChunks(quantity, freezeQty)) {
+        try {
+            await throttleOrderPlacement('prism');
+            const limitPrice = await exitPriceOnPrism(tsym, exchange);
+            const { orderId } = await prism.placeLimitSellBare(tsym, token, chunk, limitPrice, userId, exchange);
+            if (waits.length === 0) exitMonitor.noteExitOrderSent('prism', userId, tsym);
+            waits.push(settlePrismSell(userId, tsym, token, orderId, chunk, limitPrice).then((trade) => ({ trade }), (error) => ({ error })));
+        } catch (error) {
+            if (waits.length === 0) throw error;
+            placementFailure = { error };
+            break;
+        }
+    }
+    const outcomes = await Promise.all(waits);
+    let filled = 0;
+    let value = 0;
+    for (const { trade, error } of outcomes) {
+        const q = trade ? trade.quantity : Number(error?.filledQuantity) > 0 ? Number(error.filledQuantity) : 0;
+        filled += q;
+        value += q * (trade ? trade.price : Number(error?.averagePrice ?? 0));
+    }
+    const failure = outcomes.find((o) => o.error) ?? placementFailure;
+    if (failure) {
+        throw Object.assign(new Error(`squareOffOnPrism: ${tsym} - sold ${filled}/${quantity}, the rest is not confirmed sold. Underlying error: ${failure.error?.message ?? failure.error}`),
+            { partial: filled > 0, filledQuantity: filled, averagePrice: filled > 0 ? value / filled : 0 });
+    }
+    const total = Object.assign(new Trade(), outcomes[outcomes.length - 1].trade);
+    total.quantity = filled;
+    total.price = value / filled;
+    return total;
 }
 
 // Returns immediately with {orderId} - fill arrives later via
@@ -478,7 +528,7 @@ export async function placeLimitBuyBareOnPrism(userId: string, tradingSymbol: st
     assertPrismExchange('placeLimitBuyBareOnPrism', exchange);
     Log.log(`[order] Bare Prism limit buy ${tradingSymbol} qty=${quantity} price=${price} for ${userId}`);
     const { orderId } = await Prism.getInstance().placeLimitBuyBare(tradingSymbol, instrumentId, quantity, price, userId, exchange);
-    trackPendingPrismLimitOrder({ orderId, userId, tradingSymbol, instrumentId, quantity, exchange, action: 'Buy' });
+    trackPendingPrismLimitOrder({ orderId, userId, tradingSymbol, instrumentId, quantity, exchange, action: 'Buy', limitPrice: price });
     return { orderId };
 }
 

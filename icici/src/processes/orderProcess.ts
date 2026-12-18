@@ -57,6 +57,8 @@ import Prism from '../prism';
 import BreezeOrderNotifyStream from '../breeze/BreezeOrderNotifyStream';
 import { parseBrokerTime } from './order/timedFills';
 import AntOrderNotifyStream from '../ant/AntOrderNotifyStream';
+import KiteOrderNotifyStream from '../kite/KiteOrderNotifyStream';
+import { onRestingTick, requestCheck, startRestingWatch } from './order/restingWatch';
 import * as exitMonitor from './order/exitMonitor';
 import { startMirrorBuy, undoMirrorBuy, onUserSell, mirrorSetTargetStopLoss, forgetRestingMirror, type MirrorLeg, type MirrorHook } from './order/mirror';
 import { isRealUser } from '../util/realUser';
@@ -200,13 +202,31 @@ exitMonitor.setAggregateResolver((t, broker) =>
 // deliver the broker's own 2026-11-11 15:16 square-off), so the safety poll below stays on for every broker.
 AntOrderNotifyStream.onOrderRow = (d) => {
     const filled = Number(d.flqty) > 0 || d.reporttype === 'Fill';
+    if (filled || ANT.isTerminalRejectOrCancel(d.status)) requestCheck('ant', String(d.norenordno));
     void bookkeeping.noteBrokerOrderEvent('ant', { orderId: String(d.norenordno), side: d.trantype === 'S' ? 'Sell' : d.trantype === 'B' ? 'Buy' : null, tsym: d.tsym ? String(d.tsym) : undefined, filled, fillAt: parseBrokerTime(d.fltm) });
 };
 BreezeOrderNotifyStream.onPush = (d) => {
     const filled = d.orderStatus === 'Executed' || d.orderStatus === 'Partially Executed';
+    requestCheck('breeze', String(d.orderReference ?? d.orderPipeId ?? ''));
     void bookkeeping.noteBrokerOrderEvent('breeze', { orderId: String(d.orderReference ?? d.orderPipeId ?? ''), side: d.orderFlow === 'Sell' ? 'Sell' : d.orderFlow === 'Buy' ? 'Buy' : null, filled, fillAt: parseBrokerTime(`${d.messageDate ?? ''} ${d.messageTime ?? ''}`.trim()) });
 };
 bookkeeping.setPendingOrderSource((b) => TRACKERS[b].all());
+
+// A broker-owned exit (a Kite GTT) is booked by the GTT poll: run it at once when a tick reaches its level or Kite reports a completed sell that
+// is not a tracked order, not only every 60 s.
+let lastGttPollAsked = 0;
+function pollGttSoon(): void {
+    if (Date.now() - lastGttPollAsked < 2_000) return;
+    lastGttPollAsked = Date.now();
+    pollGttFills().catch((e) => Log.log('[order] early GTT poll failed:', e?.message ?? e));
+}
+exitMonitor.onBrokerExitLevel((_trade, broker) => { if (broker === 'kite') pollGttSoon(); });
+KiteOrderNotifyStream.onOrderUpdate = (o) => {
+    const orderId = String(o?.order_id ?? '');
+    if (!orderId || !(Number(o.filled_quantity) > 0 || ['COMPLETE', 'CANCELLED', 'REJECTED'].includes(String(o.status)))) return;
+    if (TRACKERS.kite.all().some((x) => x.orderId === orderId)) requestCheck('kite', orderId);
+    else if (o.transaction_type === 'SELL' && o.status === 'COMPLETE') pollGttSoon();
+};
 bookkeeping.onOutsideClose({ mark: markRestingSellTrim, run: runRestingSellTrim });
 
 function connectAntOrderNotifyIfSessionValid(context: string): void {
@@ -1216,6 +1236,7 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
                 const failedReloads: string[] = [];
                 const safely = (name: string, fn: () => void) => { try { fn(); } catch (e) { failedReloads.push(name); Log.log(`[order] reloadSession: ${name} failed (continuing with the others):`, e); } };
                 safely('kite', () => Kite.getInstance().reloadSession());
+                safely('kite order-notify', () => KiteOrderNotifyStream.connect());
                 safely('prism', () => NorenRestApi.reloadToken());
                 safely('ant', () => ANT.getInstance().reloadSession());
                 safely('ant order-notify', () => connectAntOrderNotifyIfSessionValid('reloadSession'));
@@ -1325,7 +1346,7 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
             case 'buyContractBare': {
                 const estimatedValue = req.payload.price && req.payload.quantity ? req.payload.price * req.payload.quantity : undefined;
                 return await placeOrderWithPendingGuard(req, estimatedValue, () =>
-                    marketBuyBareChunked(getBrokerExecutor(req.userId, req.payload.broker), req.userId, req.payload.tradingSymbol, req.payload.instrumentToken, req.payload.quantity, req.payload.exchange, undefined, req.payload.maxCost),
+                    marketBuyBareChunked(getBrokerExecutor(req.userId, req.payload.broker), req.userId, req.payload.tradingSymbol, req.payload.instrumentToken, req.payload.quantity, req.payload.exchange, undefined, req.payload.maxCost, req.payload.limitPrice),
                 );
             }
 
@@ -1478,7 +1499,7 @@ async function seedRestoredPrices(): Promise<void> {
 // openTrades / canPlaceOrder / squareOff wait for it instead of reading `trades` half-built.
 let mongoRestoreRun: Promise<MongoRestoreResult> | null = null;
 function runMongoRestore(context: string): Promise<MongoRestoreResult> {
-    const run = bookkeeping.restoreOpenTradesFromMongo().then((r) => {
+    const run = bookkeeping.restoreOpenTradesFromMongo({ incremental: true }).then((r) => {
         exitMonitor.reconcileFromTrades(bookkeeping.trades);
         Log.log(`[order] restore from Mongo (${context}): ${r.ok ? `ok, ${r.restored} trade(s)` : `FAILED - ${r.error}`}`);
         void seedRestoredPrices().catch((e) => Log.log('[order] pricing the restored positions failed (they show their cost until a tick):', e?.message ?? e));
@@ -1582,6 +1603,11 @@ function runEodRepair(context: string, brokers: readonly (typeof EOD_BROKERS)[nu
         // Order book: let the pending-limit-order trackers resolve what the brokers now say (they already poll every 15 s; this is one more pass).
         for (const name of TRACKER_BROKERS) await TRACKERS[name].poll().catch((e: any) => Log.log(`[order] EOD sync: pending ${name} order poll failed:`, e?.message ?? e));
         exitMonitor.reconcileFromTrades(bookkeeping.trades);
+        // The sync may have booked or repaired fills: store the open contracts again from a full pass, for the next restart.
+        if (!readOnlyFills) {
+            const r = await bookkeeping.restoreOpenTradesFromMongo({ snapshotOnly: true });
+            if (!r.ok) Log.log(`[order] ALERT: EOD sync: the open-contracts snapshot was not rebuilt: ${r.error}`);
+        }
         if (!readOnlyFills) try {
             const set: Record<string, unknown> = { updatedAt: new Date() };
             // afterClose: only a run made at/after the EOD sync time counts as "the EOD sync is done" - an intraday /reconcile or `npm run sync` must not stop the scheduled one.
@@ -1672,6 +1698,7 @@ async function onTick(tick: any) {
     if (tick.type === 'option') {
         const quote = Object.assign(new OptionQuote(), tick.quote) as OptionQuote;
         priceBook.record(tick.source ?? DEFAULT_FEED_SOURCE, quote.token, quote.ltp); // the prices lock profits sells at
+        onRestingTick(quote);
         await exitMonitor.handleOptionTick(quote);
         await onPaperTick(quote); // resting paper-broker sells fill on a crossing tick (in-memory book)
     }
@@ -1795,6 +1822,8 @@ export async function startOrderProcess() {
         }
     });
 
+    startRestingWatch();
+    try { KiteOrderNotifyStream.connect(); } catch (e) { Log.log('[order] Kite order-update stream not connected (the poll covers it):', e); }
     connectAntOrderNotifyIfSessionValid('startup');
     connectBreezeOrderNotifyIfSessionValid('startup').catch((e) => Log.log('[order] connectBreezeOrderNotifyIfSessionValid failed:', e));
 

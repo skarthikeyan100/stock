@@ -162,3 +162,39 @@ export function netWithShortCover<T extends FillDoc>(fills: T[]): { pieces: Clos
     }
     return { pieces, shortPieces, open: open.filter((l) => l.remaining > 0), unmatched: stillUnmatched };
 }
+
+/**
+ * Weighted-average cost for ONE user's fills of ONE contract, in time order: the SAME rule the live books use (a Buy blends into the average, a Sell takes
+ * the average out and leaves it unchanged, flat starts again). Every price rebuilt from fills (restart restore, closed-trade repair) must come from here: a
+ * FIFO price for the lots left after a partial sell does not add up with the average-cost rows already booked, so closedTrades drifted from the broker's cash
+ * (live 2026-12-17, AddOnStopSimpleContinuous-Breeze 25800CE: cost booked 2154 short). Which lots survive is still netFifoLots; only the price is this.
+ * `coverShort`: as netWithShortCover, a Sell with nothing held is covered by later Buys, which then do not enter the average.
+ * `sellCost`: the average each Sell was booked against (absent for a Sell with nothing held).
+ */
+export function averageCost<T extends FillDoc>(fills: T[], coverShort = false): { quantity: number; price: number; sellCost: Map<T, number> } {
+    let quantity = 0;
+    let cost = 0;
+    let short = 0;
+    const sellCost = new Map<T, number>();
+    for (const f of fills) {
+        let q = Number(f.quantity);
+        if (!(q > 0)) continue;
+        if (f.action === 'Buy') {
+            const covered = Math.min(short, q);
+            short -= covered;
+            q -= covered;
+            quantity += q;
+            cost += q * Number(f.price ?? 0);
+        } else if (f.action === 'Sell') {
+            const sold = Math.min(q, quantity);
+            if (sold > 0) {
+                const avg = cost / quantity;
+                sellCost.set(f, avg);
+                quantity -= sold;
+                cost = quantity > 0 ? cost - avg * sold : 0;
+            }
+            if (coverShort) short += q - sold;
+        }
+    }
+    return { quantity, price: quantity > 0 ? cost / quantity : 0, sellCost };
+}

@@ -231,8 +231,8 @@ async function marketSellOf(userId: string, tsym: string, token: string | undefi
 
 // An intended market buy: priced by the central order price (the best bid, like every real broker) and placed as a limit buy that rests until the
 // market is at or below it. Like the real executors it waits BUY_FILL_WAIT for the fill, and on timeout cancels and throws (nothing is booked then).
-async function marketBuyOf(userId: string, tsym: string, token: string, quantity: number, exchange: OptionExchange, maxCost?: number): Promise<Trade> {
-    const price = await orderPriceOf({ side: 'BUY', tsym, token, exchange, broker: 'paper' });
+async function marketBuyOf(userId: string, tsym: string, token: string, quantity: number, exchange: OptionExchange, maxCost?: number, limitPrice?: number): Promise<Trade> {
+    const price = limitPrice ?? await orderPriceOf({ side: 'BUY', tsym, token, exchange, broker: 'paper' });
     quantity = fitToBudget(tsym, quantity, price, maxCost);
     const { orderId } = await placeLimit('Buy', userId, tsym, token, quantity, price, exchange);
     const until = Date.now() + BUY_FILL_WAIT.ms;
@@ -263,7 +263,7 @@ export const PaperExecutor: BrokerExecutor = {
     enterShort: unsupported('short selling'),
     buyToClose: unsupported('short selling'),
 
-    marketBuy: (userId, tsym, token, quantity, exchange, maxCost) => marketBuyOf(userId, tsym, token, quantity, exchange, maxCost),
+    marketBuy: (userId, tsym, token, quantity, exchange, maxCost, limitPrice) => marketBuyOf(userId, tsym, token, quantity, exchange, maxCost, limitPrice),
     marketSell: (userId, tsym, token, quantity, exchange) => marketSellOf(userId, tsym, token, quantity, exchange),
     squareOff: (userId, tsym, quantity, exchange) => marketSellOf(userId, tsym, undefined, quantity, exchange as OptionExchange),
 

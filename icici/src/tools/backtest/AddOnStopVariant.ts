@@ -5,7 +5,7 @@
  *   maxOpenQty          no add when the open quantity (CE + PE) plus the add would exceed this
  *   readdCooldownMinutes after a stop-out, no add to that contract for this long; ends early when an opposite-side leg books a profit
  *   stopTighten         a hedge / add leg closing at a profit moves the stop of every open opposite leg up by this many points (cumulative, never closer than 5 below entry)
- *   trailPoints         no resting sell: once a leg has traded at entry + target it is sold at market when its price falls this far below its highest tick
+ *   (trailPoints is part of the production AddOnStop strategy itself since 2026-12-18)
  */
 import OrderClient from '../../processes/strategies/OrderClient';
 import { INDEX_LOT_SIZE } from '../../constants';
@@ -18,7 +18,6 @@ const MIN_STOP_POINTS = 5;
 export default class AddOnStopVariant extends AddOnStopSimpleContinuousStrategy {
     private cooldownUntil = new Map<string, { until: number; right: SimpleLeg['right'] }>(); // tsym -> no add before
     private tightened = new Map<string, number>(); // leg id -> points its stop was moved up
-    private peak = new Map<string, number>(); // leg id -> highest tick seen
 
     // The config type and the backtest's SUPPORTED list know this class under the live name.
     getClassName(): string { return 'AddOnStopSimpleContinuousStrategy'; }
@@ -57,7 +56,6 @@ export default class AddOnStopVariant extends AddOnStopSimpleContinuousStrategy 
         if (tighten > 0 && profit && stopped.role === 'hedge') {
             for (const l of this.openLegs()) if (l.right !== stopped.right) this.tightened.set(l.id, (this.tightened.get(l.id) ?? 0) + tighten);
         }
-        this.peak.delete(stopped.id);
     }
 
     protected completeStopDistance(leg: SimpleLeg): number {
@@ -66,23 +64,8 @@ export default class AddOnStopVariant extends AddOnStopSimpleContinuousStrategy 
         return base > 0 && t > 0 ? Math.max(MIN_STOP_POINTS, base - t) : base;
     }
 
-    protected async placeSell(leg: SimpleLeg): Promise<void> {
-        if (this.num('trailPoints') > 0) return; // trailing: no resting sell
-        await super.placeSell(leg);
-    }
-
-    protected async legTick(leg: SimpleLeg, ltp: number): Promise<void> {
-        if (leg.status === 'open' && ltp > (this.peak.get(leg.id) ?? 0)) this.peak.set(leg.id, ltp);
-        await super.legTick(leg, ltp);
-    }
-
     protected exitReason(leg: SimpleLeg, ltp: number): ExitReason | undefined {
-        let why = super.exitReason(leg, ltp);
-        const trail = this.num('trailPoints');
-        const peak = this.peak.get(leg.id) ?? 0;
-        if (!why && trail > 0 && peak >= this.targetOf(leg) && ltp <= peak - trail) {
-            why = { label: 'SELL DRIFT', detail: `${leg.tsym} TRAIL ${ltp} <= peak ${peak} - ${trail} (target ${this.targetOf(leg)} reached)` };
-        }
+        const why = super.exitReason(leg, ltp);
         // The mock broker's market sell takes the lot of this entry (several legs of one contract hold the same quantity).
         if (why) void (OrderClient.getInstance() as any).setSellHint(this.userId, leg.entry);
         return why;

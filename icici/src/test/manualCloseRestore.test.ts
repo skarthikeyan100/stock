@@ -84,7 +84,7 @@ async function main() {
     docs.length = 0;
     fill('Buy', 130, 100, { token: '45389', minute: 1 }); fill('Buy', 195, 110, { token: '45389', minute: 2 }); fill('Sell', 130, 95, { minute: 3 });
     r = await restore();
-    assert(r.length === 1 && r[0].quantity === 195 && Math.abs(r[0].price - 110) < 1e-9, 'two lots, one closed: the other restored at its own price');
+    assert(r.length === 1 && r[0].quantity === 195 && Math.abs(r[0].price - 106) < 1e-9, 'two lots, part sold: the rest restored at the weighted average the live books keep');
 
     // two expiries sharing a tsym (Breeze style): a tokenless sell must NOT be applied when another token exists on the tsym
     docs.length = 0;

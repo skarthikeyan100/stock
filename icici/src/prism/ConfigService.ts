@@ -54,11 +54,18 @@ class ConfigService {
     fresh.settings = fresh.settings || {};
     applyDelta(config.settings, this.loadedSnapshot.settings, fresh.settings);
     fresh.strategies = Array.isArray(fresh.strategies) ? fresh.strategies : [];
-    const snapByKey = new Map((this.loadedSnapshot.strategies || []).map((s) => [this.instanceKey(s), s]));
+    // Several blocks can share one instanceKey (the same type with no userId, e.g. two SimpleContinuousStrategy blocks with different brokers).
+    // Pair them by their position among the blocks of that key (n-th in memory <-> n-th in the snapshot <-> n-th in the file). Keying a Map or a
+    // find() by instanceKey alone paired EVERY block with the first file block and the LAST snapshot block, so a change to one block
+    // (enabled: false) was judged "unchanged" against another block's snapshot and was dropped (2026-12-15 combinedMaxProfit lock).
+    const nth = (list: any[], key: string, n: number) => list.filter((s: any) => s && this.instanceKey(s) === key)[n];
+    const seen = new Map<string, number>();
     for (const cur of config.strategies || []) {
       const key = this.instanceKey(cur);
-      const block = fresh.strategies.find((s: any) => s && this.instanceKey(s) === key);
-      const snap = snapByKey.get(key);
+      const n = seen.get(key) || 0;
+      seen.set(key, n + 1);
+      const block = nth(fresh.strategies, key, n);
+      const snap = nth(this.loadedSnapshot.strategies || [], key, n);
       if (!block) { if (!snap) fresh.strategies.push(cur); continue; } // a block the operator removed meanwhile is not resurrected
       applyDelta(cur, snap, block);
     }

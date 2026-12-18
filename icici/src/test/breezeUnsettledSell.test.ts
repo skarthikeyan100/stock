@@ -27,7 +27,6 @@ async function main() {
     const breeze: any = Breeze.getInstance();
     breeze.hasValidSession = async () => true;
     breeze.placeOrder = async (o: any) => { placed.push(o); return { orderId: `S${placed.length}` }; };
-    breeze.getQuotes = async () => ({ Success: [{ best_bid_price: '99', best_offer_price: '100', ltp: '100' }] });
     breeze.getFillPrice = async () => { throw new Error('not filled'); };
     breeze.cancelOrder = async () => { throw new Error('cancel refused'); };
     breeze.getOrderDetail = async () => { if (!status) throw new Error('order detail unreadable'); return { Success: [status] }; };

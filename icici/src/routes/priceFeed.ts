@@ -28,6 +28,7 @@ const UNUSED_TOKEN_MS = 60_000;
 const MAX_TOKENS = 400;
 const MAX_CLIENTS_PER_USER = 6;
 const FLASH_ISSUED_MS = 60_000;
+const FLASH_PRICE_MAX_AGE_MS = 15_000; // as old as a price the page still offers on a buy button
 
 const orderClient = OrderClient.getInstance();
 const clients = new Set<Client>();
@@ -36,6 +37,7 @@ const prices = new Map<string, { ltp: number; at: number }>();
 const watched = new Map<string, { exchange: Exchange; neededAt: number }>();
 const strikes = new Map<string, { strike: number; next?: number; since?: number }>();
 const flashIssued = new Map<string, number>(); // `${user}|${index}|${type}|${strike}` -> last time shown to that user
+const flashTokens = new Map<string, string>(); // `${user}|${index}|${type}` (and `|${index}|${type}` for any viewer) -> token on the Flash Trade button
 let orderState: { pending: any[]; positions: Array<{ user: string; broker: string; tsym: string; token: string }>; outcomes: any[] } = { pending: [], positions: [], outcomes: [] };
 let orderStateAt = 0;
 let orderStateBusy = false;
@@ -56,6 +58,17 @@ export function onPriceTick(tick: any): void {
 export function wasFlashContractShown(user: string, index: string, right: string, strike: number): boolean {
     const at = flashIssued.get(`${user}|${index}|${right === 'put' ? 'PE' : 'CE'}|${strike}`);
     return at !== undefined && Date.now() - at <= FLASH_ISSUED_MS;
+}
+
+/** The lower of the live Flash Trade CE / PE prices on the user's screen, else (no live one of theirs) of NIFTY's as any viewer sees it;
+ * undefined when the feed has no fresh one. Reads only what the price stream already holds: no subscription, no broker call. */
+export function liveFlashPrice(user: string): number | undefined {
+    const now = Date.now();
+    const lowest = (keys: string[]): number | undefined => {
+        const live = keys.map((k) => prices.get(flashTokens.get(k) ?? '')).filter((p) => p !== undefined && now - p.at <= FLASH_PRICE_MAX_AGE_MS).map((p) => p!.ltp);
+        return live.length ? Math.min(...live) : undefined;
+    };
+    return lowest([`${user}|NIFTY|CE`, `${user}|NIFTY|PE`, `${user}|SENSEX|CE`, `${user}|SENSEX|PE`]) ?? lowest(['|NIFTY|CE', '|NIFTY|PE']);
 }
 
 function want(w: Wanted, now: number): void {
@@ -132,8 +145,22 @@ function antTokenOf(p: { broker: string; tsym: string; token: string }): string 
 
 function messageFor(client: Client, now: number): object {
     const flash = { call: flashQuote(client.index, 'CE', now), put: flashQuote(client.index, 'PE', now) };
-    for (const [type, q] of [['CE', flash.call], ['PE', flash.put]] as const) if (q && q.price !== null) flashIssued.set(`${client.user}|${client.index}|${type}|${q.strike}`, now);
-    const positions = orderState.positions.filter((p) => p.user === client.user).map((p) => {
+    for (const [type, q] of [['CE', flash.call], ['PE', flash.put]] as const) if (q && q.price !== null) {
+        flashIssued.set(`${client.user}|${client.index}|${type}|${q.strike}`, now);
+        flashTokens.set(`${client.user}|${client.index}|${type}`, q.token);
+        flashTokens.set(`|${client.index}|${type}`, q.token);
+    }
+    // The viewer's open positions plus the contracts of their pending orders (a buy not yet filled has no position, but the page shows its live price).
+    const mine = orderState.positions.filter((p) => p.user === client.user);
+    const listed = new Set(mine.map((p) => `${p.broker}|${p.token}|${p.tsym}`));
+    for (const o of orderState.pending) {
+        if (o.userId !== client.user || !o.token || !o.tsym) continue;
+        const key = `${o.broker}|${o.token}|${o.tsym}`;
+        if (listed.has(key)) continue;
+        listed.add(key);
+        mine.push({ user: client.user, broker: o.broker, tsym: String(o.tsym), token: String(o.token) });
+    }
+    const positions = mine.map((p) => {
         const token = antTokenOf(p);
         if (token) want({ token, exchange: exchangeForTsym(p.tsym) }, now);
         const price = token ? prices.get(token) : undefined;

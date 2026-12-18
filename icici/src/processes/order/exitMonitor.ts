@@ -1,4 +1,5 @@
 import Log from '../../util/Log';
+import { ceilToTick } from '../../util/tick';
 import { DataLink } from '../../ipc/DataLink';
 import { OptionQuote, Trade } from '../../model/model';
 import configService from '../../prism/ConfigService';
@@ -70,7 +71,7 @@ function feedSourceOf(broker: Broker): string {
 // needs to go out: with the composite key above, two users can both hold
 // entries for the same token, and the token-level websocket subscription
 // (owned by `data`'s AntDataStream, a plain non-ref-counted Set - see
-// dataProcess.ts / AntDataStream.ts) must only be dropped once the *last*
+// dataProcess.ts / PrismDataStream.ts) must only be dropped once the *last*
 // watcher for that token is gone. Otherwise unregistering one user's trade
 // would silently kill live ticks (and therefore target/SL monitoring) for
 // another user's still-open trade on the same token.
@@ -123,6 +124,24 @@ export { RETRY_BASE_MS };
 export const RETRY_MAX_MS = RETRY_CAP_MS;
 export const NEVER_SHORT_MAX_ATTEMPTS = 3;
 export const retryDelayMs = retryBackoffMs;
+
+// Tick-to-order delay of an exit, logged when its first sell order has been accepted by the broker.
+const exitTriggeredAt = new Map<string, number>();
+export function noteExitOrderSent(broker: Broker, user: string, tsym: string): void {
+    const key = `${broker}:${user}:${tsym}`;
+    const at = exitTriggeredAt.get(key);
+    if (at === undefined) return;
+    exitTriggeredAt.delete(key);
+    Log.log(`[order] exitMonitor: ${tsym} (${user}, ${broker}) exit order accepted by the broker ${Date.now() - at} ms after the tick`);
+}
+
+// A tick at or through the target / stop of a broker-owned (watch-only) exit: the broker is selling, so its fill is looked up at once instead of at
+// the next poll (orderProcess.ts wires the Kite GTT poll, throttled there).
+type LevelReachedListener = (trade: Trade, broker: Broker) => void;
+let levelReached: LevelReachedListener | undefined;
+export function onBrokerExitLevel(listener: LevelReachedListener): void {
+    levelReached = listener;
+}
 
 export function onPriceUpdate(listener: PriceUpdateListener): void {
     priceUpdateListeners.push(listener);
@@ -217,7 +236,8 @@ function registerTradeInternal(trade: Trade, exchange: 'NFO' | 'BFO', broker: Br
 export function watchAggregate(user: string, tsym: string, token: string, exchange: 'NFO' | 'BFO', broker: Broker): void {
     const row = aggregateResolver?.({ tsym, user, token } as Trade, broker);
     if (!row || !row.token || (row.targetPrice == null && row.stopLossPrice == null)) return;
-    registerTrade(row, exchange, broker, false);
+    // A Kite row already under a broker GTT is the broker's to exit (gttRelease.coverWithGtts extends the cover to the rest, or hands all of it back).
+    registerTrade(row, exchange, broker, broker === 'kite' && row.gttTriggerId != null);
 }
 
 // `broker` omitted removes every broker's entry for this user+token.
@@ -284,7 +304,28 @@ export function reconcileFromTrades(trades: Trade[]): void {
     }
 }
 
-export async function handleOptionTick(quote: OptionQuote): Promise<void> {
+// A target exit never pulls a resting lock sell (lockProfits.ts, never moved lower) down: the wiring (orderProcess.ts) gives the highest locked price
+// resting for the position.
+type LockSellResolver = (trade: Trade, broker: Broker) => number | undefined;
+let lockSellResolver: LockSellResolver | undefined;
+export function setLockSellResolver(resolver: LockSellResolver): void {
+    lockSellResolver = resolver;
+}
+export function lockSellAbove(trade: Trade, broker: Broker, price: number): number | undefined {
+    const locked = lockSellResolver?.(trade, broker);
+    return locked !== undefined && locked > price ? locked : undefined;
+}
+
+// An edit put the target at or below the live price: sell now instead of waiting for the next tick - the same exit, floor and retry as a tick
+// that hits the target. Returns without waiting for the sell.
+export function exitNow(trade: Trade, exchange: 'NFO' | 'BFO', broker: Broker): void {
+    registerTrade(trade, exchange, broker, false);
+    handleOptionTick({ token: trade.token, ltp: trade.lastTradePrice } as OptionQuote, monitorKey(trade.user, trade.token, broker))
+        .catch((e) => Log.log(`[order] ALERT: exitMonitor: selling ${trade.tsym} (${trade.user}, ${broker}) at once failed:`, e));
+}
+
+// `onlyKey`: evaluate just that monitored entry (exitNow).
+export async function handleOptionTick(quote: OptionQuote, onlyKey?: string): Promise<void> {
     const tokenStr = String(quote.token);
     // A token can now have more than one monitored entry (one per user
     // holding a position in that contract - see monitorKey above), so
@@ -294,13 +335,15 @@ export async function handleOptionTick(quote: OptionQuote): Promise<void> {
     // below, for an earlier match in this same loop) can't disturb
     // iteration of the remaining matches.
     const matches: MonitoredTrade[] = [];
-    for (const entry of monitored.values()) {
-        if (entry.trade.token === tokenStr) matches.push(entry);
+    for (const [key, entry] of monitored.entries()) {
+        if (entry.trade.token === tokenStr && (onlyKey === undefined || key === onlyKey)) matches.push(entry);
     }
     if (matches.length === 0) return;
 
     const now = Date.now();
     let notifiedListeners = false;
+    // Every exit this tick triggers is sent at once: one holder's sell (waiting for its fill) must not hold back another's on the same contract.
+    const exits: Promise<void>[] = [];
 
     for (const entry of matches) {
         const { trade, exchange, broker, watchOnly } = entry;
@@ -324,7 +367,10 @@ export async function handleOptionTick(quote: OptionQuote): Promise<void> {
         // booked sell (a GTT) / closed with the bracket (ANT); the executors' never-short guard stops a second sell of the same quantity.
         const hardStop = aggregate?.hardStopPrice ?? trade.hardStopPrice;
         const hardHit = hardStop != null && quote.ltp <= hardStop;
-        if (watchOnly && !hardHit) continue;
+        if (watchOnly && !hardHit) {
+            if ((trade.targetPrice != null && quote.ltp >= trade.targetPrice) || (trade.stopLossPrice != null && quote.ltp <= trade.stopLossPrice)) levelReached?.(aggregate ?? trade, broker);
+            continue;
+        }
         // A trade that carries a broker exit (a Kite GTT id) is broker-owned whatever flag this entry was registered with: a restart
         // restores the row before its GTT id is known and registers it active (live 2026-11-12: the stop then fired at the broker AND
         // here). Never run a competing squareoff for it; the GTT-fill poll books the broker's exit.
@@ -346,6 +392,7 @@ export async function handleOptionTick(quote: OptionQuote): Promise<void> {
         const hitTarget = trade.targetPrice != null && quote.ltp >= trade.targetPrice;
         const hitStopLoss = hardHit || (trade.stopLossPrice != null && quote.ltp <= trade.stopLossPrice);
         if (!hitTarget && !hitStopLoss) continue;
+        if (!hitStopLoss && lockSellAbove(trade, broker, quote.ltp) !== undefined) continue; // the lock sell stays at its price
         if (!exitRetry.due(gateKey, isPastEodClose(), now)) continue; // a failed squareoff is waiting out its back-off or its broker's pause
 
         // Unregister before awaiting the exit so a second tick arriving while the
@@ -364,50 +411,58 @@ export async function handleOptionTick(quote: OptionQuote): Promise<void> {
             Log.log(`[order] exitMonitor has no exit handler registered for broker '${broker}' - cannot square off`, trade.tsym);
             continue;
         }
-        const key = monitorKey(trade.user, trade.token, broker);
-        try {
-            // Size the exit off the aggregate row (all chunks), falling back to the monitored trade.
-            // A target exit's floor is the target itself: no chunk of it may sell below the target (a stop-loss has no floor).
-            const minSellPrice = hitTarget && !hitStopLoss ? (aggregate?.targetPrice ?? trade.targetPrice) ?? undefined : undefined;
-            await exitHandler(aggregate ?? trade, exchange, minSellPrice);
-            exitRetry.forget(key);
-        } catch (e) {
-            // A transient failure here (network hiccup, broker rate limit, etc.) must not silently end target/SL protection on this
-            // position for the rest of the day: put the watch back, but behind the retry gate (see retryGate above).
-            const attempts = exitRetry.failures(key) + 1;
-            const neverShort = /NEVER-SHORT GUARD: nothing sellable/.test(String((e as any)?.message ?? e));
-            if (neverShort) {
-                // The broker holds nothing sellable: it already closed this position (GTT/bracket fired, a resting sell filled) or the
-                // tracking is stale. Ask the broker's resolver to book it - once, here, not per tick.
-                try {
-                    await resolveHandlers.get(broker)?.(aggregate ?? trade, exchange);
-                } catch (re) {
-                    Log.log(`[order] exitMonitor: resolving the broker-side exit of ${trade.tsym} (${trade.user}, ${broker}) failed:`, re);
-                }
-                const stillOpen = aggregateResolver ? aggregateResolver(trade, broker) !== undefined : true;
-                if (!stillOpen) {
-                    Log.log(`[order] exitMonitor: ${trade.tsym} (${trade.user}, ${broker}) was already closed at the broker and is now booked - squareoff not needed`);
-                    exitRetry.forget(key);
-                    continue;
-                }
-                if (attempts >= NEVER_SHORT_MAX_ATTEMPTS) {
-                    Log.log(`[order] ALERT: exitMonitor gave up squaring off ${trade.tsym} (${trade.user}, ${broker}) after ${attempts} refusals - the broker holds nothing sellable but the position is still open here; the next GTT poll or npm run sync (POST /sync) books it`);
-                    exitRetry.forget(key);
-                    continue;
-                }
-            }
-            if (aggregateResolver && aggregateResolver(trade, broker) === undefined) {
-                // The failed exit lost a race with another sell that closed the whole position (its fill was booked while this entry was
-                // unregistered in flight): nothing to retry, do not put the watch back.
-                Log.log(`[order] exitMonitor: ${trade.tsym} (${trade.user}, ${broker}) closed meanwhile by another path - not re-registering the watch`);
+        exitTriggeredAt.set(`${broker}:${trade.user}:${trade.tsym}`, Date.now());
+        exits.push((async () => {
+            const key = monitorKey(trade.user, trade.token, broker);
+            try {
+                // Size the exit off the aggregate row (all chunks), falling back to the monitored trade.
+                // A target exit's floor is the target itself: no chunk of it may sell below the target (a stop-loss has no floor).
+                const floorPrice = hitTarget && !hitStopLoss ? (aggregate?.targetPrice ?? trade.targetPrice) ?? undefined : undefined;
+                // Up to the tick: a persisted off-tick target must not become a sell price the broker rejects.
+                const minSellPrice = floorPrice != null ? ceilToTick(floorPrice) : undefined;
+                await exitHandler(aggregate ?? trade, exchange, minSellPrice);
                 exitRetry.forget(key);
-                continue;
+            } catch (e) {
+                // A transient failure here (network hiccup, broker rate limit, etc.) must not silently end target/SL protection on this
+                // position for the rest of the day: put the watch back, but behind the retry gate (see retryGate above).
+                const attempts = exitRetry.failures(key) + 1;
+                const neverShort = /NEVER-SHORT GUARD: nothing sellable/.test(String((e as any)?.message ?? e));
+                if (neverShort) {
+                    // The broker holds nothing sellable: it already closed this position (GTT/bracket fired, a resting sell filled) or the
+                    // tracking is stale. Ask the broker's resolver to book it - once, here, not per tick.
+                    try {
+                        await resolveHandlers.get(broker)?.(aggregate ?? trade, exchange);
+                    } catch (re) {
+                        Log.log(`[order] exitMonitor: resolving the broker-side exit of ${trade.tsym} (${trade.user}, ${broker}) failed:`, re);
+                    }
+                    const stillOpen = aggregateResolver ? aggregateResolver(trade, broker) !== undefined : true;
+                    if (!stillOpen) {
+                        Log.log(`[order] exitMonitor: ${trade.tsym} (${trade.user}, ${broker}) was already closed at the broker and is now booked - squareoff not needed`);
+                        exitRetry.forget(key);
+                        return;
+                    }
+                    if (attempts >= NEVER_SHORT_MAX_ATTEMPTS) {
+                        Log.log(`[order] ALERT: exitMonitor gave up squaring off ${trade.tsym} (${trade.user}, ${broker}) after ${attempts} refusals - the broker holds nothing sellable but the position is still open here; the next GTT poll or npm run sync (POST /sync) books it`);
+                        exitRetry.forget(key);
+                        return;
+                    }
+                }
+                if (aggregateResolver && aggregateResolver(trade, broker) === undefined) {
+                    // The failed exit lost a race with another sell that closed the whole position (its fill was booked while this entry was
+                    // unregistered in flight): nothing to retry, do not put the watch back.
+                    Log.log(`[order] exitMonitor: ${trade.tsym} (${trade.user}, ${broker}) closed meanwhile by another path - not re-registering the watch`);
+                    exitRetry.forget(key);
+                    return;
+                }
+                const f = exitRetry.fail(broker, key, e);
+                if (f.log) Log.log(`[order] ${f.alert ? 'ALERT: ' : ''}exitMonitor squareoff failed for ${trade.tsym} (${trade.user}, ${broker}), attempt ${f.n} - retrying in ${f.delayMs / 1000}s or later:`, (e as any)?.message ?? e);
+                // The failed exit may have removed a Kite position's GTTs ahead of its sell (gttRelease.ts): with no broker exit left, watch it actively.
+                const gttGone = broker === 'kite' && trade.gttTriggerId == null && aggregateResolver?.(trade, broker)?.gttTriggerId == null;
+                registerTradeInternal(trade, exchange, broker, watchOnly && !gttGone, true);
+            } finally {
+                exitTriggeredAt.delete(`${broker}:${trade.user}:${trade.tsym}`); // no order went out: a later sell must not be timed from this tick
             }
-            const f = exitRetry.fail(broker, key, e);
-            if (f.log) Log.log(`[order] ${f.alert ? 'ALERT: ' : ''}exitMonitor squareoff failed for ${trade.tsym} (${trade.user}, ${broker}), attempt ${f.n} - retrying in ${f.delayMs / 1000}s or later:`, (e as any)?.message ?? e);
-            // The failed exit may have removed a Kite position's GTTs ahead of its sell (gttRelease.ts): with no broker exit left, watch it actively.
-            const gttGone = broker === 'kite' && trade.gttTriggerId == null && aggregateResolver?.(trade, broker)?.gttTriggerId == null;
-            registerTradeInternal(trade, exchange, broker, watchOnly && !gttGone, true);
-        }
+        })());
     }
+    await Promise.all(exits);
 }

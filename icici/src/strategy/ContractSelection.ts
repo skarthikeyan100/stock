@@ -79,9 +79,10 @@ export default class ContractSelection {
 
     // The side PCR (cached) and the order-book surplus BOTH favour, and the contract `ops` picks for it. null = no entry yet: either signal is missing or they
     // disagree (retried; the surplus read is repeated at most every ENTRY_SIGNAL_MS). The strategy must forward option ticks to its MomentumSignal.
-    async getContractByPcrAndSurplus(spot: number, now: number, logTag: string, ops: LegBrokerOps, minPremium: number, skipNearestExpiryDay: boolean | undefined): Promise<{ right: Right; contract: LegContract } | null> {
-        const pcrSide = await this.getCachedDirectionByPcr(spot, now, logTag);
-        if (pcrSide === null) return null;
+    // `usePcr` false: the surplus alone picks the side. PCR is not fetched; no surplus side (a missing reading, equal, neither positive) = no entry yet.
+    async getContractByPcrAndSurplus(spot: number, now: number, logTag: string, ops: LegBrokerOps, minPremium: number, skipNearestExpiryDay: boolean | undefined, usePcr = true): Promise<{ right: Right; contract: LegContract } | null> {
+        const pcrSide = usePcr ? await this.getCachedDirectionByPcr(spot, now, logTag) : null;
+        if (usePcr && pcrSide === null) return null;
         if (Date.now() - this.entrySignalAt < ENTRY_SIGNAL_MS) return null;
         this.entrySignalAt = Date.now();
         let book: Awaited<ReturnType<ContractSelection['getDirectionBySurplus']>>;
@@ -91,14 +92,16 @@ export default class ContractSelection {
             Log.log(`${logTag} entry signal: surplus unavailable (${e?.message ?? e}), no entry yet`);
             return null;
         }
-        const line = `PCR favours ${pcrSide}, surplus CE ${book.ce ?? 'n/a'} PE ${book.pe ?? 'n/a'} favours ${book.side ?? 'none'}`;
-        if (book.side !== pcrSide) {
-            if (line !== this.lastEntryLine) Log.log(`${logTag} entry signal: ${line} - they must agree, no entry yet`);
+        const surplusLine = `surplus CE ${book.ce ?? 'n/a'} PE ${book.pe ?? 'n/a'} favours ${book.side ?? 'none'}`;
+        const line = usePcr ? `PCR favours ${pcrSide}, ${surplusLine}` : `${surplusLine} (PCR not used)`;
+        const right = usePcr && book.side !== pcrSide ? null : book.side;
+        if (right === null) {
+            if (line !== this.lastEntryLine) Log.log(`${logTag} entry signal: ${line}${usePcr ? ' - they must agree' : ''}, no entry yet`);
             this.lastEntryLine = line;
             return null;
         }
         Log.log(`${logTag} entry signal: ${line}`);
-        return { right: pcrSide, contract: await ops.pickContract(this.strategy.userId, spot, pcrSide, minPremium, [], skipNearestExpiryDay) };
+        return { right, contract: await ops.pickContract(this.strategy.userId, spot, right, minPremium, [], skipNearestExpiryDay) };
     }
 
     // Surplus = tbq - tsq of the CE at the strike at or above spot and of the PE at the strike at or below it; the larger positive one wins.

@@ -88,6 +88,8 @@ const tracker = new PendingOrderTracker<PendingLimitOrder, KiteSnapshot, 'kite'>
 });
 
 export const onCancelled = tracker.onCancelled;
+export const onTracked = tracker.onTracked;
+export const checkNow = tracker.checkNow;
 // Used to cancel a resting SELL leg before a force-close path (EOD expiry-day squareoff, drawdown-breach auto-squareoff -
 // both in orderProcess.ts) also market-sells the same still-open quantity, which would otherwise double-sell it.
 export const findPendingOrdersForSymbol = tracker.find;

@@ -45,6 +45,9 @@ export abstract class Strategy {
     // (bookPlatformSoldLegs): a disabled strategy is told of no fill, so re-enabling it runs that reconcile before it receives anything again.
     readonly reconcilesOnEnable: boolean = false;
 
+    // Called when config.yml turns this strategy off (enabled true -> false). Strategies that start fresh when enabled again remember it.
+    noteDisabled(): void {}
+
     // What the dispatcher checks before delivering a tick, fill or cancellation: enabled in config.yml, inside the trading window,
     // and state loaded. The window is a read-only clock test, so `enabled` stays equal to config.yml (it used to be force-cleared in
     // memory at 15:25 and never restored, which silently disabled a strategy that config still said was on).

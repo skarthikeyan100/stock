@@ -42,12 +42,12 @@ const BREEZE_API_URL = 'https://api.icicidirect.com/breezeapi/api/v1/';
 // overwrite this before the first one's catch block reads it) - acceptable
 // here since this app places orders for one ICICI account mostly serially,
 // matching the same single-account assumption Kite.buyHaltReason makes.
-let lastBreezeHttpError: { url?: string; status?: number; data?: any } | null = null;
+let lastBreezeHttpError: { url?: string; status?: number; data?: any; code?: string; text?: string } | null = null;
 axios.interceptors.response.use(
     (response) => response,
     (error) => {
         if (error?.config?.url?.includes('icicidirect.com')) {
-            lastBreezeHttpError = { url: error.config.url, status: error.response?.status, data: error.response?.data };
+            lastBreezeHttpError = { url: error.config.url, status: error.response?.status, data: error.response?.data, code: error.code, text: error.message };
         }
         return Promise.reject(error);
     }
@@ -127,10 +127,16 @@ class Breeze {
         try {
             result = await fn();
         } catch (e) {
-            const captured = lastBreezeHttpError as { url?: string; status?: number; data?: any } | null;
+            const captured = lastBreezeHttpError as { url?: string; status?: number; data?: any; code?: string; text?: string } | null;
             lastBreezeHttpError = null;
-            const message = captured?.data?.Error ?? (captured?.data ? JSON.stringify(captured.data) : undefined);
-            throw new Error(`Breeze ${methodName} failed: ${message ?? (e instanceof Error ? e.message : undefined) ?? 'breezeconnect SDK threw with no recoverable diagnostic'}`);
+            const body = captured?.data?.Error ?? (captured?.data ? (typeof captured.data === 'string' ? captured.data : JSON.stringify(captured.data)).slice(0, 200) : undefined);
+            // The SDK throws a STRING (message + error.stack, see header comment), never an Error: its first 200 chars name the axios failure
+            // (timeout / ECONNRESET / socket hang up / status code) when no response body was captured.
+            const sdkText = e instanceof Error ? e.message : typeof e === 'string' ? e.slice(0, 200) : undefined;
+            // Status and cause are prefixed so a log line tells 429 from 5xx from a timeout or reset (no response at all).
+            const cause = captured ? [captured.status ? `HTTP ${captured.status}` : 'no HTTP response', captured.code, captured.status ? undefined : captured.text].filter(Boolean).join(' ') : undefined;
+            const detail = body ?? sdkText;
+            throw new Error(`Breeze ${methodName} failed: ${cause ? `[${cause}] ` : ''}${detail ?? 'breezeconnect SDK threw with no recoverable diagnostic'}`);
         }
         if (result?.Error || (result?.Status && result.Status !== 200)) {
             const refusal = new Error(`Breeze ${methodName} failed: ${result.Error ?? `unexpected status ${result.Status}`}`);
@@ -384,7 +390,7 @@ class Breeze {
     // reproduce it outside the SDK too, consistently, TLS handshake completes
     // fine then RST right after the HTTP request - looks like a WAF/anti-bot
     // block on that consumer-web subdomain, not a transient blip) while
-    // api.icicidirect.com (everything placeOrder/getQuotes/squareOff/etc.
+    // api.icicidirect.com (everything placeOrder/squareOff/etc.
     // actually need, since they all take stockCode as a plain string) works
     // fine. So this replicates just the apiUtil() half directly instead of
     // letting the CSV download's failure abort session generation entirely -
@@ -452,18 +458,6 @@ class Breeze {
     async getFunds(): Promise<any> {
         await this.requireSession();
         return this.callSdk('getFunds', () => this.breeze.getFunds());
-    }
-
-    async getQuotes(params: {
-        stockCode: string;
-        exchangeCode: string;
-        expiryDate?: string;
-        productType?: string;
-        right?: string;
-        strikePrice?: string;
-    }): Promise<any> {
-        await this.requireSession();
-        return this.callSdk('getQuotes', () => this.breeze.getQuotes(params));
     }
 
     async getOptionChainQuotes(params: {

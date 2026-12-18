@@ -8,8 +8,8 @@ import { SELL_RETRY_MS,SimpleLeg,opposite,PairContract } from './ContinuousHedge
 import ScaledHedgeBase from './ScaledHedgeBase';
 
 // 2026-12-09 (these override anything older below): a falling leg is hedged only while no opposite leg is open (SimpleContinuousStrategy's rule),
-// `onePositionPerSide` comes from the config block, only a NEW root waits for settings.entryStartTime, and target / stop step by the hedge level
-// (`hedgeStepPoints`, ContinuousHedgeBase.targetOf / stopDistance), not by quantity.
+// `onePositionPerSide` comes from the config block, only a NEW root waits for settings.entryStartTime, and target / stop are the same for every leg
+// (no stepping by hedge level, removed 2026-12-16).
 // ScaledHedgedStrategy: derived from SimpleContinuousStrategy (a separate class, SimpleContinuousStrategy is unchanged apart from rule E). Differences:
 //   A. The root buys `initialQuantity` (e.g. 65), never the whole maxInvestment (onePositionPerSide no longer sizes the root).
 //   B. A hedge buys initialQuantity x (hedge level + 1) (level 1 = 2x, level 2 = 3x; level = floor(fall / stop), min 1; 2026-12-09, was the continuous initialQuantity + fall / stop * initialQuantity), floored to whole lots (never below
@@ -23,7 +23,7 @@ import ScaledHedgeBase from './ScaledHedgeBase';
 //      legs + the new buy at the contract's latest price), or skipped (held back and retried) when not even one lot fits.
 //   G. A same-direction re-buy (after a target fill) is skipped when that contract already has an open leg.
 //   E. (also in SimpleContinuousStrategy) When the FIRST order (root) closes at a profit with no hedge ever bought, it does not buy the same
-//      direction again: the contract selection (PCR direction, premium floor, ATM pick) runs again for a new root and a new CE/PE pair.
+//      direction again: the contract selection (entry side as in item 1, premium floor, ATM pick) runs again for a new root and a new CE/PE pair.
 //   H. Sell drift (`sellDrift`, points, optional; absent / 0 = off): when a leg's resting sell is that many points or more above its price, the resting
 //      sell is cancelled and the leg is sold at market (legExit.ts), then followed up as a closed leg (a loss buys the opposite right).
 // NOTE (review 2026-11-24): the numbered list below is the ORIGINAL description. Where it contradicts rules A-G above or the code, A-G and
@@ -31,7 +31,8 @@ import ScaledHedgeBase from './ScaledHedgeBase';
 // profitable sell does not add to the parent), maxInvestment gates EVERY buy (item 6), and `onePositionPerSide` is ignored (item 7's first mode:
 // one open leg per right is always enforced).
 // ScaledHedgedStrategy (config keys: initialQuantity, maxInvestment, target, stop, plus enabled/brokers):
-//   1. PCR gives the direction of the ROOT entry (PCR > 1 -> PE, else CE), `initialQuantity` at market. There is ONE root per day;
+//   1. The ROOT side is the order-book surplus side, which PCR (> 1 -> PE, else CE) must agree with (block key `entryUsesPcr`, default true;
+//      false = the surplus alone, PCR is not fetched). `initialQuantity` at market. There is ONE root per day;
 //      every later order is a hedge or a double-up. With `onePositionPerSide: true` `initialQuantity` is IGNORED: the root buys as many whole
 //      lots as the free part of `maxInvestment` pays for at the picked premium (capped at the NIFTY freeze quantity).
 //   2. Right after the fill a resting limit sell is placed at entry + target.
@@ -67,6 +68,11 @@ export default class ScaledHedgedStrategy extends ScaledHedgeBase {
 
     name = 'ScaledHedgedStrategy';
 
+    // Block key `entryUsesPcr` (default true): PCR must agree with the order-book surplus; false = the surplus alone picks the root side.
+    protected entryUsesPcr(): boolean {
+        return this.cfg()?.entryUsesPcr !== false;
+    }
+
 
     // ---- ticks ----
 
@@ -84,7 +90,6 @@ export default class ScaledHedgedStrategy extends ScaledHedgeBase {
         if (this.exits.awaiting(leg)) return; // an exit sell is out: nothing else until its fill is booked
         const why = this.exitReason(leg, quote.ltp);
         if (why) { await this.exits.run(this.exitHost(), leg, why); return; }
-        if (leg.reprice) await this.repriceSell(leg);
         // A leg whose sell never got placed (placement failed, or a restart found none resting) is retried.
         if (leg.sellQty === 0 && !this.busy.has(leg.id) && Date.now() - (this.lastSellAttempt.get(leg.id) ?? 0) > SELL_RETRY_MS && this.brokerRetry.due(`sell:${leg.id}`)) {
             await this.placeSell(leg);
@@ -109,7 +114,7 @@ export default class ScaledHedgedStrategy extends ScaledHedgeBase {
             return;
         }
         const right = same ? leg.right : opposite(leg.right);
-        // The hedge level (target / stop stepping), measured on the open leg this buy protects.
+        // The hedge level (sizes the hedge quantity), measured on the open leg this buy protects.
         const level = this.hedgeLevelFor(this.openLegs().find((l) => l.right === opposite(right)));
         if (this.sideBlocked(right)) {
             // Stacking guard / side occupied: leave the leg un-hedged. An open leg is retried by its own ticks, a closed one from Nifty ticks.
@@ -155,11 +160,11 @@ export default class ScaledHedgedStrategy extends ScaledHedgeBase {
             if (hedgeQty < wanted) Log.log(`${this.tag} hedge quantity of ${contract.tradingSymbol} cut ${wanted} -> ${hedgeQty} by maxInvestment`);
             const room = this.investmentRoom(); // before this hedge is recorded as pending: its own cost is not taken off twice
             // Recorded before the buy (it waits up to BUY_FILL_WAIT), so a restart mid-wait settles this order instead of buying a second hedge.
-            leg.pendingHedge = { tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, right, premium: contract.premium, qty: hedgeQty, same, level, at: Date.now(), inFlight: true };
+            leg.pendingHedge = { tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, right, premium: contract.premium, qty: hedgeQty, same, at: Date.now(), inFlight: true };
             this.save();
             let trade: Trade;
             try {
-                trade = await OrderClient.getInstance().buyContractBare(this.userId, contract.tradingSymbol, contract.token, hedgeQty, contract.exchange, contract.premium, this.broker(), { maxCost: room });
+                trade = await OrderClient.getInstance().buyContractBare(this.userId, contract.tradingSymbol, contract.token, hedgeQty, contract.exchange, contract.premium, this.broker(), { maxCost: room, limitPrice: this.gridLimit(right, contract.premium) });
             } catch (e) {
                 if (this.noteBuyError(e, `hedge buy ${contract.tradingSymbol}`, false)) {
                     leg.pendingHedge = undefined;
@@ -185,7 +190,7 @@ export default class ScaledHedgedStrategy extends ScaledHedgeBase {
                 if (res.kind === 'unknown') {
                     // hedged stays true (no second buy) but the order is RECORDED: it is settled from the broker (cancelled -> hedged cleared and
                     // retried, filled -> adopted) by the cancel notification / the Nifty-tick poll, also after a restart. No buy meanwhile.
-                    leg.pendingHedge = { tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, right, premium: contract.premium, qty: hedgeQty, level, at: Date.now(), ...(isInsufficientFunds(e) ? { noFunds: String((e as any)?.message ?? e) } : {}) };
+                    leg.pendingHedge = { tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exchange, strike: contract.strike, right, premium: contract.premium, qty: hedgeQty, at: Date.now(), ...(isInsufficientFunds(e) ? { noFunds: String((e as any)?.message ?? e) } : {}) };
                     Log.log(`${this.tag} ALERT: hedge buy ${contract.tradingSymbol} may be live at the broker (${res.why}) - recorded as pending on ${leg.tsym}; no new buys until it is settled from the broker`);
                     this.save();
                     return;
@@ -194,13 +199,13 @@ export default class ScaledHedgedStrategy extends ScaledHedgeBase {
                 const adopted = new Trade();
                 adopted.quantity = res.qty;
                 adopted.price = res.price;
-                const hedgeLeg = this.addLeg(adopted, contract, right, 'hedge', false, leg.id, level);
+                const hedgeLeg = this.addLeg(adopted, contract, right, 'hedge', false, leg.id);
                 Log.log(`${this.tag} hedge buy of ${contract.tradingSymbol} had filled after all: adopted qty=${hedgeLeg.qty} @${hedgeLeg.entry} as the hedge of ${leg.tsym}`);
                 await this.placeSell(hedgeLeg);
                 return;
             }
             leg.pendingHedge = undefined; // saved together with the new leg (addLeg)
-            const hedgeLeg = this.addLeg(trade, contract, right, 'hedge', false, leg.id, level);
+            const hedgeLeg = this.addLeg(trade, contract, right, 'hedge', false, leg.id);
             this.brokerRetry.forget(`hedge:${leg.id}`);
             Log.log(`${this.tag} hedged ${leg.tsym} (${reason}) with ${hedgeLeg.tsym} qty=${hedgeLeg.qty} @${hedgeLeg.entry}`);
             await this.placeSell(hedgeLeg);
@@ -214,6 +219,13 @@ export default class ScaledHedgedStrategy extends ScaledHedgeBase {
             this.pendingSides.delete(right);
             this.hedging.delete(leg.id);
         }
+    }
+
+
+    // A reset starts the hedge size over too: the first hedge of a live leg is initialQuantity, the level counts from its price now (restartLadderAfterReset).
+    protected restartLiveLegSteps(leg: SimpleLeg): void {
+        super.restartLiveLegSteps(leg);
+        this.restartLadderAfterReset(leg);
     }
 
 
@@ -235,7 +247,7 @@ export default class ScaledHedgedStrategy extends ScaledHedgeBase {
         const same = avgSell > leg.entry;
         if (same && !leg.hedgeWaiting && this.cycleIdle(leg)) {
             // Closed at a profit with nothing else live: no same-side re-buy (a same-side buy happens only while the opposite side is open). The root gate
-            // opens and the next Nifty tick runs the entry selection (PCR + order-book surplus) again.
+            // opens and the next Nifty tick runs the entry selection (see entryUsesPcr) again.
             this.restartCycle(leg);
             Log.log(`${this.tag} first order ${leg.tsym} closed at a profit with no hedge: no same-direction re-buy, the contract selection runs again for a new root`);
         } else if (same && this.openLegs().filter((l) => l.id !== leg.id).length === 1) {

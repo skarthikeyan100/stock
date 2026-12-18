@@ -62,19 +62,21 @@ export async function resolveUnconfirmedBuy(
         const live = await client.getLiveQuantity(userId, broker, contract.tradingSymbol);
         // The broker position is ACCOUNT-wide: another strategy on the same broker account holding the same contract (live 2026-11-18 10:00,
         // Breeze: SimpleContinuous bought 585 of NIFTY23NOV2625300CE while ScaledHedged's buy hit a 429) would be read as this buy having
-        // filled. Only what this user's own bookkeeping holds (plus a fill the cancel just caught, not booked yet) can be this strategy's,
-        // so the live reading is capped by that.
+        // filled. Only what this user's own bookkeeping holds (or, not booked yet, the fill the cancel just caught) can be this strategy's,
+        // so the live reading is capped by that. The two are NOT added: the caught fill is the order's cumulative quantity and may be booked
+        // already (live 2026-12-14, Breeze: 780 booked + the same 780 caught = 1560, so the account's 845 was adopted, 65 of them another
+        // strategy's).
         const trades = await client.getOpenTrades(userId);
         const ownBooked = trades
             .filter((t: any) => t.tsym === contract.tradingSymbol && (!t.broker || String(t.broker).toLowerCase() === String(broker).toLowerCase()))
             .reduce((sum: number, t: any) => sum + (Number(t.quantity) > 0 ? Number(t.quantity) : 0), 0);
-        const own = Math.min(Number(live) || 0, ownBooked + Math.max(Number(cancel.filledQty) || 0, 0));
+        const own = Math.min(Number(live) || 0, Math.max(ownBooked, Math.max(heldBefore, 0) + Math.max(Number(cancel.filledQty) || 0, 0)));
         const bought = Math.max(own - Math.max(heldBefore, 0), 0);
         if (bought <= 0 && !(cancel.filledQty > 0)) return { kind: 'none' };
         let price = contract.premium;
         if (heldBefore <= 0) {
             const held = trades.find((t: any) => t.tsym === contract.tradingSymbol && Number(t.quantity) > 0);
-            const p = Number(held?.originalEntryPrice ?? held?.price);
+            const p = Number(held?.price ?? held?.originalEntryPrice);
             if (p > 0) price = p;
         }
         return { kind: 'filled', qty: bought > 0 ? bought : cancel.filledQty, price };

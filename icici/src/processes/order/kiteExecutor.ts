@@ -3,7 +3,7 @@ import type { MirrorHook } from './mirror';
 import Log from '../../util/Log';
 import { getSpotLtp } from './spotQuote';
 import Kite from '../../kite/Kite';
-import { roundToTick } from '../../util/tick';
+import { ceilToTick, roundToTick } from '../../util/tick';
 import KiteContractMaster from '../../kite/KiteContractMaster';
 import AntContractMaster from '../../ant/AntContractMaster';
 import { orderPriceOf } from './orderPrice';
@@ -26,8 +26,9 @@ import { ownerSellCap } from './neverShortClass';
 import Mongo from '../../tools/mongo';
 import { lossBudgetStopPrice } from '../../levelLimits';
 import { registerEntryExit } from './entryExits';
-import { manualBuyChunked, squareOffAutoChunked, defaultFreezeQty } from './chunkedOrder';
-import { releaseGttsForSell, watchInApp, withGttSellLock, acquireGttSellLock, markKiteSelling, kiteSellBusy, modifyPositionGtts, placeSplitGtts, addGttIds } from './gttRelease';
+import { manualBuyChunked, squareOffAutoChunked, defaultFreezeQty, throttleOrderPlacement, wrapChunkError } from './chunkedOrder';
+import { splitIntoFreezeQtyChunks } from '../../util/quantityChunks';
+import { releaseGttsForSell, removeGtts, watchInApp, withGttSellLock, acquireGttSellLock, markKiteSelling, kiteSellBusy, modifyPositionGtts, placeSplitGtts, addGttIds, coverWithGtts } from './gttRelease';
 import type { Trade as TradeRow } from '../../model/model';
 
 // Kite is the primary execution broker (per current product decision - Prism
@@ -373,8 +374,15 @@ async function buyContractOnKite(userId: string, tradingSymbol: string, commonTo
     return manualBuyChunked({
         broker: 'kite', label: 'manualBuyChunked', userId, tradingSymbol, exchange, quantity,
         placeOne: (qty, inAppExit) => buyOneContractOnKite(userId, tradingSymbol, commonToken, qty, exchange, targetPoints, stopLossPoints, inAppExit),
+        // Each booked chunk gets its broker GTT at once (not awaited: the next chunk must not wait for it).
+        onChunk: () => { void coverWithGtts(userId, tradingSymbol).catch((e) => Log.log(`[order] ALERT: GTT cover of ${tradingSymbol} (${userId}) failed:`, e)); },
         onBooked: () => exitMonitor.watchAggregate(userId, tradingSymbol, commonToken, exchange, 'kite'),
-        afterBook: () => { bookkeeping.tightenStopToLossBudget(userId, 'kite', tradingSymbol); void reprotectAfterBuy(userId, tradingSymbol); },
+        afterBook: () => {
+            bookkeeping.tightenStopToLossBudget(userId, 'kite', tradingSymbol);
+            void reprotectAfterBuy(userId, tradingSymbol)
+                .then(() => coverWithGtts(userId, tradingSymbol))
+                .catch((e) => Log.log(`[order] ALERT: GTT cover of ${tradingSymbol} (${userId}) failed:`, e));
+        },
     });
 }
 
@@ -455,8 +463,9 @@ async function setTargetStopLossOnLeg(trade: Trade, targetPoints: number, stopLo
     if (!hasTarget && !hasStop) throw new Error('setTargetStopLoss: targetPoints and/or stopLossPoints must be a positive number');
     // An ANT bracket/cover keeps the levels it was placed with at the broker and cannot be modified here: refuse instead of showing levels nothing enforces.
     if (trade.broker === 'ant' && trade.antOrderNo) throw new Error(`setTargetStopLoss: ${trade.tsym} is an ANT bracket/cover position - its target/stop live at the broker and cannot be changed here`);
-    const target = hasTarget ? trade.price + targetPoints : trade.targetPrice;
-    let stop = hasStop ? trade.price - stopLossPoints : trade.stopLossPrice;
+    // On the 0.05 tick, as at a buy: an averaged/merged position's price is not on one, and Kite rejects a sell price off the tick (16283).
+    const target = hasTarget ? roundToTick(trade.price + targetPoints) : trade.targetPrice;
+    let stop = hasStop ? roundToTick(trade.price - stopLossPoints) : trade.stopLossPrice;
     // A frontend position's stop is never looser than the per-trade loss budget (as after a buy: bookkeeping.tightenStopToLossBudget).
     const budget = trade.strategy ? undefined : bookkeeping.lossBudgetFor(trade.user);
     if (hasStop && budget !== undefined) {
@@ -472,8 +481,20 @@ async function setTargetStopLossOnLeg(trade: Trade, targetPoints: number, stopLo
     const stopChanged = hasStop && differs(stop!, trade.stopLossPrice);
     const last = Number(trade.lastTradePrice);
     if (last > 0 && stopChanged && stop! >= last) throw new Error(`setTargetStopLoss: ${trade.tsym}: the stop ${stop!.toFixed(2)} is at or above the live price ${last.toFixed(2)} - it would sell at once, not changed`);
-    if (last > 0 && targetChanged && target! <= last) throw new Error(`setTargetStopLoss: ${trade.tsym}: the target ${target!.toFixed(2)} is at or below the live price ${last.toFixed(2)} - it would sell at once, not changed`);
+    // A target at or below the live price is accepted as entered: the position is sold at once, never below the target.
+    const broker = trade.broker ?? 'kite';
+    const sellNow = targetChanged && last > 0 && target! <= last && !!trade.token && (broker === 'kite' || broker === 'ant' || broker === 'breeze');
     const before = { targetPrice: trade.targetPrice, targetPoints: trade.targetPoints, stopLossPrice: trade.stopLossPrice };
+    // A Kite GTT cannot hold a target below the live price: it comes off first and the platform sells. It rewrites the row's levels with the
+    // GTT's own, so the asked ones are set after it.
+    if (sellNow && broker === 'kite') {
+        try {
+            if ((await withGttSellLock(trade.user, trade.tsym, () => removeGtts(trade.user, trade))) === 'closed') return;
+        } catch (e) {
+            Object.assign(trade, before);
+            throw e;
+        }
+    }
     if (targetChanged) {
         trade.targetPrice = target;
         trade.targetPoints = targetPoints;
@@ -497,7 +518,12 @@ async function setTargetStopLossOnLeg(trade: Trade, targetPoints: number, stopLo
     // Breeze has no broker-side exit: the in-app exitMonitor is the only enforcement, so a target/stop set on a position bought without
     // one (manual buy with no exit points) must start the watch here. Re-registering an already-watched trade just replaces its entry
     // (the monitor reads trade.targetPrice/stopLossPrice live off the same object).
-    if (trade.broker === 'breeze' && trade.token) exitMonitor.registerTrade(trade, exchangeForTsym(trade.tsym), 'breeze');
+    if (sellNow) {
+        const locked = exitMonitor.lockSellAbove(trade, broker as exitMonitor.Broker, last);
+        Log.log(`[order] ${trade.tsym} (${trade.user}, ${broker}): target ${target!.toFixed(2)} is at or below the live price ${last.toFixed(2)} - ${locked === undefined ? 'selling at once' : `a lock sell rests at ${locked} and is not moved lower`}`);
+        exitMonitor.exitNow(trade, exchangeForTsym(trade.tsym), broker as exitMonitor.Broker);
+    }
+    else if (trade.broker === 'breeze' && trade.token) exitMonitor.registerTrade(trade, exchangeForTsym(trade.tsym), 'breeze');
     // Kite/ANT position with no GTT and no bracket (bought without exit points): nothing would enforce the new levels, so arm the in-app watch.
     else if ((trade.broker === 'ant' || (trade.broker ?? 'kite') === 'kite') && !trade.gttTriggerId && trade.token && (trade.targetPrice != null || trade.stopLossPrice != null)) {
         exitMonitor.registerTrade(trade, exchangeForTsym(trade.tsym), trade.broker === 'ant' ? 'ant' : 'kite');
@@ -513,7 +539,9 @@ export function kiteOwnerCap(userId: string, tsym: string): number | undefined {
 }
 
 // minSellPrice: a target exit's floor - the sell is never priced below it (a chunk whose market is lower rests at the floor).
-export async function squareOffOnKite(userId: string, tsym: string, quantity: number, exchange: 'NFO' | 'BFO' = 'NFO', minSellPrice?: number): Promise<Trade> {
+// freezeQty: a quantity above it is sold as several orders, ALL placed (paced by the order throttle) before any fill is waited for; each
+// fill is booked as it arrives. The position stays locked (pendingSquareOffs) until every order's wait has ended.
+export async function squareOffOnKite(userId: string, tsym: string, quantity: number, exchange: 'NFO' | 'BFO' = 'NFO', minSellPrice?: number, freezeQty?: number): Promise<Trade> {
     const kite = Kite.getInstance();
     // One exit operation per position at a time (shared with the ANT path): a duplicate call (manual
     // request racing exitMonitor, or a chunked caller's retry) must not place a second sell.
@@ -569,39 +597,77 @@ export async function squareOffOnKite(userId: string, tsym: string, quantity: nu
             return emptyExitTrade(userId, tsym, 'kite');
         }
 
-        let orderId: string;
-        try {
-            const marketSellPrice = await getMarketableKitePrice(token, exchange, 'SELL');
-            const sellPrice = minSellPrice !== undefined ? Math.max(marketSellPrice, minSellPrice) : marketSellPrice;
-            const placed = await kite.placeLimitSellOption(tsym, quantity, sellPrice, exchange, () => kiteOwnerCap(userId, tsym));
-            orderId = placed.orderId;
-            // The never-short guard may have clamped the sell: book what was actually placed.
-            if (placed.quantity !== quantity) {
-                Log.log(`[order] squareOffOnKite: sell for ${tsym} (${userId}) clamped ${quantity} -> ${placed.quantity} by the never-short guard`);
-                quantity = placed.quantity;
+        const chunks = freezeQty ? splitIntoFreezeQtyChunks(quantity, freezeQty) : [quantity];
+        const split = chunks.length > 1;
+        // Waits for one placed order and books its fill. Never rejects: the outcome is read after every order has been placed.
+        const settle = async (orderId: string, soldQty: number): Promise<{ trade?: Trade; error?: any }> => {
+            try {
+                const trade = new Trade();
+                trade.tsym = tsym;
+                trade.token = token;
+                trade.quantity = soldQty;
+                trade.action = 'Sell';
+                trade.status = 'COMPLETE';
+                trade.user = userId;
+                trade.broker = 'kite';
+                trade.brokerOrderId = orderId;
+                trade.price = await kite.getFillPrice(orderId);
+                // Booked before it leaves the pending list, so the next order's owner cap never sees these lots as both held and unsold.
+                await bookkeeping.recordFill(trade);
+                untrackPendingLimitOrder(orderId);
+                if (split) Log.log(`[order] squareOffOnKite: ${tsym} order ${orderId} filled qty=${trade.quantity} @ ${trade.price} for ${userId}`);
+                return { trade };
+            } catch (error) {
+                return { error };
             }
-        } catch (e) {
-            if (cancelledAny) Log.log(`[order] ALERT: resting sell(s) for ${tsym} (${userId}) were cancelled but the replacement sell failed - the position has no exit order until retried:`, e);
-            throw e;
+        };
+        const waits: Promise<{ trade?: Trade; error?: any }>[] = [];
+        let placementFailure: { error: any } | undefined;
+        for (let i = 0; i < chunks.length; i++) {
+            try {
+                if (split) await throttleOrderPlacement('kite');
+                const marketSellPrice = await getMarketableKitePrice(token, exchange, 'SELL');
+                const sellPrice = minSellPrice !== undefined ? Math.max(marketSellPrice, ceilToTick(minSellPrice)) : marketSellPrice;
+                const placed = await kite.placeLimitSellOption(tsym, chunks[i], sellPrice, exchange, () => kiteOwnerCap(userId, tsym));
+                // Tracked until its fill is booked: if the fill wait times out the order may still fill, and the pending poller then books it
+                // instead of leaving the sale unrecorded. The never-short guard may have clamped the sell: book what was actually placed.
+                trackPendingLimitOrder({ orderId: placed.orderId, userId, tradingSymbol: tsym, instrumentToken: token, quantity: placed.quantity, exchange, action: 'Sell' });
+                waits.push(settle(placed.orderId, placed.quantity));
+                if (i === 0) exitMonitor.noteExitOrderSent('kite', userId, tsym);
+                if (placed.quantity !== chunks[i]) {
+                    Log.log(`[order] squareOffOnKite: sell for ${tsym} (${userId}) clamped ${chunks[i]} -> ${placed.quantity} by the never-short guard`);
+                    break; // nothing more is sellable
+                }
+            } catch (error) {
+                if (cancelledAny) Log.log(`[order] ALERT: resting sell(s) for ${tsym} (${userId}) were cancelled but the replacement sell failed - ${waits.length ? 'the unsold remainder' : 'the position'} has no exit order until retried:`, error);
+                placementFailure = { error };
+                break;
+            }
         }
-        // Tracked until its fill is booked: if the fill wait below times out the order may still fill, and the
-        // pending poller then books it instead of leaving the sale unrecorded.
-        trackPendingLimitOrder({ orderId, userId, tradingSymbol: tsym, instrumentToken: token, quantity, exchange, action: 'Sell' });
-
-        const trade = new Trade();
-        trade.tsym = tsym;
-        trade.token = token;
-        trade.quantity = quantity;
-        trade.action = 'Sell';
-        trade.status = 'COMPLETE';
-        trade.user = userId;
-        trade.broker = 'kite';
-        trade.brokerOrderId = orderId;
-        trade.price = await kite.getFillPrice(orderId);
-        untrackPendingLimitOrder(orderId);
-
-        await bookkeeping.recordFill(trade);
-        return trade;
+        const outcomes = await Promise.all(waits);
+        if (!split) {
+            if (placementFailure) throw placementFailure.error;
+            if (outcomes[0].error) throw outcomes[0].error;
+            return outcomes[0].trade!;
+        }
+        let filledQty = 0;
+        let filledValue = 0;
+        for (const { trade, error } of outcomes) {
+            const q = trade ? trade.quantity : Number(error?.filledQuantity) > 0 ? Number(error.filledQuantity) : 0;
+            filledQty += q;
+            filledValue += q * (trade ? trade.price : Number(error?.averagePrice ?? 0));
+        }
+        const failedAt = outcomes.findIndex((o) => o.error);
+        if (failedAt >= 0 || placementFailure) {
+            const i = failedAt >= 0 ? failedAt : outcomes.length;
+            const cause = failedAt >= 0 ? outcomes[failedAt].error : placementFailure!.error;
+            // "Nothing was placed" only when that is true of the whole request: a single failed order that never reached the market.
+            throw wrapChunkError('squareOffChunked', 'selling', 'sold', outcomes.length > 1 ? Math.max(1, i) : i, chunks.length, quantity, filledQty, filledValue, cause);
+        }
+        const total = Object.assign(new Trade(), outcomes[outcomes.length - 1].trade);
+        total.quantity = filledQty;
+        total.price = filledValue / filledQty;
+        return total;
     } finally {
         // What is still open (a partial or failed sell) goes to the in-app monitor until sweepUserExits puts a GTT back.
         if (gttRemoved) watchInApp(userId, tsym);
@@ -706,7 +772,7 @@ export async function buyResolvedOnKite(request: BuyRequest): Promise<Trade> {
 // call sites as part of this change - see the BrokerExecutor plan's
 // migration notes.
 
-export async function marketBuyBareOnKite(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO' = 'NFO', maxCost?: number): Promise<Trade> {
+export async function marketBuyBareOnKite(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO' = 'NFO', maxCost?: number, limitPrice?: number): Promise<Trade> {
     const kite = Kite.getInstance();
     if (!(await kite.hasValidSession())) {
         throw new Error('Kite session not active - complete /kite/login first.');
@@ -716,7 +782,7 @@ export async function marketBuyBareOnKite(userId: string, tradingSymbol: string,
     // always resolve it that way - live option ticks are keyed by ANT's
     // token, not Kite's own instrumentToken), which is what
     // getMarketableKitePrice needs to query ANT for a live quote.
-    const buyPrice = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: String(instrumentToken), exchange, broker: 'kite' });
+    const buyPrice = limitPrice ?? await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: String(instrumentToken), exchange, broker: 'kite' });
     quantity = fitToBudget(tradingSymbol, quantity, buyPrice, maxCost);
     const { orderId } = await kite.placeLimitBuyOption(tradingSymbol, quantity, buyPrice, exchange);
     // awaitKiteBuy: tracked (persisted, owner-ledgered) from placement until its fill is booked: this call waits for the fill in-process, so
@@ -817,8 +883,27 @@ export async function placeLimitBuyBareOnKite(userId: string, tradingSymbol: str
     }
     Log.log(`[order] Bare limit buy ${tradingSymbol} qty=${quantity} price=${price} for ${userId}`);
     const { orderId } = await kite.placeLimitBuyOption(tradingSymbol, quantity, price, exchange);
-    trackPendingLimitOrder({ orderId, userId, tradingSymbol, instrumentToken, quantity, exchange, action: 'Buy' });
+    trackPendingLimitOrder({ orderId, userId, tradingSymbol, instrumentToken, quantity, exchange, action: 'Buy', limitPrice: price });
     return { orderId };
+}
+
+// A resting Kite SELL of this contract that no owner tracks (the platform's own sell whose placement got no answer but landed). Adopted only on an exact,
+// unique match (price and quantity of the sell the owner wanted, open, placed by this process or tagged by it); anything else is left alone.
+async function adoptUntrackedRestingSell(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, price: number, exchange: 'NFO' | 'BFO'): Promise<{ orderId: string; quantity: number } | null> {
+    const kite = Kite.getInstance();
+    let orders: any[];
+    try { orders = await kite.getKiteConnect().getOrders(); } catch { return null; }
+    const open = orders.filter((o: any) => o.tradingsymbol === tradingSymbol && o.transaction_type === 'SELL'
+        && !['COMPLETE', 'CANCELLED', 'REJECTED'].includes(String(o.status).toUpperCase()) && Number(o.filled_quantity ?? 0) === 0
+        && Number(o.price) === price && Number(o.quantity) === quantity && !isTrackedPendingOrder(String(o.order_id)) && /^S[0-9A-Z]{5,19}$/.test(String(o.tag ?? '')));
+    if (open.length !== 1) {
+        if (open.length > 1) Log.log(`[order] ALERT: ${open.length} untracked resting sells of ${tradingSymbol} fit ${quantity} @ ${price} (${userId}) - not adopting any; check the broker's order book by hand`);
+        return null;
+    }
+    const orderId = String(open[0].order_id);
+    trackPendingLimitOrder({ orderId, userId, tradingSymbol, instrumentToken, quantity, exchange, action: 'Sell', price });
+    Log.log(`[order] adopted the untracked resting sell ${orderId} of ${tradingSymbol} (${quantity} @ ${price}) for ${userId}: the guard saw it already resting, it is this sell`);
+    return { orderId, quantity };
 }
 
 // Returns immediately with {orderId} - fill arrives later via
@@ -840,7 +925,16 @@ export async function placeLimitSellBareOnKite(userId: string, tradingSymbol: st
         // The monitor is armed before the order goes out, so a refused sell never leaves the position unwatched. A stop it hits meanwhile waits
         // for this lock, then cancels the resting sell and sells.
         if (await releaseGttsForSell(userId, tradingSymbol)) watchInApp(userId, tradingSymbol);
-        const placed = await kite.placeLimitSellOption(tradingSymbol, quantity, price, exchange, () => kiteOwnerCap(userId, tradingSymbol));
+        let placed: { orderId: string; quantity: number };
+        try {
+            placed = await kite.placeLimitSellOption(tradingSymbol, quantity, price, exchange, () => kiteOwnerCap(userId, tradingSymbol));
+        } catch (e: any) {
+            // The guard refused because the account's resting sells already cover the position: when one of them is exactly this sell (same contract, side, price,
+            // quantity) and nobody tracks it (its placement had got no answer), it is this owner's - track it and report it as placed instead of failing.
+            const adopted = /NEVER-SHORT GUARD: nothing sellable/.test(String(e?.message ?? '')) ? await adoptUntrackedRestingSell(userId, tradingSymbol, instrumentToken, quantity, price, exchange) : null;
+            if (!adopted) throw e;
+            return adopted;
+        }
         const orderId = placed.orderId;
         // Track the quantity actually placed (the never-short guard may have clamped it) so the fill is booked correctly.
         trackPendingLimitOrder({ orderId, userId, tradingSymbol, instrumentToken, quantity: placed.quantity, exchange, action: 'Sell', price });
@@ -931,7 +1025,11 @@ export async function getContractByPriceRangeOnKite(
 // avoid a circular import between the two modules.
 exitMonitor.onExit('kite', async (trade: Trade, exchange: 'NFO' | 'BFO', minSellPrice?: number) => {
     // A position above one freeze order (a split frontend buy) is sold in freeze-sized chunks.
-    await squareOffAutoChunked({ brokerName: 'kite', squareOff: (u, t, q, e, floor) => squareOffOnKite(u, t, q, e as 'NFO' | 'BFO', floor) }, trade.user, trade.tsym, trade.quantity, exchange, minSellPrice);
+    await squareOffAutoChunked({
+        brokerName: 'kite',
+        squareOff: (u, t, q, e, floor) => squareOffOnKite(u, t, q, e as 'NFO' | 'BFO', floor),
+        squareOffSplit: (u, t, q, e, freeze, floor) => squareOffOnKite(u, t, q, e as 'NFO' | 'BFO', floor, freeze),
+    }, trade.user, trade.tsym, trade.quantity, exchange, minSellPrice);
 });
 
 // exitMonitor calls this ONCE when its squareoff was refused because Kite holds nothing sellable (the broker's GTT already sold the
@@ -1227,6 +1325,8 @@ async function reprotectOnce(userId: string, tsym: string, state: { again: boole
             try {
                 if (!bookkeeping.trades.includes(row)) return;
                 if (row.quantity !== qty) { state.again = true; return; } // another add-more booked: the next round re-sizes it
+                // A GTT attached meanwhile (coverWithGtts): the next round reads it instead of dropping its id.
+                if (gttIdsOf(row).length > 0) { state.again = true; return; }
                 if (kiteSellBusy(userId, tsym)) { Log.log(`[order] re-protect ${tsym} (${userId}): a sell is in progress - no GTT placed`); return; }
                 const stop = row.stopLossPrice as number;
                 const target = row.targetPrice as number;
@@ -1296,6 +1396,19 @@ function checkGttsAgainstBudget(live: any[]): void {
     }
 }
 
+// A web position whose live GTTs add up to less than it holds (a restart in the middle of a split buy, a late fill): the rest is covered. A row with
+// no GTT at all is the in-app monitor's (bought so, or its GTTs were removed).
+function coverShortGtts(live: any[]): void {
+    const byId = new Map<any, any>(live.map((g: any) => [g.id, g]));
+    for (const row of bookkeeping.trades) {
+        if ((row.broker ?? 'kite') !== 'kite' || row.strategy || !row.token) continue;
+        const gtts = gttIdsOf(row).map((id) => byId.get(id));
+        if (gtts.length === 0 || gtts.some((g) => g?.status !== 'active')) continue;
+        if (gtts.reduce((s, g) => s + (Number(g.orders?.[0]?.quantity) || 0), 0) >= row.quantity) continue;
+        void coverWithGtts(row.user, row.tsym).catch((e) => Log.log(`[order] ALERT: GTT cover of ${row.tsym} (${row.user}) failed:`, e));
+    }
+}
+
 // Consecutive polls in which a trade's GTT was absent from the broker's list.
 const gttMissCount = new Map<string, number>();
 const GTT_MISSING_FALLBACK_POLLS = 3;
@@ -1321,6 +1434,7 @@ async function pollGttFillsOnce(): Promise<void> {
     adoptUntrackedGtts(liveGtts);
     gttAdoptNow.clear();
     checkGttsAgainstBudget(liveGtts);
+    coverShortGtts(liveGtts);
     const openGttTrades = bookkeeping.trades.filter((t) => gttIdsOf(t).length > 0);
     if (openGttTrades.length === 0) return;
     const byId = new Map<any, any>(liveGtts.map((g: any) => [g.id, g]));

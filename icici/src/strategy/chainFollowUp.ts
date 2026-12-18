@@ -6,7 +6,7 @@
 
 export interface ChainLeg {
     id: string; role: string; parentId?: string; status: string;
-    hedged: boolean; hedgeWaiting?: boolean; pendingHedge?: unknown; restarted?: boolean; added?: boolean;
+    hedged: boolean; hedgeWaiting?: boolean; pendingHedge?: unknown; restarted?: boolean; added?: boolean; ended?: boolean;
     qty: number; soldQty: number; soldValue: number; entry: number;
 }
 
@@ -23,7 +23,7 @@ const seq = (id: string): number => { const n = Number(String(id).replace(/\D+/g
  */
 export function lostFollowUp(legs: ChainLeg[]): LostFollowUp | null {
     const parents = new Set(legs.map((l) => l.parentId).filter((p): p is string => !!p));
-    const leaves = legs.filter((l) => l.status === 'closed' && !parents.has(l.id));
+    const leaves = legs.filter((l) => l.status === 'closed' && !l.ended && !parents.has(l.id));
     if (leaves.length === 0) return null;
     const leg = leaves.reduce((a, b) => (seq(b.id) > seq(a.id) ? b : a));
     if (leg.hedged || leg.hedgeWaiting || leg.pendingHedge || leg.restarted) return null;
@@ -38,7 +38,7 @@ export function lostFollowUp(legs: ChainLeg[]): LostFollowUp | null {
  * else is live) and clears the flags.
  */
 export function lostExitFollowUp(legs: (ChainLeg & { exiting?: boolean })[]): LostFollowUp | null {
-    const sold = legs.filter((l) => l.exiting && l.status === 'closed' && !l.restarted && !l.pendingHedge && !l.hedgeWaiting && l.qty > 0 && l.soldQty >= l.qty && l.soldValue > 0);
+    const sold = legs.filter((l) => !l.ended && l.exiting && l.status === 'closed' && !l.restarted && !l.pendingHedge && !l.hedgeWaiting && l.qty > 0 && l.soldQty >= l.qty && l.soldValue > 0);
     if (sold.length === 0) return null;
     const leg = sold.reduce((a, b) => (seq(b.id) > seq(a.id) ? b : a));
     const same = leg.soldValue / leg.soldQty > leg.entry;

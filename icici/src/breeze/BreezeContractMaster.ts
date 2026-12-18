@@ -3,8 +3,8 @@ import { effectiveExpiryOffset, calendarDayUtc } from '../util/expirySkip';
 import path from 'path';
 import axios from 'axios';
 import { execFileSync } from 'child_process';
-import { parse } from 'csv-parse/sync';
 import Log from '../util/Log';
+import { BREEZE_CASH_COLUMNS, BREEZE_DERIVATIVE_COLUMNS, BREEZE_FILES, readBreezeRows, trimBreezeFile } from '../util/trimMaster';
 
 // Isolated instance - NOT the bare `axios` default export - see
 // src/prism/RestAPI.ts's header comment on why any new code making HTTP
@@ -201,6 +201,7 @@ class BreezeContractMaster {
                     throw new Error(`Security Master zip is missing ${path.basename(f)}`);
                 }
             }
+            for (const [name, columns] of Object.entries(BREEZE_FILES)) trimBreezeFile(path.join(tmpDir, name), columns);
             for (const name of fs.readdirSync(tmpDir)) {
                 fs.renameSync(path.join(tmpDir, name), path.join(this.DATA_DIR, name));
             }
@@ -250,32 +251,22 @@ class BreezeContractMaster {
         }
     }
 
-    // relax_quotes/trim: the header row has a space before each field's
-    // opening quote (`"Token", "ShortName", ...`), which csv-parse's default
-    // strict quoting rejects (INVALID_OPENING_QUOTE) - confirmed against a
-    // live download 2026-09-17. Data rows aren't affected (no such spacing),
-    // this only unblocks parsing the header row we discard anyway.
-    // NFO and BFO share one column layout (verified against both live files
-    // 2026-10-21: LotSize at index 27, TickSize at 28, CompanyName at 29), so
-    // one parser serves both - only the file and the tagged exchange differ.
+    // Columns are read by header name (util/trimMaster.ts), so a trimmed and a full Security Master both load. NFO and BFO share one layout.
     private loadDerivatives(exchange: BreezeExchange): FnoRecord[] {
         const cached = exchange === 'BFO' ? this.bfoCache : this.fnoCache;
         if (cached) return cached;
         const file = exchange === 'BFO' ? this.BFO_FILE : this.FNO_FILE;
-        const raw = fs.readFileSync(file, 'utf-8');
-        const rows: string[][] = parse(raw, { skip_empty_lines: true, relax_quotes: true, trim: true });
-        const [, ...dataRows] = rows; // first row is the header
-        const records: FnoRecord[] = dataRows.map((row) => ({
-            token: row[0],
-            instrumentName: row[1],
-            shortName: row[2],
-            series: row[3],
-            expiryDate: row[4],
-            strikePrice: row[5],
-            optionType: row[6],
-            lotSize: Number(row[27]),
-            tickSize: Number(row[28]),
-            companyName: row[29],
+        const records: FnoRecord[] = readBreezeRows(fs.readFileSync(file, 'utf-8'), BREEZE_DERIVATIVE_COLUMNS).map((row) => ({
+            token: row.Token,
+            instrumentName: row.InstrumentName,
+            shortName: row.ShortName,
+            series: row.Series,
+            expiryDate: row.ExpiryDate,
+            strikePrice: row.StrikePrice,
+            optionType: row.OptionType,
+            lotSize: Number(row.LotSize),
+            tickSize: Number(row.TickSize),
+            companyName: row.CompanyName,
             exchange,
         }));
         if (exchange === 'BFO') this.bfoCache = records;
@@ -286,19 +277,13 @@ class BreezeContractMaster {
 
     private loadNse(): CashRecord[] {
         if (!this.nseCache) {
-            const raw = fs.readFileSync(this.NSE_FILE, 'utf-8');
-            const rows: string[][] = parse(raw, { skip_empty_lines: true, relax_quotes: true, trim: true });
-            const [, ...dataRows] = rows;
-            // Column 17 ("Symbol") is blank on every row checked (confirmed
-            // against a live download) - the real NSE trading symbol lives in
-            // column 60 ("ExchangeCode") instead, e.g. ExchangeCode "VEDL" /
-            // ShortName "VEDLIM" for Vedanta.
-            this.nseCache = dataRows.map((row) => ({
-                token: row[0],
-                shortName: row[1],
-                series: row[2],
-                companyName: row[3],
-                symbol: row[60],
+            // The real NSE trading symbol is column "ExchangeCode" ("Symbol" is blank on every row checked), e.g. "VEDL" for ShortName "VEDLIM".
+            this.nseCache = readBreezeRows(fs.readFileSync(this.NSE_FILE, 'utf-8'), BREEZE_CASH_COLUMNS).map((row) => ({
+                token: row.Token,
+                shortName: row.ShortName,
+                series: row.Series,
+                companyName: row.CompanyName,
+                symbol: row.ExchangeCode,
             }));
             Log.log(`[BreezeContractMaster] Loaded ${this.nseCache.length} NSE cash contracts`);
         }

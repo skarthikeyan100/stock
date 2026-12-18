@@ -15,7 +15,9 @@ import { CALL } from '../../constants';
 import { parseCanonicalSymbol } from '../../model/CanonicalSymbol';
 import bookkeeping from './bookkeeping';
 import * as exitMonitor from './exitMonitor';
-import { manualBuyChunked, squareOffAutoChunked } from './chunkedOrder';
+import { manualBuyChunked, squareOffAutoChunked, throttleOrderPlacement, defaultFreezeQty } from './chunkedOrder';
+import { splitIntoFreezeQtyChunks } from '../../util/quantityChunks';
+import { priceBook } from './priceBook';
 import { neverShortSellable } from './BrokerExecutor';
 import { setPendingAntLimitOrderPrice, trackPendingAntLimitOrder, untrackPendingAntLimitOrder, pendingAntSellsFor, isPendingAntOrder, PendingAntLimitOrder, beginCancelOfPendingAntLimitOrders, endCancelOfPendingAntLimitOrders, silenceListenersOfPendingAntLimitOrders, antRestingSells, awaitAntBuy, allPendingOrders } from './pendingAntLimitOrders';
 import { sleep } from '../../util/sleep';
@@ -269,7 +271,9 @@ export async function enterPosition(
     // One chunk of a split manual buy: no broker bracket (see enterManualPositionChunked), target/stop are watched in-app.
     inAppExit = false,
     // The plain (strategy) buy only: cut to the whole lots that fit in this cost at the order price (util/buyBudget.ts).
-    maxCost?: number
+    maxCost?: number,
+    // A fixed limit price for the plain buy (the strategy's grid price) instead of the central order price.
+    fixedLimitPrice?: number
 ): Promise<Trade> {
     if (marketEntry && !(marketEntry.targetAmount > 0)) {
         throw new Error(`enterPosition ${tradingSymbol}: invalid targetAmount ${marketEntry.targetAmount} - order not placed`);
@@ -333,7 +337,7 @@ export async function enterPosition(
         // already worked around - not just a bracket-specific restriction.
         // Same fix: a marketable LIMIT 1% above LTP, fills immediately like
         // a market order would from the caller's point of view.
-        const limitPrice = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: instrumentId, exchange, broker: 'ant' });
+        const limitPrice = fixedLimitPrice ?? await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: instrumentId, exchange, broker: 'ant' });
         quantity = fitToBudget(tradingSymbol, quantity, limitPrice, maxCost);
         Log.log(`[order] Buying ${tradingSymbol} qty=${quantity} for ${userId} via ANT regular order (limit=${limitPrice} at the best bid)`);
         ({ orderNo } = await ant.placeOrder({
@@ -907,7 +911,7 @@ export async function placeLimitBuyBareOnAnt(userId: string, tradingSymbol: stri
         price,
         product,
     });
-    trackPendingAntLimitOrder({ orderId: orderNo, userId, tradingSymbol, instrumentId, quantity, exchange, action: 'Buy', product });
+    trackPendingAntLimitOrder({ orderId: orderNo, userId, tradingSymbol, instrumentId, quantity, exchange, action: 'Buy', product, limitPrice: price });
     return { orderId: orderNo };
 }
 
@@ -1023,6 +1027,15 @@ function openQuantity(userId: string, tsym: string): number {
     return bookkeeping.getOpenTrades(userId).filter((t) => t.tsym === tsym && isAntRow(t)).reduce((sum, t) => sum + t.quantity, 0);
 }
 
+// What a re-price of `order` may sell: the whole open position when no other sell of it rests (as for a single exit order); beside the other
+// orders of a split exit, only what none of them covers, and no more than this order was for.
+function unrestedQuantity(order: PendingAntLimitOrder): number {
+    const open = openQuantity(order.userId, order.tradingSymbol);
+    const resting = pendingAntSellsFor(order.userId, order.tradingSymbol).filter((o) => o.orderId !== order.orderId).reduce((sum, o) => sum + Number(o.quantity ?? 0), 0);
+    // Never above one freeze order: a split exit's other orders re-price their own quantity.
+    return resting > 0 ? Math.max(0, Math.min(order.quantity, open - resting)) : Math.min(open, Math.max(order.quantity, defaultFreezeQty(order.tradingSymbol, order.exchange)));
+}
+
 // An exit sell that wasn't confirmed filled is re-checked after a minute (immediately when the caller
 // already waited). A COMPLETE fill is booked; a still-open or dead sell is cancelled and what's left is
 // re-placed at live LTP, then checked again, up to a limit.
@@ -1116,7 +1129,7 @@ async function recheckUnfilledExit(order: PendingAntLimitOrder, counters: ExitRe
             scheduleExitRecheck(order, { attempt, unreadableStatusCount: 0, cancelFailureCount: nextCancelFailureCount }, lastLimit);
             return;
         }
-        const remaining = openQuantity(order.userId, order.tradingSymbol);
+        const remaining = unrestedQuantity(order);
         if (remaining <= 0) {
             Log.log(`[order] re-price: ${order.tradingSymbol} (${order.userId}) fully sold by the resting sell - nothing to re-place`);
             return;
@@ -1160,10 +1173,9 @@ async function retryReplacementExit(order: PendingAntLimitOrder, lastLimit: numb
     }
     bookkeeping.pendingSquareOffs.add(key);
     try {
-        const remaining = openQuantity(order.userId, order.tradingSymbol);
-        if (remaining <= 0) return;
-        if (pendingAntSellsFor(order.userId, order.tradingSymbol).length > 0) {
-            Log.log(`[order] re-price retry: ${order.tradingSymbol} (${order.userId}) already has a resting sell - not placing another`);
+        const remaining = unrestedQuantity(order);
+        if (remaining <= 0) {
+            Log.log(`[order] re-price retry: ${order.tradingSymbol} (${order.userId}) - nothing left that no sell rests for`);
             return;
         }
         await placeReplacementExit(order, remaining, lastLimit, attempt);
@@ -1215,7 +1227,9 @@ async function placeReplacementExit(order: PendingAntLimitOrder, remaining: numb
 }
 
 // minSellPrice: a target exit's floor - the limit is never priced below it (a chunk whose market is lower rests at the floor).
-export async function squareOffOnAnt(userId: string, tsym: string, quantity: number, exchange: 'NFO' | 'BFO' = 'NFO', triggerLtp?: number, minSellPrice?: number): Promise<Trade> {
+// freezeQty: a quantity above it is sold as several orders, ALL placed (paced by the order throttle) before any fill is waited for; each is tracked
+// and, when unconfirmed, re-priced on its own.
+export async function squareOffOnAnt(userId: string, tsym: string, quantity: number, exchange: 'NFO' | 'BFO' = 'NFO', triggerLtp?: number, minSellPrice?: number, freezeQty?: number): Promise<Trade> {
     // In-flight guard: set synchronously (no await between the check and the
     // add) so two near-simultaneous callers - e.g. a manual /prism/squareoff
     // request and exitMonitor's auto-triggered exit for the same trade - can
@@ -1257,9 +1271,9 @@ export async function squareOffOnAnt(userId: string, tsym: string, quantity: num
         const ant = ANT.getInstance();
         const existing = bookkeeping.trades.find((t) => t.tsym === tsym && t.user === userId && isAntRow(t));
 
-        let squareOffOrderNo: string | undefined;
-        let placedExit: PendingAntLimitOrder | undefined;
-        let placedLimit = 0;
+        const placedExits: { order: PendingAntLimitOrder; limit: number }[] = [];
+        let placementFailure: { error: any } | undefined;
+        let chunkCount = 1;
         if (existing?.antOrderNo) {
             // Only bracket-order trades carry a target leg (see enterPosition) -
             // a cover-order trade has none, so its absence distinguishes 'CO'
@@ -1276,84 +1290,127 @@ export async function squareOffOnAnt(userId: string, tsym: string, quantity: num
             // would, but with a real price floor instead of none.
             const instrumentId = existing?.token ?? '';
             if (!instrumentId) throw new Error(`Square-off for ${tsym}: no instrument token - exit NOT placed, manual action required`);
-            let limitPrice: number;
-            const liveLtp = await safeAntQuote(exchange, instrumentId, EXIT_QUOTE_RETRY_MS, true);
-            if (liveLtp > 0) {
-                limitPrice = roundToTick(liveLtp * 0.99);
-                if (minSellPrice !== undefined) limitPrice = Math.max(limitPrice, minSellPrice);
-                Log.log(`[order] Manual square-off ${tsym} qty=${quantity} for ${userId} via ANT regular order (ltp=${liveLtp} limit=${limitPrice})`);
-            } else if (triggerLtp && triggerLtp > 0) {
-                // No live quote: the trigger tick's LTP, floored lower than a live exit would be.
-                limitPrice = roundToTick(triggerLtp * EXIT_FALLBACK_FLOOR_FACTOR);
-                if (minSellPrice !== undefined) limitPrice = Math.max(limitPrice, minSellPrice);
-                Log.log(`[order] EXIT FALLBACK: no live ANT quote for ${tsym} - selling ${quantity} at floor ${limitPrice} from trigger LTP ${triggerLtp} for ${userId}`);
-            } else {
-                throw new Error(`Square-off for ${tsym}: no live quote and no trigger price - exit NOT placed, manual action required`);
-            }
+            // The tick the process already holds is newer than ANT's REST quote and costs no call; the REST quote is the fallback.
+            const exitLimit = async (): Promise<number> => {
+                let limitPrice: number;
+                const liveLtp = priceBook.freshLtp(instrumentId) ?? await safeAntQuote(exchange, instrumentId, EXIT_QUOTE_RETRY_MS, true);
+                if (liveLtp > 0) {
+                    limitPrice = roundToTick(liveLtp * 0.99);
+                    if (minSellPrice !== undefined) limitPrice = Math.max(limitPrice, ceilToTick(minSellPrice));
+                    Log.log(`[order] Manual square-off ${tsym} for ${userId} via ANT regular order (ltp=${liveLtp} limit=${limitPrice})`);
+                } else if (triggerLtp && triggerLtp > 0) {
+                    // No live quote: the trigger tick's LTP, floored lower than a live exit would be.
+                    limitPrice = roundToTick(triggerLtp * EXIT_FALLBACK_FLOOR_FACTOR);
+                    if (minSellPrice !== undefined) limitPrice = Math.max(limitPrice, ceilToTick(minSellPrice));
+                    Log.log(`[order] EXIT FALLBACK: no live ANT quote for ${tsym} - selling at floor ${limitPrice} from trigger LTP ${triggerLtp} for ${userId}`);
+                } else {
+                    throw new Error(`Square-off for ${tsym}: no live quote and no trigger price - exit NOT placed, manual action required`);
+                }
+                return limitPrice;
+            };
+            const firstLimit = await exitLimit();
             // Resting sells were cancelled above, so none count against the live position.
             quantity = await neverShortSellable({ ...ownerFields('ant', tsym, userId), label: `${tsym} (${userId}, ANT)`, quantity, livePosition: () => getLiveNetQuantity(tsym), restingSellQuantity: 0, explainRefusal: () => bookkeeping.explainNeverShort('ant', tsym) });
             const exitProduct = antPositionProduct(userId, tsym) ?? 'LONGTERM';
-            let orderNo: string;
-            try {
-                ({ orderNo } = await ant.placeOrder({
-                    exchange,
-                    instrumentId,
-                    tradingSymbol: tsym,
-                    quantity,
-                    transactionType: 'SELL',
-                    price: limitPrice,
-                    product: exitProduct,
-                }));
-            } catch (e: any) {
-                // Timed out with no response: the sell may be live at the broker. ANT has no order-book/idempotency
-                // lookup to reconcile against, so surface it loudly - callers must not blindly re-sell.
-                if (e?.ambiguousPlacement) {
-                    Log.log(`[order] ALERT: ANT square-off sell for ${tsym} qty=${quantity} (${userId}) outcome UNKNOWN - verify positions before retrying`);
+            const chunks = freezeQty ? splitIntoFreezeQtyChunks(quantity, freezeQty) : [quantity];
+            chunkCount = chunks.length;
+            for (let i = 0; i < chunks.length; i++) {
+                try {
+                    if (chunks.length > 1) await throttleOrderPlacement('ant');
+                    const limitPrice = i === 0 ? firstLimit : await exitLimit();
+                    const { orderNo } = await ant.placeOrder({
+                        exchange,
+                        instrumentId,
+                        tradingSymbol: tsym,
+                        quantity: chunks[i],
+                        transactionType: 'SELL',
+                        price: limitPrice,
+                        product: exitProduct,
+                    });
+                    if (i === 0) exitMonitor.noteExitOrderSent('ant', userId, tsym);
+                    // Tracked so the pending-order poller books the fill if this wait misses it - same as a bare limit sell.
+                    const order: PendingAntLimitOrder = { orderId: orderNo, userId, tradingSymbol: tsym, instrumentId, quantity: chunks[i], exchange, action: 'Sell', product: exitProduct };
+                    trackPendingAntLimitOrder(order);
+                    placedExits.push({ order, limit: limitPrice });
+                } catch (e: any) {
+                    // Timed out with no response: the sell may be live at the broker. ANT has no order-book/idempotency
+                    // lookup to reconcile against, so surface it loudly - callers must not blindly re-sell.
+                    if (e?.ambiguousPlacement) {
+                        Log.log(`[order] ALERT: ANT square-off sell for ${tsym} qty=${chunks[i]} (${userId}) outcome UNKNOWN - verify positions before retrying`);
+                    }
+                    if (placedExits.length === 0) throw e;
+                    Log.log(`[order] ALERT: ANT square-off of ${tsym} (${userId}): order ${i + 1}/${chunks.length} failed after ${placedExits.length} were placed:`, e?.message ?? e);
+                    placementFailure = { error: e };
+                    break;
                 }
-                throw e;
             }
-            squareOffOrderNo = orderNo;
-            // Tracked so the pending-order poller books the fill if this wait misses it - same as a bare limit sell.
-            placedExit = { orderId: orderNo, userId, tradingSymbol: tsym, instrumentId, quantity, exchange, action: 'Sell', product: exitProduct };
-            placedLimit = limitPrice;
-            trackPendingAntLimitOrder(placedExit);
         }
 
-        const trade = new Trade();
-        trade.tsym = tsym;
-        trade.quantity = quantity;
-        trade.action = 'Sell';
-        trade.status = 'COMPLETE';
-        trade.user = userId;
-        trade.broker = 'ant';
-        if (squareOffOrderNo) {
-            const exitOrderNo = squareOffOrderNo;
-            let confirmed = true;
-            try {
-                trade.price = await AntOrderNotifyStream.getInstance().waitForFill(exitOrderNo);
-            } catch (e) {
-                // Not confirmed by the push. Ask the broker once - never record a sale on a guessed price.
-                const st = await ANT.getInstance().getOrderStatus(exitOrderNo).catch(() => null);
-                if (st?.status === 'COMPLETE' && st.fillPrice && st.fillPrice > 0) {
-                    Log.log(`[order] squareOffOnAnt: not confirmed during the order-notify wait, REST order status shows COMPLETE for ${exitOrderNo} at ${st.fillPrice}`);
-                    trade.price = st.fillPrice;
-                } else {
-                    confirmed = false;
+        const newSell = (qty: number): Trade => {
+            const t = new Trade();
+            t.tsym = tsym;
+            t.quantity = qty;
+            t.action = 'Sell';
+            t.status = 'COMPLETE';
+            t.user = userId;
+            t.broker = 'ant';
+            return t;
+        };
+        if (placedExits.length > 0) {
+            // Waits for one placed order and books its fill.
+            const settle = async ({ order, limit }: { order: PendingAntLimitOrder; limit: number }): Promise<Trade> => {
+                const trade = newSell(order.quantity);
+                const exitOrderNo = order.orderId;
+                let confirmed = true;
+                try {
+                    trade.price = await AntOrderNotifyStream.getInstance().waitForFill(exitOrderNo);
+                } catch (e) {
+                    // Not confirmed by the push. Ask the broker once - never record a sale on a guessed price.
+                    const st = await ANT.getInstance().getOrderStatus(exitOrderNo).catch(() => null);
+                    if (st?.status === 'COMPLETE' && st.fillPrice && st.fillPrice > 0) {
+                        Log.log(`[order] squareOffOnAnt: not confirmed during the order-notify wait, REST order status shows COMPLETE for ${exitOrderNo} at ${st.fillPrice}`);
+                        trade.price = st.fillPrice;
+                    } else {
+                        confirmed = false;
+                    }
                 }
-            }
-            if (!confirmed) {
-                // Not recorded as sold. The re-price chain takes over (it cancels and re-places, or the poller
-                // books the fill). Not thrown: the exit monitor would otherwise place a second sell alongside it.
-                Log.log(`[order] ALERT: exit ${exitOrderNo} for ${tsym} (${userId}) fill not confirmed - re-pricing at live LTP, not recorded as sold`);
-                trade.status = 'PENDING';
-                if (placedExit) scheduleExitRecheck(placedExit, INITIAL_EXIT_RECHECK_COUNTERS, placedLimit, 0);
+                if (!confirmed) {
+                    // Not recorded as sold. The re-price chain takes over (it cancels and re-places, or the poller
+                    // books the fill). Not thrown: the exit monitor would otherwise place a second sell alongside it.
+                    Log.log(`[order] ALERT: exit ${exitOrderNo} for ${tsym} (${userId}) fill not confirmed - re-pricing at live LTP, not recorded as sold`);
+                    trade.status = 'PENDING';
+                    scheduleExitRecheck(order, INITIAL_EXIT_RECHECK_COUNTERS, limit, 0);
+                    return trade;
+                }
+                // Booked below: untrack first so the poller doesn't book the same fill, and carry the order id
+                // so recordFill's own dedupe catches a fill the poller already booked.
+                untrackPendingAntLimitOrder(exitOrderNo);
+                trade.brokerOrderId = exitOrderNo;
+                await bookkeeping.recordFill(trade);
                 return trade;
+            };
+            const settled = await Promise.allSettled(placedExits.map(settle));
+            const failed = settled.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
+            const done = settled.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+            if (chunkCount === 1) {
+                if (failed) throw failed.reason;
+                return done[0];
             }
-            // Booked below: untrack first so the poller doesn't book the same fill, and carry the order id
-            // so recordFill's own dedupe catches a fill the poller already booked.
-            untrackPendingAntLimitOrder(exitOrderNo);
-            trade.brokerOrderId = exitOrderNo;
-        } else {
+            const sold = done.filter((t) => t.status === 'COMPLETE');
+            const filled = sold.reduce((sum, t) => sum + t.quantity, 0);
+            const value = sold.reduce((sum, t) => sum + t.quantity * t.price, 0);
+            const failure = failed ? { error: failed.reason } : placementFailure;
+            if (failure) {
+                throw Object.assign(new Error(`squareOffOnAnt: ${tsym} - sold ${filled}/${quantity}, the rest is not confirmed sold. Underlying error: ${failure.error?.message ?? failure.error}`),
+                    { partial: filled > 0, filledQuantity: filled, averagePrice: filled > 0 ? value / filled : 0 });
+            }
+            const total = newSell(filled);
+            total.price = filled > 0 ? value / filled : 0;
+            if (filled === 0) total.status = 'PENDING';
+            return total;
+        }
+        const trade = newSell(quantity);
+        {
             // exitBracketOrder path (existing?.antOrderNo) - no separate orderNo to poll a fill price for.
             trade.price = existing?.lastTradePrice ?? existing?.price ?? 0;
             // exitBracketOrder closes the WHOLE bracket at the broker whatever quantity was asked for, so book what really went: all of the
@@ -1378,7 +1435,11 @@ export async function squareOffOnAnt(userId: string, tsym: string, quantity: num
 // exitMonitor calls this when a useGTT=false ANT trade crosses target/SL.
 exitMonitor.onExit('ant', async (trade: Trade, exchange: 'NFO' | 'BFO', minSellPrice?: number) => {
     // Above one freeze order (a split manual buy) the position is sold in freeze-sized chunks; the trigger price backs every chunk's quote fallback.
-    await squareOffAutoChunked({ brokerName: 'ant', squareOff: (u, t, q, e, floor) => squareOffOnAnt(u, t, q, e as 'NFO' | 'BFO', trade.lastTradePrice, floor) }, trade.user, trade.tsym, trade.quantity, exchange, minSellPrice);
+    await squareOffAutoChunked({
+        brokerName: 'ant',
+        squareOff: (u, t, q, e, floor) => squareOffOnAnt(u, t, q, e as 'NFO' | 'BFO', trade.lastTradePrice, floor),
+        squareOffSplit: (u, t, q, e, freeze, floor) => squareOffOnAnt(u, t, q, e as 'NFO' | 'BFO', trade.lastTradePrice, floor, freeze),
+    }, trade.user, trade.tsym, trade.quantity, exchange, minSellPrice);
 });
 
 // Entry point for the gap-screener cover-order flow (GapScreenerCoverOrder.ts) -

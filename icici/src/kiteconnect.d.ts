@@ -60,6 +60,15 @@ declare module 'kiteconnect' {
 
   export type Connect = KiteConnect;
 
+  // Order updates only (kite/KiteOrderNotifyStream.ts).
+  export class KiteTicker {
+    constructor(params: { api_key: string; access_token: string });
+    connect(): void;
+    disconnect(): void;
+    autoReconnect(enable: boolean, maxRetry?: number, maxDelay?: number): void;
+    on(event: string, callback: (...args: any[]) => void): void;
+  }
+
   export class KiteConnect {
     constructor(options: { api_key: string });
 

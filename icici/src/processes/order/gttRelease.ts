@@ -8,7 +8,7 @@ import { acquireKeyLock } from '../../util/keyedLock';
 import bookkeeping from './bookkeeping';
 import * as exitMonitor from './exitMonitor';
 import { findPendingOrdersForSymbol } from './pendingLimitOrders';
-import { gttIdsOf, forgetGttIds, pollGttFills, isReprotecting, isGttGoneError, settleGtts } from './kiteExecutor';
+import { gttIdsOf, forgetGttIds, pollGttFills, isReprotecting, isGttGoneError, settleGtts, persistGttTriggerId } from './kiteExecutor';
 import { defaultFreezeQty } from './chunkedOrder';
 import { splitIntoFreezeQtyChunks } from '../../util/quantityChunks';
 import { usesCalculatedStop } from '../../util/calculatedStop';
@@ -165,6 +165,79 @@ export async function modifyPositionGtts(userId: string, row: Trade, target: num
         Log.log(`[order] ALERT: GTT ${gtt.id} of ${row.tsym} (${userId}) covers quantity the position no longer has free (held ${row.quantity}, resting sells ${resting}) - deleting it`);
         try { await kite.deleteGTT(gtt.id); } catch (e) { if (!isGttGoneError(e)) throw e; }
         await forgetGttIds(row, [gtt.id]);
+    }
+}
+
+// ---- Covering a filled web position ------------------------------------------------------------------------------------------------------------
+
+// Hard stops set by coverWithGtts for a part-covered position (cleared by it once the whole position is covered; any other hard stop is left alone).
+const coverHardStops = new WeakMap<Trade, number>();
+
+/**
+ * Puts broker GTT(s) on whatever part of a web (non-strategy) Kite position no GTT covers yet: one per freeze-sized part, together never above what
+ * is held. New parts use `levels` when given, else the row's target / stop. The lock is taken per part, so an exit can go ahead between two parts.
+ * While only a part is covered the stop is held as the in-app hard stop. All or nothing: when a part cannot be placed, the GTTs already on the
+ * position are removed and the in-app monitor owns the whole exit. True when the whole position is covered.
+ */
+export async function coverWithGtts(userId: string, tsym: string, levels?: { target: number; stop: number }): Promise<boolean> {
+    if (!bookkeeping.getUserUseGTT(userId) || bookkeeping.isStrategyUser(userId)) return false;
+    const exchange = exchangeForTsym(tsym);
+    const find = () => bookkeeping.trades.find((t) => t.tsym === tsym && t.user === userId && (t.broker ?? 'kite') === 'kite');
+    for (;;) {
+        const release = await acquireGttSellLock(userId, tsym);
+        try {
+            const row = find();
+            if (!row || row.strategy || !row.token || !(row.quantity > 0)) return false;
+            const target = levels?.target ?? Number(row.targetPrice);
+            const stop = levels?.stop ?? Number(row.stopLossPrice);
+            if (!(target > 0) || !(stop > 0)) return false; // a two-leg GTT needs both: the in-app monitor holds the one that is set
+            // A platform sell owns the position (it removes the GTTs itself), or a re-protection is re-sizing them.
+            if (kiteSellBusy(userId, tsym) || isReprotecting(userId, tsym)) return false;
+            try {
+                const held = row.quantity;
+                const uncovered = await uncoveredByGtts(row);
+                if (uncovered <= 0) {
+                    if (coverHardStops.has(row) && row.hardStopPrice === coverHardStops.get(row)) row.hardStopPrice = undefined;
+                    coverHardStops.delete(row);
+                    exitMonitor.registerTrade(row, exchange, 'kite', true);
+                    return true;
+                }
+                const part = Math.min(uncovered, defaultFreezeQty(tsym, exchange));
+                const last = row.lastTradePrice > 0 ? row.lastTradePrice : row.price;
+                // A GTT whose level the price is already through would fire or be refused: the in-app monitor exits at once instead (catch below).
+                if (!(stop < last && last < target)) throw new Error(`the price ${last} is not between the stop ${stop} and the target ${target}`);
+                const ids = await placeSplitGtts({ tsym, exchange, quantity: part, entry: stop, targetPoints: target - stop, stopPoints: 0, last, stopAtTrigger: usesCalculatedStop(userId) });
+                if (find() !== row || row.quantity < held) {
+                    // Sold (a GTT fired, an outside sell) while this part was being placed: it must not stay live.
+                    for (const id of ids) await Kite.getInstance().deleteGTT(id).catch((e) => Log.log(`[order] ALERT: GTT ${id} of ${tsym} (${userId}) is stale and could NOT be deleted - delete it by hand in Kite:`, e));
+                    return false;
+                }
+                addGttIds(row, ids);
+                if (row.targetPrice == null) row.targetPrice = target;
+                if (row.stopLossPrice == null) row.stopLossPrice = stop;
+                persistGttTriggerId(row);
+                const complete = uncovered - part <= 0 && row.quantity === held;
+                if (!complete) {
+                    if (row.hardStopPrice == null) { row.hardStopPrice = stop; coverHardStops.set(row, stop); }
+                } else {
+                    if (coverHardStops.has(row) && row.hardStopPrice === coverHardStops.get(row)) row.hardStopPrice = undefined;
+                    coverHardStops.delete(row);
+                }
+                exitMonitor.registerTrade(row, exchange, 'kite', true);
+                Log.log(`[order] ${tsym} (${userId}): GTT ${ids.join(', ')} covers ${part} (${complete ? 'whole position' : 'more to cover'}), stop ${stop} target ${target}`);
+                if (complete) { bookkeeping.notifyTargetStopLossChanged(); return true; }
+            } catch (e: any) {
+                if (e?.liveGttIds?.length) { addGttIds(row, e.liveGttIds); persistGttTriggerId(row); }
+                Log.log(`[order] ALERT: ${tsym} (${userId}) could not be fully covered by GTT - the in-app monitor takes the exit of the whole position:`, e?.message ?? e);
+                try {
+                    if (gttIdsOf(row).length > 0) await removeGtts(userId, row, { platformSell: true });
+                    watchInApp(userId, tsym);
+                } catch (re: any) {
+                    Log.log(`[order] ALERT: ${tsym} (${userId}): a partial GTT cover could not be removed - the in-app hard stop stays armed, the target of the uncovered quantity is NOT enforced:`, re?.message ?? re);
+                }
+                return false;
+            }
+        } finally { release(); }
     }
 }
 

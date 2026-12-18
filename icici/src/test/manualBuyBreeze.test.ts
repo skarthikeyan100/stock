@@ -30,8 +30,7 @@ async function main() {
     const breeze: any = Breeze.getInstance();
     breeze.hasValidSession = async () => true;
     breeze.placeOrder = async (o: any) => { placed.push(o); return { orderId: `O${placed.length}` }; };
-    // Breeze's own quote is stale: ask/ltp 100 while ANT's live ask is 120.
-    breeze.getQuotes = async () => ({ Success: [{ best_bid_price: '99', best_offer_price: '100', ltp: '100' }] });
+    // ANT's live book is the only quote source: bid 117 / ask 120 / ltp 118.
     breeze.getFillPrice = async () => fill();
     breeze.cancelOrder = async () => undefined;
     (BreezeOrderNotifyStream.getInstance() as any).waitForFill = async () => fill();
@@ -45,7 +44,7 @@ async function main() {
     // 1. canonical contract, default quantity (one lot), full fill.
     const trade = await manualBuyOnBreeze({ userId: 'BreezeUser', contract: 'NIFTY_25150_CE', target: 10, completeStop: 5 });
     assert(placed.length === 1 && placed[0].action === 'buy' && placed[0].orderType === 'limit' && placed[0].exchangeCode === 'NFO', 'one limit buy placed on Breeze');
-    assert(Number(placed[0].price) === 99, 'limit is the best bid of the widened quote (min of Breeze 99 and ANT 117), not the stale ask; the guard still widens the ask to ANT 120');
+    assert(Number(placed[0].price) === 117, 'limit is ANT\'s best bid 117 (Breeze getQuotes is not called)');
     assert(Number(placed[0].quantity) === 65, 'default quantity is one lot');
     assert(trade.broker === 'breeze' && trade.token === 'BZ1' && trade.quantity === 65 && trade.price === 120 && trade.right === 'call', 'trade is a Breeze Buy on the contract token');
     assert(trade.targetPrice === 130 && trade.stopLossPrice === 115, 'target/stop levels set from the fill price (in-app exit, no GTT on Breeze)');

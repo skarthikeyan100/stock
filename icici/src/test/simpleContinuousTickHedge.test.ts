@@ -74,21 +74,17 @@ function make(id: string, legs: any[]) {
     s.cfg = () => ({ target: 10, stop: 10 });
     assert(s.needsHedge(s.state.legs.L1) === false, 'open PE present: no new hedge needed');
 
-    console.log('hedge level: steps the protected leg is below its entry (header 3b)');
+    console.log('hedge level: steps the protected leg is below its entry (sizes the hedge)');
     s = make('I', [leg('L1', 'CE', '1', { role: 'root', hedged: false, entry: 100 })]);
-    s.cfg = () => ({ target: 10, stop: 10, hedgeStepPoints: 2 });
+    s.cfg = () => ({ target: 10, stop: 10 });
     const root = s.state.legs.L1;
     root.lastLtp = 90; assert(s.hedgeLevelFor(root) === 1, 'root at 90 -> level 1');
     root.lastLtp = 80; assert(s.hedgeLevelFor(root) === 2, 'root at 80 -> level 2');
     root.lastLtp = 70; assert(s.hedgeLevelFor(root) === 3, 'root at 70 -> level 3');
     assert(s.hedgeLevelFor(undefined) === 1, 'no open protected leg -> level 1');
 
-    console.log('sell target: entry + target - hedgeStepPoints x (level - 1)');
-    assert(s.targetOf({ entry: 80, hedgeLevel: 2 }) === 88, 'level 2 with step 2 -> 80 + 10 - 2');
-    assert(s.targetOf({ entry: 80, hedgeLevel: 3 }) === 86, 'level 3 with step 2 -> 80 + 10 - 4');
-    assert(s.targetOf({ entry: 80 }) === 90, 'no level (root / older state) -> +10');
-    s.cfg = () => ({ target: 10, stop: 10, hedgeStepPoints: 0 });
-    assert(s.targetOf({ entry: 80, hedgeLevel: 2 }) === 90, 'step 0 -> every hedge +10 (today)');
+    console.log('sell target: entry + target for every leg (no level stepping)');
+    assert(s.targetOf({ entry: 80, hedgeLevel: 2 }) === 90 && s.targetOf({ entry: 80, hedgeLevel: 3 }) === 90 && s.targetOf({ entry: 80 }) === 90, 'every leg -> +10');
 
     for (const f of fs.readdirSync('/tmp')) if (f.startsWith('tick-hedge-test-') && f.endsWith(`-${process.pid}.json`)) fs.unlinkSync(`/tmp/${f}`);
     process.exit(process.exitCode ?? 0);

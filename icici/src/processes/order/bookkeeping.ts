@@ -3,6 +3,8 @@ import { ceilToTick, roundToTick } from '../../util/tick';
 import { randomUUID } from 'crypto';
 import { AsyncLocalStorage } from 'async_hooks';
 import Mongo from '../../tools/mongo';
+import { ObjectId } from 'mongodb';
+import { readOpenContracts, saveOpenContracts, type OpenContract } from './openContracts';
 import Kite from '../../kite/Kite';
 import ANT from '../../ant/ANT';
 import Breeze from '../../breeze/Breeze';
@@ -12,7 +14,7 @@ import { UserContext, closeUserAccount } from '../../user';
 import { isRealUser } from '../../util/realUser';
 import { PUT, CALL, UNKNOWN_USER_LOSS_LIMIT, DEFAULT_LOT_LIMIT, DEFAULT_MAX_INVESTMENT, INDEX_LOT_SIZE, NIFTY_FREEZE_QUANTITY, SENSEX_FREEZE_QUANTITY } from '../../constants';
 import * as exitMonitor from './exitMonitor';
-import { collapseFillsByOrderId, netFifoLots, pairFillsFifo, netWithShortCover } from './fillNetting';
+import { collapseFillsByOrderId, netFifoLots, pairFillsFifo, netWithShortCover, averageCost } from './fillNetting';
 import { recordOrderOwner, loadOrderOwners, loadOrderOwnerRows } from './orderOwners';
 import { setOwnerHoldingsLookup } from './neverShortClass';
 import { foreignSellExcess, soleSellWhenFlat, piecesForShortfall } from './foreignSells';
@@ -1149,7 +1151,7 @@ class OrderBookkeeping {
     // already guard against for their OWN config reads; this is the same
     // mistake, just inside the shared risk gate instead of a strategy's own
     // config lookup.
-    private static readonly CAPITAL_ONLY_EXEMPT_TYPES = ['ContinuousStrategy', 'SimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledSimpleContinuousStrategy', 'ScaledHedgedStrategy', 'BulkPcrStrategy', 'HourlyStrategy', 'ExpiryStrategy', 'ExpiryRocStrategy',
+    private static readonly CAPITAL_ONLY_EXEMPT_TYPES = ['ContinuousStrategy', 'SimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledSimpleContinuousStrategy', 'ModifiedDoubledSimpleContinuousStrategy', 'AddOnStopSimpleContinuousStrategy', 'AveragingStrategy', 'ScaledHedgedStrategy', 'BulkPcrStrategy', 'HourlyStrategy', 'ExpiryStrategy', 'ExpiryRocStrategy',
         // The other LimitEntryStrategy types: sized by their own maxInvestment / quantity and freeze-split like ExpiryStrategy, so the default
         // 10-lot limit refused later parts (live 2026-12-08, GammaBurst-NIFTY part 7/7 at 136/10 lots).
         'GammaBurstStrategy', 'HighLowStrategy', 'BreakoutStrategy', 'NextWeekStrategy', 'MomentumAtFixedTimeStrategy', 'NiftyChangeStrategy', 'OptimizedTradeStrategy', 'RecommendationStrategy'];
@@ -2132,14 +2134,27 @@ class OrderBookkeeping {
     // the end-of-day sync reports it), as are unknown contracts with nothing open, and docs without a token or open ones whose token the contract master
     // does not know (ALERT: not restored).
     // Idempotent: mergeRestored refuses a user+token+broker that is already tracked.
-    async restoreOpenTradesFromMongo(opts: { lookbackDays?: number } = {}): Promise<MongoRestoreResult> {
+    // `incremental` (startup): read only the contracts of the stored open-contracts snapshot plus those bought since it was taken (openContracts.ts).
+    // `snapshotOnly` (after a sync): the full pass, only to store the snapshot - nothing is added to the books.
+    async restoreOpenTradesFromMongo(opts: { lookbackDays?: number; incremental?: boolean; snapshotOnly?: boolean } = {}): Promise<MongoRestoreResult> {
         const result: MongoRestoreResult = { ok: false, restored: 0, contracts: 0, skippedExpired: [], skippedUnknownToken: [], skippedNoToken: [] };
         const db = Mongo.getInstance()?.db;
         if (!db) { result.error = 'Mongo is not available'; return result; }
         try {
             const since = new Date(Date.now() - (opts.lookbackDays ?? 120) * 86400000);
-            const docs: any[] = await db.collection('Trade').find({ action: 'Buy', entryTime: { $gte: since } }).project({ tsym: 1, token: 1, broker: 1 }).sort({ entryTime: 1 }).toArray();
+            const asOf = new Date();
+            const snapshot = opts.incremental ? await readOpenContracts(db) : null;
+            // _id time = when the doc was written, so a fill booked late with an old entryTime is still seen.
+            const filter = snapshot
+                ? { action: 'Buy', _id: { $gte: ObjectId.createFromTime(Math.floor(snapshot.since.getTime() / 1000)) } }
+                : { action: 'Buy', entryTime: { $gte: since } };
+            const docs: any[] = await db.collection('Trade').find(filter).project({ tsym: 1, token: 1, broker: 1 }).sort({ entryTime: 1 }).toArray();
             const groups = new Map<string, { broker: BrokerKey; token?: string; newest: string; tsyms: Set<string> }>();
+            for (const c of snapshot?.contracts ?? []) {
+                groups.set(`${c.broker}|${c.token ?? 'tsym:' + c.newest}`, { broker: c.broker as BrokerKey, token: c.token, newest: c.newest, tsyms: new Set(c.tsyms) });
+            }
+            const stillOpen: OpenContract[] = []; // what the next restart must read again
+            const keep = (g: { broker: BrokerKey; token?: string; newest: string; tsyms: Set<string> }) => stillOpen.push({ broker: g.broker, token: g.token, newest: g.newest, tsyms: Array.from(g.tsyms) });
             for (const d of docs) {
                 if (!d.tsym) continue;
                 const brokerName = d.broker == null || String(d.broker).trim() === '' ? 'kite' : normalizeBrokerName(d.broker);
@@ -2155,7 +2170,7 @@ class OrderBookkeeping {
             const restored: Trade[] = [];
             for (const g of groups.values()) {
                 if (!OrderBookkeeping.isOptionContract(g.newest)) continue;
-                if (!g.token) { result.skippedNoToken.push(`${g.broker}:${g.newest}`); continue; }
+                if (!g.token) { result.skippedNoToken.push(`${g.broker}:${g.newest}`); keep(g); continue; }
                 const contract = AntContractMaster.getInstance().findByToken(g.token);
                 if (!contract) {
                     // An expired contract drops out of the masters, so "unknown" may just be "expired": read the expiry off the tsym (any broker's spelling).
@@ -2165,14 +2180,19 @@ class OrderBookkeeping {
                     // A tsym with no expiry in it (a Breeze row from before 2026-11-09) cannot say it expired - but with every user's lots sold there is
                     // nothing to restore at all (live 2026-12-01: breeze NIFTY24950CE, expired 17 Nov and flat, ALERTed on every restart).
                     else if (await this.mongoContractIsFlat(db, g.broker, g.token, since)) result.skippedExpired.push(`${g.broker}:${g.newest}`);
-                    else result.skippedUnknownToken.push(`${g.broker}:${g.newest}(${g.token})`);
+                    else { result.skippedUnknownToken.push(`${g.broker}:${g.newest}(${g.token})`); keep(g); }
                     continue;
                 }
                 if (contract.expiryMs < todayStartUtc) { result.skippedExpired.push(`${g.broker}:${g.newest}`); continue; }
                 result.contracts++;
                 const others = Array.from(g.tsyms).filter((t) => t !== g.newest);
-                restored.push(...(await this.restoreOpenTradesForTsym(g.newest, null, g.token, g.broker, undefined, [g.token], others.length > 0 ? others : undefined)));
+                const state = { ambiguous: false };
+                const open = await this.restoreOpenTradesForTsym(g.newest, null, g.token, g.broker, undefined, [g.token], others.length > 0 ? others : undefined, state);
+                if (open.length > 0 || state.ambiguous) keep(g); // ambiguous: kept so its ALERT repeats until it is reviewed
+                restored.push(...open);
             }
+            await saveOpenContracts(db, asOf, stillOpen);
+            if (opts.snapshotOnly) { result.ok = true; return result; }
             this.mergeRestored(restored);
             await this.restoreShortTradesFromMongo(db);
             await this.restoreUnresolvedSells();
@@ -2397,7 +2417,7 @@ class OrderBookkeeping {
                     const first = open[0].doc;
                     const t = new Trade();
                     t.tsym = tsym; t.token = first.token ?? probe.token ?? ''; t.right = first.right; t.quantity = qty;
-                    t.price = open.reduce((sum, l) => sum + l.remaining * Number(l.doc.price), 0) / qty;
+                    t.price = averageCost<any>(owned.filter((f: any) => String(f.user) === user)).price; // average cost, as the live books
                     t.action = 'Buy'; t.status = 'COMPLETE'; t.user = user; t.broker = broker; t.open = true;
                     t.strategy = first.strategy; t.entryTime = first.entryTime; t.originalEntryPrice = Number(first.price); t.originalEntryQuantity = Number(first.quantity);
                     out.push(t);
@@ -3373,7 +3393,9 @@ class OrderBookkeeping {
                 mismatches.push({ kind: 'sellWithoutBuy', broker, tsym: c.tsym, note: `broker order(s) ${ambiguousOrderIds.join(', ')} are booked under more than one user with no recorded owner - closed trades of this contract not repaired` });
                 continue;
             }
-            const { pieces, unmatched } = pairFillsFifo(fills.filter((f) => f.user === c.user));
+            const userFills = fills.filter((f) => f.user === c.user);
+            const { pieces, unmatched } = pairFillsFifo(userFills); // which sells closed something (FIFO); the entry price is the average cost below
+            const { sellCost } = averageCost(userFills);
             for (const u of unmatched) {
                 // A Sell that came before the Buy that covers it was written as a short round trip by attributeByOrderIds (per-user order-id nets): not a gap.
                 if (u.sell.brokerOrderId && await db.collection('closedTrades').findOne({ user: c.user, tsym: c.tsym, shortFirst: true, broker: OrderBookkeeping.brokerFilter(broker), ...orderIdFilter(broker, String(u.sell.brokerOrderId), 'sellOrderId') })) continue;
@@ -3397,7 +3419,8 @@ class OrderBookkeeping {
                 }
                 if (best) { used.add(best); continue; }
                 const exitPrice = Number(p.sell.price);
-                const pnl = (exitPrice - p.entryPrice) * p.qty;
+                const entryPrice = sellCost.get(p.sell) ?? p.entryPrice;
+                const pnl = (exitPrice - entryPrice) * p.qty;
                 // A Breeze order id starts with its placement date (YYYYMMDD...). A Day order cannot fill on a later day, so a fill booked after
                 // that day (the notification only reached the books on a later one) closed on the order's own day: dated at that day's close.
                 const bookedAt = new Date(p.sell.entryTime);
@@ -3409,7 +3432,7 @@ class OrderBookkeeping {
                 }
                 const row = {
                     _id: randomUUID(), user: c.user, tsym: c.tsym, token: p.buy.token ?? p.sell.token, right: p.buy.right ?? p.sell.right, quantity: p.qty,
-                    entryPrice: p.entryPrice, exitPrice, realizedPnL: pnl, entryTime: p.buy.entryTime, exitTime: exitAt, ...(exitApprox ? { exitTimeApprox: true, bookedAt } : {}),
+                    entryPrice, exitPrice, realizedPnL: pnl, entryTime: p.buy.entryTime, exitTime: exitAt, ...(exitApprox ? { exitTimeApprox: true, bookedAt } : {}),
                     strategy: p.buy.strategy ?? p.sell.strategy, broker: normalizeBrokerName(String(p.sell.broker ?? broker)) ?? broker,
                     createdAt: new Date(), repairedFromFills: true, sellOrderId: p.sell.brokerOrderId,
                     ...(p.sell.brokerOrderId ? { brokerOrderKey: orderKey(p.sell.broker ?? broker, String(p.sell.brokerOrderId)) } : {}),
@@ -3533,7 +3556,7 @@ class OrderBookkeeping {
         return { users, ownedFills };
     }
 
-    private async restoreOpenTradesForTsym(tsym: string, brokerQuantity: number | null, brokerToken: string | undefined, broker: BrokerName, brokerView?: { avg?: unknown; ltp?: unknown }, contractTokens?: string[], alsoTsyms?: string[]): Promise<Trade[]> {
+    private async restoreOpenTradesForTsym(tsym: string, brokerQuantity: number | null, brokerToken: string | undefined, broker: BrokerName, brokerView?: { avg?: unknown; ltp?: unknown }, contractTokens?: string[], alsoTsyms?: string[], state?: { ambiguous: boolean }): Promise<Trade[]> {
         const db = Mongo.getInstance()?.db;
         if (!db || !tsym) return [];
 
@@ -3548,6 +3571,7 @@ class OrderBookkeeping {
         // expiries that shared the old spelling apart.
         const loaded = await this.loadContractFills(tsym, broker, contractTokens, alsoTsyms);
         if (loaded.ambiguous) {
+            if (state) state.ambiguous = true;
             Log.log(`[order] loadOpenTradesFromBroker: ALERT - ${tsym} (${broker}) has broker order(s) booked under more than one user with no recorded owner (${loaded.ambiguous.join(', ')}) - restoring NOTHING for this contract, manual review required`);
             return [];
         }
@@ -3604,7 +3628,9 @@ class OrderBookkeeping {
             // Net the fills FIFO: every Sell (including a PARTIAL one - a partly-sold leg is still open for the
             // rest) consumes the oldest remaining Buy lots, so what's left is the position actually still held.
             // The old "buys after the last Sell" boundary ignored partial sells and restored the full quantity.
-            const lots = coverLots ? (coverLots.get(user) ?? []) : shortVerified.has(user) ? netWithShortCover<any>(ownedFills.filter((f: any) => f.user === user)).open : netFifoLots<any>(ownedFills.filter((f: any) => f.user === user));
+            const userFills = ownedFills.filter((f: any) => f.user === user);
+            const coversShort = !!coverLots || shortVerified.has(user);
+            const lots = coverLots ? (coverLots.get(user) ?? []) : shortVerified.has(user) ? netWithShortCover<any>(userFills).open : netFifoLots<any>(userFills);
             // newest-first, same orientation the rest of this block expects; quantity = what is still held per lot
             const rows = lots.map((l) => ({ ...l.doc, quantity: l.remaining, originalQuantity: Number(l.doc.quantity) })).reverse();
             const row = rows[0];
@@ -3612,11 +3638,11 @@ class OrderBookkeeping {
 
             // A multi-fill position (e.g. ContinuousStrategy's tryAverageLevel
             // averaging into an existing leg) has one Buy doc per fill, not one
-            // per position - blend them into a single quantity-weighted average
-            // price (same formula _processTradeEvent's live merge path uses)
-            // instead of trusting just the latest fill's price.
+            // per position. The price is the running weighted average over the
+            // fills, as _processTradeEvent keeps it live - NOT the blend of the
+            // FIFO-surviving lots (see averageCost).
             const totalQty = rows.reduce((sum, r) => sum + r.quantity, 0);
-            const blendedPrice = rows.reduce((sum, r) => sum + r.quantity * r.price, 0) / totalQty;
+            const blendedPrice = averageCost<any>(userFills, coversShort).price;
             // The earliest surviving fill (rows is sorted newest-first) is this
             // leg's true original entry - distinct from the blended price/current
             // broker total above. See originalEntryPrice/originalEntryQuantity's

@@ -101,13 +101,13 @@ const ceRoot = (s: any, entry = 180) => {
         assert(ltp === 175 ? buys().length === 0 : !!b && b.args[1] === 'N23900PE' && b.args[3] === want, `CE 180 -> ${ltp}: ${ltp === 175 ? 'no hedge yet (drop 5 < 10)' : `PE hedge qty ${want} (got ${b?.args[3]})`}`);
     }
 
-    console.log('the hedge leg records how many `stop` steps the CE had fallen');
-    s = make({ hedgeStepPoints: 2 });
+    console.log('the hedge leg sells at +10 whatever the level');
+    s = make();
     ceRoot(s);
     await s.processOptionQuote(tick('CE23900', 160));
     {
         const h: any = Object.values(s.state.legs).find((l: any) => l.right === 'PE');
-        assert(h?.hedgeLevel === 2 && h.sellPrice === 108, `CE 180 -> 160: PE hedge level 2, resting sell at +8 (got level ${h?.hedgeLevel}, sell ${h?.sellPrice})`);
+        assert(h?.sellPrice === 110 && h.hedgeLevel === undefined, `CE 180 -> 160: PE hedge resting sell at +10 (got sell ${h?.sellPrice})`);
     }
 
     console.log('a falling hedge leg never adds to the open CE leg: it waits (one leg per contract per cycle)');

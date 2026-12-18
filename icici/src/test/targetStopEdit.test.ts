@@ -1,7 +1,7 @@
 /**
  * Editing target / stop-loss of an open position (kiteExecutor.setTargetStopLoss, POST /order/settarget): saved for a restart, held to the
- * loss budget, moves the in-app hard stop, rolled back when the Kite GTT cannot be changed, enforced when only one side is set, and a level
- * the live price has already crossed is refused.
+ * loss budget, moves the in-app hard stop, rolled back when the Kite GTT cannot be changed, enforced when only one side is set, a stop
+ * the live price has already crossed is refused, and a target it has crossed is accepted and sells at once.
  * Run: npx tsc && node ./dist/test/targetStopEdit.test.js
  */
 import { Trade, OptionQuote } from '../model/model';
@@ -101,13 +101,15 @@ async function main() {
     await tick(t, 155.1);
     assert(sold.join() === t.tsym, 'a target alone is watched and sells');
 
-    // 6. a level the live price has already crossed would sell at once: refused, nothing changed
+    // 6. a stop the live price has already crossed is refused, nothing changed; a crossed target is accepted and sells at once
     t = position({ targetPrice: 170, stopLossPrice: 140, lastTradePrice: 146 });
     const e1 = await refusal(t, 0, 3);
     assert(/at once/.test(e1) && t.stopLossPrice === 140, `a stop at or above the live price is refused (${e1})`);
     t = position({ targetPrice: 170, stopLossPrice: 140, lastTradePrice: 156 });
+    sold = [];
     const e2 = await refusal(t, 5, 0);
-    assert(/at once/.test(e2) && t.targetPrice === 170, `a target at or below the live price is refused (${e2})`);
+    await sleep(20);
+    assert(e2 === '' && t.targetPrice === 155 && sold.join() === t.tsym, `a target at or below the live price is accepted and sells at once (${e2}, ${sold})`);
     // an unchanged level resent with the other one is not refused
     t = position({ targetPrice: 155, stopLossPrice: 140, lastTradePrice: 156 });
     assert((await refusal(t, 5, 8)) === '' && t.stopLossPrice === 142, 'an unchanged target does not block a stop change');

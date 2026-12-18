@@ -1,9 +1,9 @@
 /**
- * Replays DoubledSimpleContinuousStrategy (hedge x2, hedges capped by maxInvestment). Same engine and inputs as
+ * Replays SteppedSimpleContinuousStrategy (hedge x2, hedges capped by maxInvestment). Same engine and inputs as
  * SimpleContinuousBacktest, so the two can be compared directly.
  *
  * Replays a day's real tick data (Quote.csv NIFTY index ticks + OptionQuote.csv option ticks + Pcr.csv) through a live
- * DoubledSimpleContinuousStrategy instance with a broker mock. Manual backtest tool, not wired into trading.
+ * SteppedSimpleContinuousStrategy instance with a broker mock. Manual backtest tool, not wired into trading.
  *
  * Differs from ContinuousStrategyBacktest because SimpleContinuous works through resting limit SELLS and market buys:
  *  - a buy fills at the last known tick price of the contract (no slippage, no spread);
@@ -25,7 +25,7 @@ import { parse } from 'csv-parse/sync';
 import { NiftyQuote, OptionQuote, Trade } from '../model/model';
 import OrderClient from '../processes/strategies/OrderClient';
 import configService from '../prism/ConfigService';
-import DoubledSimpleContinuousStrategy from '../strategy/DoubledSimpleContinuousStrategy';
+import SteppedSimpleContinuousStrategy from '../strategy/SteppedSimpleContinuousStrategy';
 import { CALL, PUT } from '../constants';
 import {
     getArg, getFlag, loadNiftyTicks, loadNiftyOptionTicks, buildContractDirectory, contractKey, fmtTime, round2,
@@ -34,7 +34,7 @@ import {
 
 const VERBOSE = getFlag('verbose');
 const ALL_DAYS_DIR = getArg('allDays', '/home/karthikeyan/later/data/backups');
-const STATE_FILE = path.join(__dirname, '../../.DoubledSimpleContinuousStrategy.Backtest.json');
+const STATE_FILE = path.join(__dirname, '../../.SteppedSimpleContinuousStrategy.Backtest.json');
 
 interface PcrRow { at: number; pcr: number }
 
@@ -131,7 +131,7 @@ async function runDay(niftyFile: string, optionFile: string, pcrFile: string, da
     (OrderClient as any).instance = mock;
     try { fs.unlinkSync(STATE_FILE); } catch { /* none */ }
 
-    const strategy: any = new DoubledSimpleContinuousStrategy('Backtest');
+    const strategy: any = new SteppedSimpleContinuousStrategy('Backtest');
     strategy.enabled = true;
     strategy.stateLoaded = true;
 

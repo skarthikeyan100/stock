@@ -41,7 +41,6 @@ async function main() {
     (Kite.getInstance() as any).placeLimitBuyOption = async (_t: string, qty: number) => capture(qty);
     (Breeze.getInstance() as any).hasValidSession = async () => true;
     (Breeze.getInstance() as any).placeOrder = async (o: any) => capture(o.quantity);
-    (Breeze.getInstance() as any).getQuotes = async () => ({ Success: [{ best_bid_price: '130', best_offer_price: '131', ltp: '131' }] });
     const am = AntContractMaster.getInstance() as any;
     am.entryStrike = () => 25150;
     am.findATMOption = () => antRow;

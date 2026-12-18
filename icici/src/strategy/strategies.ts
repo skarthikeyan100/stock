@@ -1,7 +1,7 @@
 import Log from '../util/Log';
 import { Strategy } from "./strategy";
 import configService from '../prism/ConfigService';
-import { createStrategiesFromConfig } from './StrategyFactory';
+import { createStrategiesFromConfig, createStrategy } from './StrategyFactory';
 import { expandStrategyInstances } from '../util/strategyInstances';
 import { StrategyInstanceConfig } from '../prism/AppConfig';
 
@@ -47,10 +47,14 @@ class Strategies {
             this.expandedConfigs.set(userId, cfg);
             if (syncEnabled) {
                 const strategy = this.list.find(s => s.userId === userId);
-                if (!strategy) continue;
+                if (!strategy) {
+                    this.addInstanceLive(cfg, userId);
+                    continue;
+                }
                 const turnedOn = !strategy.enabled && !!cfg.enabled;
                 // Audit trail for enabled changes (what turned a strategy off or on, and when, is otherwise only visible as a config reload).
                 if (!!strategy.enabled !== !!cfg.enabled) Log.log(`[Strategies] ${userId} enabled ${!!strategy.enabled} -> ${!!cfg.enabled} (config.yml reloaded)`);
+                if (strategy.enabled && !cfg.enabled && strategy.reconcilesOnEnable) strategy.noteDisabled();
                 strategy.enabled = cfg.enabled;
                 if (turnedOn && strategy.reconcilesOnEnable && this.reenabled) {
                     strategy.stateLoaded = false; // synchronous: no tick or fill reaches it before the reconcile has run
@@ -71,6 +75,22 @@ class Strategies {
         return this.expandedConfigs.size;
     }
 
+    // A config reload that brings an instance the process never built (a broker added to a block's `brokers:` after startup, or a new block).
+    // Before 2026-12-16 it was skipped silently, so e.g. `brokers: [kite]` -> `[kite, breeze]` at 09:35 left the -Breeze instance missing until the
+    // next restart. The new instance starts unloaded (receives nothing) and reconciles with no order through the same hook as a re-enable.
+    private addInstanceLive(cfg: StrategyInstanceConfig, userId: string) {
+        try {
+            const strategy = createStrategy(cfg);
+            if (!strategy) return;
+            this.list.push(strategy);
+            Log.log(`[Strategies] ${userId} is new in config.yml (enabled=${!!cfg.enabled}) - created it live and reconciling (no order) before it receives ticks or fills`);
+            if (this.reenabled) this.reenabled(strategy);
+            else Log.log(`[Strategies] ALERT: ${userId} created live but no reconcile hook is set - it receives nothing until POST /reconcile`);
+        } catch (e) {
+            Log.log(`[Strategies] ALERT: ${userId} is in config.yml but could not be created - it will not trade until fixed and the process restarts:`, e);
+        }
+    }
+
     async initialize() {
         this.loadExpandedConfigs(false);
         this.list = createStrategiesFromConfig(configService.getConfig().strategies || []);
@@ -85,8 +105,7 @@ class Strategies {
     // above, this must NOT touch this.list (rebuilding it would discard live
     // per-position runtime state, e.g. BulkPcrStrategy's phase/heldTsym for an
     // open position). Refreshes only config-derived state: expandedConfigs
-    // and each existing strategy's enabled flag. A strategy newly added
-    // to config.yml while running still needs a restart to get an instance.
+    // and each existing strategy's enabled flag; an instance missing from the list is created (addInstanceLive).
     refreshFromConfig() {
         Log.log(`[Strategies] config reloaded: refreshed ${this.loadExpandedConfigs(true)} strategy configs`);
     }

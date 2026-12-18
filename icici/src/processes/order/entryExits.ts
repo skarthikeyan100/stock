@@ -22,8 +22,6 @@ export interface EntryExit {
     limitPrice?: number;
     targetPoints?: number;
     stopPoints?: number;
-    /** One of several orders of a buy above the freeze quantity: exits are watched in-app on the whole position. */
-    inAppExit?: boolean;
     clickId?: string;
     /** The admin's mirror of a user's resting entry: the user and click it copies (cancelled together). */
     mirrorOf?: { userId: string; clickId: string };

@@ -28,11 +28,13 @@ import {
 import { StrategyBroker, BrokerRouter, TradeRow } from './mockBroker';
 import Log from '../../util/Log';
 import { installHooks, loadSurplus } from './hooks';
+import { registerStrategy } from '../../strategy/StrategyFactory';
+import AddOnStopVariant from './AddOnStopVariant';
 
 // Strategies driven by the shared replay loop below: ContinuousHedgeBase / ScaledHedgeBase families (root + hedge legs, resting limit
 // sells, market buys, PCR from Pcr.csv).
 const SUPPORTED = new Set([
-    'SimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'DoubledSimpleContinuousStrategy',
+    'SimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'DoubledSimpleContinuousStrategy', 'ModifiedDoubledSimpleContinuousStrategy',
     'AddOnStopSimpleContinuousStrategy', 'AveragingStrategy', 'ScaledHedgedStrategy',
 ]);
 
@@ -122,11 +124,17 @@ async function runDay(day: string, niftyFile: string, optionFile: string, pcrFil
     for (const s of list) s.stateLoaded = true;
 
     const errors = new Map<Strategy, { n: number; first: string }>();
+    const drain = () => new Promise<void>((r) => setImmediate(r)); // lets everything a fill or a cancel set off run first
+    // Waits for the call, unless it comes to rest on a limit buy: only later ticks can finish that, so the replay goes on (as live).
     const guard = async (s: Strategy, fn: () => Promise<unknown>) => {
-        try { await fn(); } catch (e: any) {
+        let rested = false;
+        const resting = new Promise<void>((r) => { brokers.get(s)!.onBuyRest = () => { rested = true; r(); }; });
+        const call = (async () => fn())().then(() => undefined, (e: any) => {
             const x = errors.get(s) ?? { n: 0, first: String(e?.message ?? e) };
             x.n++; errors.set(s, x);
-        }
+        });
+        await Promise.race([call, resting]);
+        if (rested) await drain();
     };
     const maxInvested = new Map<Strategy, number>(list.map((s) => [s, 0]));
     let now = 0;
@@ -140,6 +148,7 @@ async function runDay(day: string, niftyFile: string, optionFile: string, pcrFil
             const isNifty = o === undefined || (n !== undefined && n.ltt <= o.ltt);
             now = isNifty ? n.ltt : o.ltt;
             for (const b of brokers.values()) b.currentTime = now;
+            for (const b of brokers.values()) if (b.expireRestingBuys()) await drain();
             if (isNifty) {
                 const q = new NiftyQuote(); q.ltp = n.ltp; q.token = 'NIFTY'; q.ltt = n.ltt;
                 for (const s of list) await guard(s, () => s.processNiftyQuote(q));
@@ -150,8 +159,8 @@ async function runDay(day: string, niftyFile: string, optionFile: string, pcrFil
                 const c = dir.get(key)!;
                 const oq = new OptionQuote(); oq.ltp = o.ltp; oq.token = c.token; oq.ltt = o.ltt;
                 for (const s of list) {
-                    const fill = brokers.get(s)!.fillRestingSell(c.token, o.ltp);
-                    if (fill) await guard(s, () => s.updateTrade(fill));
+                    if (brokers.get(s)!.fillRestingBuys(c.token, o.ltp)) await drain();
+                    for (const fill of brokers.get(s)!.fillRestingSell(c.token, o.ltp)) await guard(s, () => s.updateTrade(fill));
                     if (s.canHandleOptionQuote(oq)) await guard(s, () => s.processOptionQuote(oq));
                 }
                 j++;
@@ -214,6 +223,7 @@ async function main() {
     if (process.env.MOCK_BROKER !== 'true') { console.error('Refusing to run: MOCK_BROKER must be true.'); process.exit(2); }
 
     installHooks();
+    registerStrategy('AddOnStopSimpleContinuousStrategy', AddOnStopVariant); // identical to the live class unless a variant key is set
     const sets = parseSets();
     configService.config.strategies = (configService.config.strategies || []).map((s: any) => (s.enabled ? { ...s, ...sets } : s));
 

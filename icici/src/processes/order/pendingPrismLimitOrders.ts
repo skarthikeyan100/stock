@@ -72,6 +72,8 @@ const tracker = new PendingOrderTracker<PendingPrismLimitOrder, any[], 'prism'>(
 });
 
 export const onCancelled = tracker.onCancelled;
+export const onTracked = tracker.onTracked;
+export const checkNow = tracker.checkNow;
 export const findPendingOrdersForSymbol = tracker.find;
 export const prismRestingSells = tracker.restingSells;
 export const allPendingOrders = tracker.all;

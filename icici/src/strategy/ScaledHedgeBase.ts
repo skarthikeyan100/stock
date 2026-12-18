@@ -47,6 +47,7 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
         } catch { /* no file yet */ }
         this.state = fresh;
         if (earlier) {
+            this.carryCounters(earlier);
             const carried = carryOver(earlier, this.carriedFrom(earlier));
             if (carried.length > 0) this.state.carried = carried;
         }
@@ -69,7 +70,7 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
             const broker = l.broker ?? configured;
             const leg: CarriedInput = {
                 broker, tsym: l.tsym, open: l.status === 'open',
-                remaining: l.qty - l.soldQty, accounted: l.status === 'closed' ? l.qty : l.soldQty, record: l,
+                remaining: l.qty - l.soldQty, accounted: l.status === 'closed' ? l.qty : l.soldQty, record: l.status === 'open' ? this.carriedRecord(old, l) : l,
                 alert: `${l.tsym} from ${old.day} was still open when the day rolled over - check the broker position by hand`,
             };
             const p = l.pendingHedge;
@@ -161,7 +162,7 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
             rights.add(right);
             const leg: SimpleLeg = {
                 id: this.newLegId(), broker: this.brokerOrKite(), tsym: t.tsym, token: String(t.token), exchange: contract?.exch === 'BFO' ? 'BFO' : 'NFO',
-                strike: contract?.strike ?? 0, right, role: 'root', entry: Number(t.originalEntryPrice ?? t.price), qty: Number(t.quantity),
+                strike: contract?.strike ?? 0, right, role: 'root', entry: Number(t.price ?? t.originalEntryPrice), qty: Number(t.quantity),
                 soldQty: 0, soldValue: 0, hedged: false, doubled: true, status: 'open', sellQty: 0, sellPrice: 0,
             };
             this.state.legs[leg.id] = leg;
@@ -174,7 +175,7 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
         // order closed at a profit, same-contract no-re-buy, an adopted pair) or the 2026-11-17 defect (a cancelled, never-filled hedge left hedged: true).
         // They cannot be told apart from state alone, so nothing is cleared (a wrong clear could buy a second hedge): it is only reported.
         for (const leg of this.openLegs()) {
-            if (leg.hedged && !leg.noFunds && !leg.pendingHedge && !leg.restarted && !Object.values(this.state.legs).some((l) => l.parentId === leg.id) && !this.openLegs().some((l) => l.right === opposite(leg.right))) {
+            if (leg.hedged && !leg.noFunds && !leg.pendingHedge && !leg.restarted && !leg.hadHedge && !Object.values(this.state.legs).some((l) => l.parentId === leg.id) && !this.openLegs().some((l) => l.right === opposite(leg.right))) {
                 Log.log(`${this.tag} ALERT: reconcile: ${leg.tsym} is open and marked hedged but has no hedge leg and no ${opposite(leg.right)} leg is open - check whether its hedge was ever filled (state file: set hedged false to have it hedged on the next adverse move)`);
             }
         }
@@ -203,6 +204,7 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
     // Nifty-tick retry does the buying with every guard of hedge()). A first order that made its target is marked restarted exactly as afterLegClosed does.
     // Not while disabled or stopped (max-profit trip / EOD): the leg is then picked up by the first reconcile that finds the strategy enabled and running.
     protected scheduleLostFollowUp(): void {
+        if (this.freshStartOnEnable()) return;
         if (!this.enabled || this.isStopped()) return;
         const legs = Object.values(this.state.legs);
         // A leg an exit rule was selling when the process restarted: its follow-up runs if it was never hedged, or if nothing else is live (the chain
@@ -255,7 +257,7 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
         // One root per day: after it, every order is a hedge (or a double-up). Adopted legs count (reconcile gives them role 'root').
         // A root whose profit ended the first-order cycle (`restarted`) does not count: the selection starts over.
         if (this.state.rootNoFunds) { this.gateLog.log('root buy refused for insufficient funds - not retried today (reset re-arms)'); return; }
-        if (Object.values(this.state.legs).some((l) => l.role === 'root' && !l.restarted)) { this.gateLog.log('root already opened today'); return; }
+        if (this.rootTaken()) { this.gateLog.log('root already opened today'); return; }
         // Only a NEW root waits (the first one and a re-selection alike): settlement, exits, hedges and EOD close are all handled above or elsewhere.
         if (isBeforeEntryStart('10:00')) { this.gateLog.log(`before settings.entryStartTime ${entryStartTime() ?? '10:00'}`); return; }
 
@@ -513,7 +515,7 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
                     continue;
                 }
                 const adopted = Object.assign(new Trade(), { quantity: res.qty, price: res.price });
-                const hedgeLeg = this.addLeg(adopted, { tradingSymbol: p.tsym, token: p.token, exchange: p.exchange, strike: p.strike, premium: p.premium }, p.right, 'hedge', false, leg.id, p.level);
+                const hedgeLeg = this.addLeg(adopted, { tradingSymbol: p.tsym, token: p.token, exchange: p.exchange, strike: p.strike, premium: p.premium }, p.right, 'hedge', false, leg.id);
                 Log.log(`${this.tag} pending hedge buy of ${p.tsym} had filled: adopted qty=${hedgeLeg.qty} @${hedgeLeg.entry} as the hedge of ${leg.tsym}`);
                 if (!this.isStopped()) await this.placeSell(hedgeLeg); // when stopped the close-all path sells it
             } catch (e) {

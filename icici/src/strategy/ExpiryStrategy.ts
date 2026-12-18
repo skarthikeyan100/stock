@@ -270,7 +270,7 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
             let price = leg.price;
             if (mine > 0) {
                 const row = (await client.getOpenTrades(this.userId)).find((t: any) => t.tsym === leg.tsym && (t.broker ?? 'kite') === broker && Number(t.quantity) > 0);
-                const p = Number(row?.originalEntryPrice ?? row?.price);
+                const p = Number(row?.price ?? row?.originalEntryPrice);
                 if (p > 0) price = p;
             }
             // The Buy never reached Mongo (no order id was ever reported): write it as a normal fill first (the later sell, a restart and the

@@ -23,6 +23,12 @@ export class PriceBook {
         if (l > 0) this.quotes.set(String(token), { ltp: l, at: now });
     }
 
+    // The last tick when it is at most `maxAgeMs` old: an exit is priced from it without a quote call.
+    freshLtp(token: unknown, maxAgeMs = 3_000, now = Date.now()): number | undefined {
+        const q = this.quotes.get(String(token));
+        return q && now - q.at <= maxAgeMs ? q.ltp : undefined;
+    }
+
     // The price a lock sell is locked at: the last price (at most 30 s old), rounded UP to the tick, so the sell never asks less than what was
     // seen. undefined without a recent price: nothing is sold at a guess.
     sellPrice(token: unknown, now = Date.now()): number | undefined {

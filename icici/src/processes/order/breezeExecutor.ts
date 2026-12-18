@@ -15,13 +15,15 @@ import { parseCanonicalSymbol } from '../../model/CanonicalSymbol';
 import { getSpotLtp } from './spotQuote';
 import bookkeeping from './bookkeeping';
 import * as exitMonitor from './exitMonitor';
-import { manualBuyChunked } from './chunkedOrder';
+import { manualBuyChunked, throttleOrderPlacement } from './chunkedOrder';
+import { splitIntoFreezeQtyChunks } from '../../util/quantityChunks';
 import { exchangeForTsym } from '../../util/underlyings';
 import { BuyRequest, OptionExchange, cancelOrderWithFillRecheck, cancelRestingSellsAheadOfExit, neverShortSellable, OrderAlreadyFilledError, emptyExitTrade } from './BrokerExecutor';
 import { estimateOptionPricesBatch } from './antExecutor';
 import { setPendingBreezeLimitOrderPrice, trackPendingBreezeLimitOrder, untrackPendingBreezeLimitOrder, pendingBreezeOrderExchange, findPendingOrdersForSymbol as findPendingBreezeOrdersForSymbol, beginCancelOfBreezePendingLimitOrders, endCancelOfBreezePendingLimitOrders, silenceListenersOfBreezePendingLimitOrders, breezeRestingSells, awaitBreezeBuy } from './breezePendingLimitOrders';
-import { roundToTick } from '../../util/tick';
+import { ceilToTick, roundToTick } from '../../util/tick';
 import { orderPriceOf } from './orderPrice';
+import { PrismBook } from './prismBook';
 import { markNotPlaced } from '../../util/notPlaced';
 import { fillWaitPlan, pushOrPause, BUY_FILL_WAIT } from '../../util/fillWait';
 import { crossCheckQuote } from '../../util/quoteCrossCheck';
@@ -170,31 +172,38 @@ function expiryToIso(expiryDate: string): string {
     return new Date(Date.UTC(Number(year), month, Number(day), 6, 0, 0)).toISOString();
 }
 
+// The live book for the ANT contract that is the same option as this Breeze record, keyed by ANT's token on the record's exchange (NFO for NIFTY,
+// BFO for SENSEX). First source: the Prism capture's tick socket (prismBook.ts - the order process's own subscription, latest best bid / ask / ltp,
+// fresh within PRISM_BOOK_FRESH_MS). Only when that has no usable entry (socket down, contract not ticked yet, stale, a side zero) the ANT REST
+// ScripDetails read (BRate/SRate/LTP) is used, with a log line per contract and source change. Breeze's own getQuotes REST is never called (it answered
+// HTTP 429 live 2026-12-16 10:38 and failed a hedge buy). Throws (the caller's error path, nothing placed) when ANT has no such contract or neither
+// source gives a usable quote; bid / ask are 0 for an empty side on the REST path.
+const breezeQuoteSource = new Map<string, string>();
+async function antBookQuoteOf(record: FnoRecord): Promise<{ bid: number; ask: number; ltp: number }> {
+    const antToken = antTokenForBreezeContract(record);
+    if (!antToken) throw new Error(`No ANT contract matches Breeze ${tsymFor(record)} - no quote source, nothing priced`);
+    const note = (source: string, why = '') => {
+        if (breezeQuoteSource.get(record.exchange + '|' + antToken) === source) return;
+        breezeQuoteSource.set(record.exchange + '|' + antToken, source);
+        Log.log(`[order] Breeze quote source for ${tsymFor(record)}: ${source}${why}`);
+    };
+    let prismBook: { bid: number; ask: number; ltp: number } | undefined;
+    try { prismBook = await PrismBook.getInstance().get(record.exchange, String(antToken)); } catch { prismBook = undefined; }
+    if (prismBook) { note('prism ticks'); return prismBook; }
+    note('ANT REST', ' (no fresh Prism tick book yet)');
+    return ANT.getInstance().getLiveQuote(record.exchange, String(antToken));
+}
+
 async function getOptionQuote(record: FnoRecord): Promise<{ bestBid: number; bestAsk: number; ltp: number }> {
     try {
-        const result = await Breeze.getInstance().getQuotes({
-            stockCode: record.shortName,
-            exchangeCode: record.exchange,
-            productType: 'options',
-            expiryDate: expiryToIso(record.expiryDate),
-            right: record.optionType === 'CE' ? 'call' : 'put',
-            strikePrice: record.strikePrice,
-        });
-        const q = Array.isArray(result?.Success) ? result.Success[0] : result?.Success;
-        if (!q) throw new Error(`No quote available for ${tsymFor(record)}`);
-        const bestBid = Number(q.best_bid_price);
-        const bestAsk = Number(q.best_offer_price);
-        // A zero/NaN side is unusable as a limit price (ICICI rejects price 0), so treat
-        // it the same as a failed call and fall through to the ANT-priced fallback.
-        if (bestBid > 0 && bestAsk > 0) return { bestBid, bestAsk, ltp: Number(q.ltp) };
-        throw new Error(`Breeze quote for ${tsymFor(record)} has no bid/ask (bid=${q.best_bid_price}, ask=${q.best_offer_price})`);
+        const { bid, ask, ltp } = await antBookQuoteOf(record);
+        // A zero side is unusable as a limit price (ICICI rejects price 0): treated like a failed read and sent to the option-chain estimate.
+        if (bid > 0 && ask > 0) return { bestBid: bid, bestAsk: ask, ltp };
+        throw new Error(`Live quote for ${tsymFor(record)} has no bid/ask (bid=${bid}, ask=${ask})`);
     } catch (e: any) {
-        // Breeze's contract-quote endpoint intermittently returns a generic nginx error page
-        // (seen live 2026-09-23 and 2026-10-19) while the rest of its API keeps working. Every
-        // caller here (buy at ask, sell at bid, square-off retries) needs a marketable limit, so
-        // price off ANT's option-chain LTP with the same 5% buffer as the Kite path instead
-        // of failing the entry/exit outright. Placement itself still goes through Breeze.
-        Log.log(`[order] Breeze option quote failed for ${tsymFor(record)} (${String(e?.message ?? e).slice(0, 120)}) - falling back to ANT-priced bid/ask`);
+        // Every caller here (buy at ask, sell at bid, square-off retries) needs a marketable limit, so price off ANT's option-chain LTP with a 5%
+        // buffer instead of failing the entry/exit outright. Placement itself still goes through Breeze.
+        Log.log(`[order] Live quote for Breeze ${tsymFor(record)} unusable (${String(e?.message ?? e).slice(0, 120)}) - falling back to the ANT option-chain estimate`);
         // ANT's option chain covers only each index's nearest expiry - for anything else a strike
         // match would silently price a different contract, so surface the original failure.
         const index = indexNameFor(record.shortName);
@@ -202,7 +211,7 @@ async function getOptionQuote(record: FnoRecord): Promise<{ bestBid: number; bes
         if (!nearest || nearest.expiryDate !== record.expiryDate) throw e;
         const strike = Number(record.strikePrice);
         const data = (await estimateOptionPricesBatch(index, [{ strike, optionType: record.optionType }])).get(`${strike}_${record.optionType}`);
-        if (!data || !(data.premium > 0)) throw new Error(`No Breeze quote and no ANT price estimate available for ${tsymFor(record)}`);
+        if (!data || !(data.premium > 0)) throw new Error(`No ANT quote and no ANT price estimate available for ${tsymFor(record)}`);
         return {
             bestBid: Math.max(0.05, roundToTick(data.premium * 0.95)),
             bestAsk: roundToTick(data.premium * 1.05),
@@ -211,44 +220,21 @@ async function getOptionQuote(record: FnoRecord): Promise<{ bestBid: number; bes
     }
 }
 
-// Breeze's own best bid / best offer / ltp for one contract, exactly as getQuotes returns them (0 for a missing side). The raw read behind the
-// central order price (orderPrice.ts): no cross-check, no ANT fallback - a failed call throws to the caller.
+// The raw book behind the central order price (orderPrice.ts): the live best bid (Prism ticks, else ANT REST) / best offer / ltp for the contract (0 for a missing side). No
+// fallback - a failed read throws to the caller, which places nothing.
 export async function breezeBookQuote(tradingSymbol: string, antToken: string): Promise<{ bid: number; ask: number; ltp: number }> {
-    const record = await resolveBreezeContract(tradingSymbol, antToken);
-    const result = await Breeze.getInstance().getQuotes({
-        stockCode: record.shortName,
-        exchangeCode: record.exchange,
-        productType: 'options',
-        expiryDate: expiryToIso(record.expiryDate),
-        right: record.optionType === 'CE' ? 'call' : 'put',
-        strikePrice: record.strikePrice,
-    });
-    const q = Array.isArray(result?.Success) ? result.Success[0] : result?.Success;
-    if (!q) throw new Error(`No Breeze quote available for ${tsymFor(record)}`);
-    const n = (v: any): number => (Number(v) > 0 ? Number(v) : 0);
-    return { bid: n(q.best_bid_price), ask: n(q.best_offer_price), ltp: n(q.ltp) };
+    return antBookQuoteOf(await resolveBreezeContract(tradingSymbol, antToken));
 }
 
-// A Breeze contract quote can be STALE: live 2026-11-13 the Breeze quote for NIFTY17NOV2625100CE returned best_offer_price 155.85 at 13:02:30 and
-// the identical 155.85 at 13:18:30, although the contract's resting sell had filled at 165.35 one second earlier and Kite/ANT priced it ~165-173.
-// A limit buy "at best ask" 155.85 sat unfilled (30 s push wait, REST poll, cancel), and the next root (NIFTY17NOV2625150CE @131.85) did the
-// same. A limit buy above the real ask still fills AT the ask and a limit sell below the real bid fills AT the bid, so the limit is widened to
-// the safest of every source: buys take the highest of Breeze's ask / Breeze's ltp / ANT's live ask / ANT's live ltp; sells the lowest of Breeze's
-// bid / ANT's live bid. `live` is ANT's ScripDetails for the same contract (null when unavailable: Breeze's own numbers are then used as before).
-async function getGuardedOptionQuote(contract: FnoRecord, antToken: string): Promise<{ bestBid: number; bestAsk: number; ltp: number }> {
+// The quote a Breeze bare / manual order is priced from: the live book (getOptionQuote), the buy side widened to the highest of ask / ltp
+// (crossCheckQuote with no second source), so a lagging ask cannot park an unfillable limit.
+async function getGuardedOptionQuote(contract: FnoRecord): Promise<{ bestBid: number; bestAsk: number; ltp: number }> {
     const q = await getOptionQuote(contract);
-    let live: { ltp: number; bid: number; ask: number } | null = null;
-    try {
-        live = await ANT.getInstance().getLiveQuote(contract.exchange, String(antToken));
-    } catch (e: any) {
-        Log.log(`[order] ANT live quote unavailable to cross-check the Breeze quote of ${tsymFor(contract)} (${String(e?.message ?? e).slice(0, 100)}) - using Breeze's own`);
-    }
-    const g = crossCheckQuote(q, live);
-    if (g.widened) Log.log(`[order] Breeze quote of ${tsymFor(contract)} looks stale: bid/ask ${q.bestBid}/${q.bestAsk} ltp ${q.ltp} vs ANT ltp ${live?.ltp} bid/ask ${live?.bid}/${live?.ask} - limit widened to bid ${g.bestBid} / ask ${g.bestAsk}`);
+    const g = crossCheckQuote(q, null);
     return { bestBid: g.bestBid, bestAsk: g.bestAsk, ltp: q.ltp };
 }
 
-// Breeze's own getQuotes has been observed live 2026-09-23 returning a
+// Breeze's own getQuotes (no longer called anywhere) was observed live 2026-09-23 returning a
 // generic nginx "resource unavailable" page for this exact contract-quote
 // call - genuine API/infra flakiness (Breeze's session/auth/trades endpoints
 // kept working in the same window), not a business error there's a param fix
@@ -317,33 +303,6 @@ export interface BuyIndexOnBreezeRequest {
     completeStop?: number;
 }
 
-// Live spot for the underlying. NIFTY: its NSE cash quote. SENSEX: Breeze has no usable BSE cash
-// quote for it (BSESEN on BSE returns no data, checked live 2026-10-21), but every BFO option quote
-// carries the underlying's spot_price field - read it off the nearest-expiry contract.
-async function getBreezeSpot(index: 'NIFTY' | 'SENSEX'): Promise<number> {
-    const breeze = Breeze.getInstance();
-    if (index === 'NIFTY') {
-        const niftyQuote = await breeze.getQuotes({ stockCode: 'NIFTY', exchangeCode: 'NSE', productType: 'cash' });
-        const spotRecord = Array.isArray(niftyQuote?.Success) ? niftyQuote.Success[0] : niftyQuote?.Success;
-        const ltp = Number(spotRecord?.ltp);
-        if (!ltp) throw new Error('Could not fetch a live NIFTY spot quote');
-        return ltp;
-    }
-    const anyStrike = await BreezeContractMaster.getInstance().findNearestExpiryAnyStrike('SENSEX');
-    const quote = await breeze.getQuotes({
-        stockCode: anyStrike.shortName,
-        exchangeCode: anyStrike.exchange,
-        productType: 'options',
-        expiryDate: expiryToIso(anyStrike.expiryDate),
-        right: 'call',
-        strikePrice: anyStrike.strikePrice,
-    });
-    const q = Array.isArray(quote?.Success) ? quote.Success[0] : quote?.Success;
-    const ltp = Number(q?.spot_price);
-    if (!ltp) throw new Error('Could not fetch a live SENSEX spot quote (BFO option spot_price)');
-    return ltp;
-}
-
 // Checked before any order call, so a refusal here means nothing was sent: it is marked as definitely not placed and the caller may try again.
 async function requireBreezeSession(): Promise<void> {
     if (!(await Breeze.getInstance().hasValidSession())) throw markNotPlaced(new Error('Breeze session not active - complete /breeze/login first.'));
@@ -355,7 +314,7 @@ export async function buyIndexOnBreeze(req: BuyIndexOnBreezeRequest): Promise<Tr
 
     const optionType: 'CE' | 'PE' = req.right === CALL ? 'CE' : 'PE';
     const index = req.index === 'SENSEX' ? 'SENSEX' : 'NIFTY';
-    const spotLtp = await getBreezeSpot(index);
+    const spotLtp = await getSpotLtp(index);
 
     const contract = await BreezeContractMaster.getInstance().findATMOption(AntContractMaster.getInstance().entryStrike(spotLtp, optionType, index), optionType, index);
     const quantity = req.quantity ?? contract.lotSize;
@@ -422,7 +381,9 @@ async function resolveOpenBreezeContract(tsym: string, existingToken: string | u
 }
 
 // minSellPrice: a target exit's floor - each attempt's limit is never below it (a best bid under the floor rests at the floor).
-export async function squareOffOnBreeze(userId: string, tsym: string, quantity: number, minSellPrice?: number): Promise<Trade> {
+// freezeQty: a quantity above it is sold as several orders, started one throttle gap apart WITHOUT waiting for the earlier fills; each order keeps
+// its own re-pricing loop for its own quantity. The position stays locked (pendingSquareOffs) until every loop has ended.
+export async function squareOffOnBreeze(userId: string, tsym: string, quantity: number, minSellPrice?: number, freezeQty?: number): Promise<Trade> {
     const pendingKey = `breeze:${userId}:${tsym}`;
     if (bookkeeping.pendingSquareOffs.has(pendingKey)) {
         Log.log(`[order] squareOffOnBreeze: square-off for ${tsym} (${userId}) already in flight - ignoring duplicate call`);
@@ -503,19 +464,26 @@ export async function squareOffOnBreeze(userId: string, tsym: string, quantity: 
         // Resting sells were cancelled above, so none count against the live position.
         let remainingQty = await neverShortSellable({ ...ownerFields('breeze', tsym, userId), label: `${tsym} (${userId}, Breeze)`, quantity: settled.quantity, livePosition: () => getLiveNetQuantity(tsym), restingSellQuantity: 0, explainRefusal: () => bookkeeping.explainNeverShort('breeze', tsym) });
         let bookingFailure: unknown; // a confirmed fill that could not be booked - reported, never retried with a fresh sell
+        // Set when any order of this square-off may still be resting live (its loop stopped there).
+        let restingOrder = false;
+        let totalFilledQty = 0;
+        let totalFilledValue = 0;
+        let lastOrderId = '';
+        let exitSent = false;
+        // The re-pricing loop of ONE order's quantity. Returns what of it stays unsold.
+        const sellLot = async (lotQuantity: number): Promise<number> => {
+        let remainingQty = lotQuantity;
         // Why the retry loop stopped early (one variable, so the two reasons cannot drift apart):
         //  'resting-order' - an order we could neither cancel nor confirm closed: it may still be resting at the broker
         //  'unbooked-fill' - a confirmed fill that could not be booked
         let stopReason: 'resting-order' | 'unbooked-fill' | undefined;
-        let totalFilledQty = 0;
-        let totalFilledValue = 0;
-        let lastOrderId = '';
         for (let attempt = 1; attempt <= maxAttempts && remainingQty > 0 && !stopReason; attempt++) {
             const { bestBid } = await getOptionQuote(contract);
-            const sellPrice = minSellPrice !== undefined ? Math.max(bestBid, minSellPrice) : bestBid;
+            const sellPrice = minSellPrice !== undefined ? Math.max(bestBid, ceilToTick(minSellPrice)) : bestBid;
             Log.log(`[order] Squaring off ${tsym} qty=${remainingQty}/${quantity} @ ${sellPrice} (limit, attempt ${attempt}/${maxAttempts}) for ${userId} via Breeze`);
             const { orderId } = await placeLimitOptionOrder(contract, 'sell', remainingQty, sellPrice);
             lastOrderId = orderId;
+            if (!exitSent) { exitSent = true; exitMonitor.noteExitOrderSent('breeze', userId, tsym); }
             // The order's owner goes in the ledger the moment it exists (live 2026-12-02 SimpleContinuousStrategy-Breeze 202612023800004008: a sell that
             // part-filled 130 of 455 before its cancel was never tracked, its fill never booked, and the end-of-day sync found no owner for it).
             recordOrderOwner(orderId, userId, 'breeze');
@@ -659,21 +627,40 @@ export async function squareOffOnBreeze(userId: string, tsym: string, quantity: 
                 }
             }
         }
+        if (stopReason === 'resting-order') restingOrder = true;
+        return remainingQty;
+        };
+
+        const lots = freezeQty ? splitIntoFreezeQtyChunks(remainingQty, freezeQty) : [remainingQty];
+        const running: Promise<number>[] = [];
+        let lotFailure: { error: unknown } | undefined;
+        for (const lot of lots) {
+            if (lots.length > 1) await throttleOrderPlacement('breeze');
+            if (lotFailure || bookingFailure !== undefined) break; // no further order behind one that failed
+            running.push(sellLot(lot).catch((error) => { lotFailure = lotFailure ?? { error }; return lot; }));
+        }
+        const unsold = await Promise.all(running);
+        // What was never sent stays open too.
+        const stillOpen = unsold.reduce((sum, q) => sum + q, 0) + lots.slice(running.length).reduce((sum, q) => sum + q, 0);
+        if (lotFailure) {
+            if (lots.length === 1) throw lotFailure.error;
+            lastErr = lotFailure.error;
+        }
         if (bookingFailure !== undefined) {
             // Fills are real even if bookkeeping missed them (reconcile must pick them up): report them, and fail rather than
             // return a success trade for a position bookkeeping still shows open.
             throw Object.assign(
                 new Error(`Square-off for ${tsym}: sold ${totalFilledQty}/${quantity} but booking a fill failed - not retrying (would double-sell): ${bookingFailure instanceof Error ? bookingFailure.message : bookingFailure}`),
-                { filledQuantity: totalFilledQty, averagePrice: totalFilledQty > 0 ? totalFilledValue / totalFilledQty : 0, ...(stopReason === 'resting-order' ? { orderMayBeLive: true } : {}) }
+                { filledQuantity: totalFilledQty, averagePrice: totalFilledQty > 0 ? totalFilledValue / totalFilledQty : 0, ...(restingOrder ? { orderMayBeLive: true } : {}) }
             );
         }
-        if (remainingQty > 0) {
+        if (stillOpen > 0) {
             throw Object.assign(
                 new Error(
-                    `Square-off for ${tsym} failed to fill after ${maxAttempts} re-priced attempts - sold ${totalFilledQty}/${quantity}, ${remainingQty} still open: ${lastErr instanceof Error ? lastErr.message : lastErr}`
+                    `Square-off for ${tsym} failed to fill after ${maxAttempts} re-priced attempts - sold ${totalFilledQty}/${quantity}, ${stillOpen} still open: ${lastErr instanceof Error ? lastErr.message : lastErr}`
                 ),
-                // 'resting-order': a resting sell we could neither cancel nor confirm closed - a retry would sell next to it.
-                { filledQuantity: totalFilledQty, averagePrice: totalFilledQty > 0 ? totalFilledValue / totalFilledQty : 0, ...(stopReason === 'resting-order' ? { orderMayBeLive: true } : {}) }
+                // A resting sell we could neither cancel nor confirm closed - a retry would sell next to it.
+                { partial: totalFilledQty > 0, filledQuantity: totalFilledQty, averagePrice: totalFilledQty > 0 ? totalFilledValue / totalFilledQty : 0, ...(restingOrder ? { orderMayBeLive: true } : {}) }
             );
         }
         // Summary only - NOT re-recorded via bookkeeping.recordFill (every
@@ -856,11 +843,11 @@ function parseTsym(tradingSymbol: string): { shortName: string; expiryDate?: str
 // Kite bare path (see LegManager.ts's "ANT token, not Kite's instrumentToken"
 // comment) - trade.token is deliberately set to antToken, not contract.token, since
 // live option ticks and LegManager's legsByToken map are keyed by ANT's token.
-export async function marketBuyBareOnBreeze(userId: string, tradingSymbol: string, antToken: string, quantity: number, _exchange: 'NFO' | 'BFO' = 'NFO', maxCost?: number): Promise<Trade> {
+export async function marketBuyBareOnBreeze(userId: string, tradingSymbol: string, antToken: string, quantity: number, _exchange: 'NFO' | 'BFO' = 'NFO', maxCost?: number, limitPrice?: number): Promise<Trade> {
     const breeze = Breeze.getInstance();
     await requireBreezeSession();
     const contract = await resolveBreezeContract(tradingSymbol, antToken);
-    const buyPrice = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: antToken, exchange: contract.exchange as 'NFO' | 'BFO', broker: 'breeze' });
+    const buyPrice = limitPrice ?? await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: antToken, exchange: contract.exchange as 'NFO' | 'BFO', broker: 'breeze' });
     quantity = fitToBudget(tradingSymbol, quantity, buyPrice, maxCost);
     Log.log(`[order] Bare Breeze limit buy (at the best bid) ${tradingSymbol} qty=${quantity} @ ${buyPrice} for ${userId}`);
     const { orderId } = await placeLimitOptionOrder(contract, 'buy', quantity, buyPrice);
@@ -886,7 +873,7 @@ export async function marketBuyBareOnBreeze(userId: string, tradingSymbol: strin
 
 export async function marketSellBareOnBreeze(userId: string, tradingSymbol: string, antToken: string, quantity: number, _exchange: 'NFO' | 'BFO' = 'NFO'): Promise<Trade> {
     const contract = await resolveBreezeContract(tradingSymbol, antToken);
-    const { bestBid } = await getGuardedOptionQuote(contract, antToken);
+    const { bestBid } = await getGuardedOptionQuote(contract);
     Log.log(`[order] Bare Breeze limit sell (at best bid) ${tradingSymbol} qty=${quantity} @ ${bestBid} for ${userId}`);
     const { orderId } = await placeLimitOptionOrder(contract, 'sell', quantity, bestBid);
     const exitPrice = await waitForBreezeFillBooking(orderId, contract.exchange, { tsym: tradingSymbol, token: antToken, action: 'Sell', user: userId }, (t) => bookkeeping.recordFill(t));
@@ -989,7 +976,7 @@ export async function placeLimitBuyBareOnBreeze(userId: string, tradingSymbol: s
     const contract = await resolveBreezeContract(tradingSymbol, antToken);
     Log.log(`[order] Bare Breeze limit buy ${tradingSymbol} qty=${quantity} price=${price} for ${userId}`);
     const { orderId } = await placeLimitOptionOrder(contract, 'buy', quantity, price);
-    trackPendingBreezeLimitOrder({ orderId, userId, tradingSymbol, antToken, quantity, exchange: contract.exchange, action: 'Buy' });
+    trackPendingBreezeLimitOrder({ orderId, userId, tradingSymbol, antToken, quantity, exchange: contract.exchange, action: 'Buy', limitPrice: price });
     return { orderId };
 }
 
@@ -1060,8 +1047,7 @@ export async function getContractByPriceRangeOnBreeze(
 // --- Manual (frontend) buy: POST /order/buy -> IPC 'manualBuy' for a Breeze-account user -----------------------------------------
 // Same request contract as manualBuyOnKite/manualBuyOnAnt (three contract-resolution branches: canonical `contract`, `strikePrice`
 // (ATM-by-strike), else the index-ATM fallback), so the route and the frontend are unchanged.
-//  - Priced with the guarded quote (Breeze quote cross-checked against ANT's live quote, see getGuardedOptionQuote): the limit is the
-//    highest of every ask/ltp source, so a stale Breeze quote cannot park an unfillable order.
+//  - Priced from ANT's live book (see getGuardedOptionQuote): the buy limit is the higher of ask / ltp. Breeze's getQuotes is not used.
 //  - One order, like the Kite/ANT manual buys (no freeze-quantity chunking there either): a quantity over the exchange freeze limit is
 //    refused by the broker. The quantity must be a positive whole number of lots.
 //  - Fill wait is the IPC-budgeted plan (fillWaitPlan). The order is tracked as a pending Breeze limit order from placement, so a fill
@@ -1085,7 +1071,7 @@ export interface BreezeManualBuyRequest {
     contractorBudget?: { amount: number; strict?: boolean }; // contractors only (see bookkeeping.resolveManualBuyQuantity)
 }
 
-// ANT's token for the same contract (the guarded quote's cross-check source), or undefined when ANT's master has no exact match.
+// ANT's token for the same contract (the quote source), or undefined when ANT's master has no exact match.
 function antTokenForBreezeContract(contract: FnoRecord): string | undefined {
     try {
         const [day, mon, year] = contract.expiryDate.split('-');
@@ -1099,11 +1085,7 @@ function antTokenForBreezeContract(contract: FnoRecord): string | undefined {
 }
 
 async function breezeQuoteWithCrossCheck(contract: FnoRecord): Promise<{ bestBid: number; bestAsk: number; ltp: number }> {
-    const antToken = antTokenForBreezeContract(contract);
-    if (antToken) return getGuardedOptionQuote(contract, antToken);
-    // No ANT token to cross-check against: at least Breeze's own ltp floors the limit.
-    const q = await getOptionQuote(contract);
-    return { ...q, bestAsk: crossCheckQuote(q, null).bestAsk };
+    return getGuardedOptionQuote(contract);
 }
 
 function manualBuyExits(userId: string, targetPoints?: number, stopLossPoints?: number): { target: number; stop: number } {
@@ -1119,7 +1101,7 @@ async function enterManualBreezeBuy(userId: string, contract: FnoRecord, request
     await requireBreezeSession();
     const tsym = tsymFor(contract);
     const { bestAsk } = await breezeQuoteWithCrossCheck(contract);
-    if (!(bestAsk > 0)) throw new Error(`Breeze quote unavailable for ${tsym} - manual buy not placed`);
+    if (!(bestAsk > 0)) throw new Error(`ANT quote unavailable for ${tsym} - manual buy not placed`);
     const quantity = bookkeeping.resolveManualBuyQuantity(userId, tsym, bestAsk, requestedQuantity, contract.lotSize, stopLossPoints, contractorBudget, false, 'breeze');
     const lot = contract.lotSize;
     if (!Number.isInteger(quantity) || !(quantity > 0) || (lot > 0 && quantity % lot !== 0)) {

@@ -208,6 +208,8 @@ const tracker = new PendingOrderTracker<PendingAntLimitOrder, null, 'ant'>({
 });
 
 export const onCancelled = tracker.onCancelled;
+export const onTracked = tracker.onTracked;
+export const checkNow = tracker.checkNow;
 export const findPendingOrdersForSymbol = tracker.find;
 export const antRestingSells = tracker.restingSells;
 export const allPendingOrders = tracker.all;

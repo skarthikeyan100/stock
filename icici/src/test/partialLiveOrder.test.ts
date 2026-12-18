@@ -147,7 +147,6 @@ async function breezeBuy() {
     const breeze: any = Breeze.getInstance();
     breeze.hasValidSession = async () => true;
     breeze.placeOrder = async () => ({ orderId: 'Z1' });
-    breeze.getQuotes = async () => ({ Success: [{ best_bid_price: '100', best_offer_price: '100.05', ltp: '100' }] });
     breeze.getFillPrice = async () => { throw Object.assign(new Error('partial'), { driftCancelled: true, filledQuantity: 65, averagePrice: 100, orderMayBeLive: true }); };
     breeze.getOrderDetail = async () => ({ Success: [{ status: 'Executed', average_price: '102', pending_quantity: '0', quantity: '130' }] });
     (BreezeOrderNotifyStream.getInstance() as any).waitForFill = async () => { throw new Error('not filled'); };

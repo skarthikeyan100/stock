@@ -18,8 +18,8 @@ import bookkeeping from './bookkeeping';
 import * as exitMonitor from './exitMonitor';
 import { TRACKERS } from './pendingTrackers';
 import { defaultFreezeQty, throttleOrderPlacement } from './chunkedOrder';
-import { gttIdsOf, persistGttTriggerId, reprotectAfterBuy, placeLimitBuyBareOnKite, cancelOrderOnKite } from './kiteExecutor';
-import { acquireGttSellLock, kiteSellOpen, uncoveredByGtts } from './gttRelease';
+import { gttIdsOf, reprotectAfterBuy, placeLimitBuyBareOnKite, cancelOrderOnKite } from './kiteExecutor';
+import { coverWithGtts, kiteSellOpen } from './gttRelease';
 import { placeLimitBuyBareOnAnt, cancelOrderOnAnt } from './antExecutor';
 import { placeLimitBuyBareOnBreeze, cancelOrderOnBreeze, tsymFor } from './breezeExecutor';
 import { OptionExchange, OrderAlreadyFilledError } from './BrokerExecutor';
@@ -141,7 +141,7 @@ async function placeLockedOrders(a: PlaceArgs): Promise<{ orderIds: string[]; pl
             userId, orderId, tsym: c.tsym, token: c.token, exchange: c.exchange, broker,
             targetPrice: a.targetPoints > 0 ? roundToTick(limitPrice + a.targetPoints) : 0,
             stopLossPrice: a.stopPoints > 0 ? Math.max(NFO_TICK_SIZE, roundToTick(limitPrice - a.stopPoints)) : 0,
-            lot: true, quantity, limitPrice, targetPoints: a.targetPoints, stopPoints: a.stopPoints, inAppExit: chunks.length > 1, clickId: a.clickId, ...(a.mirrorOf ? { mirrorOf: a.mirrorOf } : {}),
+            lot: true, quantity, limitPrice, targetPoints: a.targetPoints, stopPoints: a.stopPoints, clickId: a.clickId, ...(a.mirrorOf ? { mirrorOf: a.mirrorOf } : {}),
         };
         try {
             await registerEntryExit(row);
@@ -257,7 +257,7 @@ function persistExits(userId: string, tsym: string, orderId: string, fields: Rec
         .catch((e) => Log.log(`[order] ALERT: storing the target / stop of ${tsym} (${userId}) failed:`, e));
 }
 
-/** entryExits.ts's lot protector: puts the target / stop of a filled locked-price lot on the position (a Kite GTT where the user uses GTT, else the in-app exit monitor). */
+/** entryExits.ts's lot protector: puts the target / stop of a filled locked-price lot on the position (Kite GTTs where the user uses GTT, else the in-app exit monitor). */
 export async function protectLot(userId: string, trade: Trade, row: EntryExit): Promise<void> {
     const broker = row.broker;
     const find = () => bookkeeping.trades.find((t) => t.tsym === row.tsym && t.user === userId && (t.broker ?? 'kite') === broker);
@@ -276,36 +276,21 @@ export async function protectLot(userId: string, trade: Trade, row: EntryExit): 
         Log.log(`[order] limit entry ${row.tsym} (${userId}) filled ${trade.quantity} at ${fill} (limit ${row.limitPrice}): target ${target ?? 'none'} / stop ${stop ?? 'none'} (${mode})`);
     };
 
-    // Earlier lots watched in-app only (levels set, no GTT): a GTT for this lot would turn the monitor watch-only and leave them without an exit.
-    const earlierInApp = held.quantity > trade.quantity && gttIdsOf(held).length === 0 && (held.stopLossPrice != null || held.targetPrice != null);
-    if (broker === 'kite' && target !== undefined && stop !== undefined && bookkeeping.getUserUseGTT(userId) && !row.inAppExit && !earlierInApp && !sellBusy()) {
-        // This lot's own GTT, for this lot's quantity: the GTTs of a position together never exceed it.
-        let quantity = Math.min(trade.quantity, held.quantity);
-        if (quantity <= defaultFreezeQty(row.tsym, exchange)) {
-            // Under the lock every platform sell takes: none can be placed between the check and the new GTT.
-            const unlock = await acquireGttSellLock(userId, row.tsym);
-            try {
-                // An earlier GTT may already cover part of this lot (resized to the whole position meanwhile): together never more than held.
-                if (!sellBusy()) quantity = Math.min(quantity, await uncoveredByGtts(held));
-                if (quantity > 0 && !sellBusy()) {
-                    const id = await Kite.getInstance().placeTargetStopLossGTT(row.tsym, exchange, quantity, fill, target - fill, fill - stop, fill);
-                    if (find() !== held || sellBusy() || held.quantity < quantity) {
-                        // The position was sold, or a sell was placed, while the GTT was being placed: it must not stay live beside that sell.
-                        await Kite.getInstance().deleteGTT(id).catch((e) => Log.log(`[order] ALERT: GTT ${id} of ${row.tsym} (${userId}) is stale and could NOT be deleted - delete it by hand in Kite:`, e));
-                    } else {
-                        if (held.gttTriggerId == null) held.gttTriggerId = id;
-                        else held.extraGttTriggerIds = [...(held.extraGttTriggerIds ?? []), id];
-                        if (held.targetPrice == null) { held.targetPrice = target; held.targetPoints = roundToTick(target - fill); }
-                        if (held.stopLossPrice == null) held.stopLossPrice = stop;
-                        persistGttTriggerId(Object.assign(new Trade(), { tsym: row.tsym, user: userId, gttTriggerId: id }));
-                        exitMonitor.registerTrade(held, exchange, 'kite', true);
-                        finish(`GTT ${id}`);
-                        return;
-                    }
-                }
-            } catch (e) {
-                Log.log(`[order] GTT placement failed for ${row.tsym} (${userId}) - falling back to in-app target/SL monitoring:`, e);
-            } finally { unlock(); }
+    if (broker === 'kite' && target !== undefined && stop !== undefined && bookkeeping.getUserUseGTT(userId) && !sellBusy()) {
+        // With no GTT on the position yet, the latest lot's levels govern all of it. Otherwise the earlier GTTs keep theirs and only the
+        // uncovered quantity gets this lot's (gttRelease.coverWithGtts: one GTT per freeze-sized part, together never more than held).
+        if (gttIdsOf(held).length === 0) {
+            held.targetPrice = target;
+            held.targetPoints = roundToTick(target - fill);
+            held.stopLossPrice = stop;
+        }
+        try {
+            if (await coverWithGtts(userId, row.tsym, { target, stop })) {
+                finish(`GTT ${gttIdsOf(held).join(', ')}`);
+                return;
+            }
+        } catch (e) {
+            Log.log(`[order] GTT placement failed for ${row.tsym} (${userId}) - falling back to in-app target/SL monitoring:`, e);
         }
     }
     const now = find();

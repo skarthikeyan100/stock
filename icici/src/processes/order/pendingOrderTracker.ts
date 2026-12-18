@@ -22,6 +22,8 @@ export interface PendingOrder {
     /** Limit price of a resting limit sell, stored from placement (2026-11-26): the max-profit totals value the quantity it covers at no more than this,
      *  and the status script shows it. Absent on orders tracked without a limit price or before the field existed. Persisted. */
     price?: number;
+    /** Limit price of a resting limit BUY, only for the tick-driven status check (restingWatch.ts). Persisted with the order. */
+    limitPrice?: number;
     /** Set on a resting sell placed or moved by lock profits: its locked price. While `price` still equals it, a repeat lock keeps it. Persisted. */
     lockPrice?: number;
     /** A calculated-stop sell (order/stopSell.ts): placed again at its price if the broker cancels or rejects it. Persisted. */
@@ -103,6 +105,8 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
     private readonly noPriceAlerted = new Set<string>();
     private readonly cancelledListeners: CancelledListener<B>[] = [];
     private pollInFlight = false;
+    private inFlight: Promise<void> = Promise.resolve(); // the running poll / check
+    private readonly tracked: ((order: T) => void)[] = [];
     private pollOffset = 0;
     // Orders an executor is in the middle of cancelling (see beginCancel): a poll must not untrack or notify for them.
     private readonly cancelling = new Map<string, number>();
@@ -119,6 +123,9 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
     constructor(private readonly adapter: BrokerOrderAdapter<T, Snapshot, B>) {}
 
     onCancelled = (listener: CancelledListener<B>): void => { this.cancelledListeners.push(listener); };
+    /** Told when an order goes on the list, or a resting order's price changes. */
+    onTracked = (listener: (order: T) => void): void => { this.tracked.push(listener); };
+    private announce(order: T): void { for (const l of this.tracked) { try { l(order); } catch (e) { Log.log(`[order] ${this.adapter.label} tracked listener failed:`, e); } } }
 
     // Bracket an explicit cancel (cancelOrderWithFillRecheck): fills are still booked meanwhile, but a CANCELLED/REJECTED poll
     // result neither untracks nor tells the cancelled listeners - the cancelling caller owns both.
@@ -156,6 +163,7 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
             .replaceOne({ orderId: order.orderId }, { ...order, token: this.adapter.tokenOf(order) }, { upsert: true })
             .catch((e) => Log.log(`[order] ${this.adapter.collection}: Mongo persist failed for`, order.orderId, e));
         if (written) this.written.set(order.orderId, written);
+        this.announce(order);
     };
 
     isHeld = (orderId: string): boolean => this.held.has(orderId);
@@ -193,6 +201,7 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
         if (!order) return;
         if (this.stopSells.has(orderId)) this.stopSells.set(orderId, set.price);
         Object.assign(order, set);
+        this.announce(order);
         // After the order's earlier write (a change right after placement must not be overwritten by the placement's own write).
         const written = (this.written.get(orderId) ?? Promise.resolve())
             .then(() => Mongo.getInstance()?.db.collection(this.adapter.collection).updateOne({ orderId }, { $set: set }))
@@ -221,6 +230,7 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
             if (row.cancelAfter > 0) order.cancelAfter = row.cancelAfter;
             if (row.quiet) order.quiet = true;
             if (row.lockPrice > 0) order.lockPrice = row.lockPrice;
+            if (row.limitPrice > 0) order.limitPrice = row.limitPrice;
             if (row.stop) { order.stop = true; this.stopSells.set(row.orderId, Number(row.price)); }
             this.pending.set(row.orderId, order);
         }
@@ -232,14 +242,21 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
     poll = async (): Promise<void> => {
         if (this.pollInFlight) return; // overlapping polls would double-process (and double-notify) the same order
         this.pollInFlight = true;
-        try {
-            await this.pollOnce();
-        } finally {
-            this.pollInFlight = false;
-        }
+        this.inFlight = this.pollOnce().finally(() => { this.pollInFlight = false; });
+        await this.inFlight;
     };
 
-    private async pollOnce(): Promise<void> {
+    /** The status of these orders, now (a tick or an order update says one may have filled): the poll's own step, after any run in progress. */
+    checkNow = async (orderIds: string[]): Promise<void> => {
+        while (this.pollInFlight) await this.inFlight.catch(() => undefined);
+        const wanted = orderIds.filter((id) => this.pending.has(id) && !this.held.has(id));
+        if (wanted.length === 0) return;
+        this.pollInFlight = true;
+        this.inFlight = this.pollOnce(wanted).finally(() => { this.pollInFlight = false; });
+        await this.inFlight;
+    };
+
+    private async pollOnce(only?: string[]): Promise<void> {
         if (this.pending.size === 0) {
             this.notReadyAlertedAt = 0;
             this.notReadySince = 0;
@@ -275,7 +292,7 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
         }
         const pollStartedAt = Date.now();
         // Resumes where the previous poll's budget ran out, so orders behind a slow one are not starved.
-        const entries = Array.from(this.pending);
+        const entries = Array.from(this.pending).filter(([id]) => !only || only.includes(id));
         const start = entries.length > 0 ? this.pollOffset % entries.length : 0;
         let nextOffset = start + 1;
         const ordered = [...entries.slice(start), ...entries.slice(0, start)];
@@ -299,7 +316,7 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
                 Log.log(`[order] poll pending ${label} limit orders: failed to poll order`, orderId, e);
             }
         }
-        this.pollOffset = nextOffset % Math.max(1, ordered.length || 1);
+        if (!only) this.pollOffset = nextOffset % Math.max(1, ordered.length || 1);
     }
 
     private async pollOrder(orderId: string, order: T, snapshot: Snapshot): Promise<void> {

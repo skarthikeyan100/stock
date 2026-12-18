@@ -355,6 +355,7 @@ export interface BuyRequest {
     quantity: number;
     exchange: Exchange;
     maxCost?: number; // see BrokerExecutor.marketBuy
+    limitPrice?: number; // see BrokerExecutor.marketBuy
     // Optional protection - when both are set, the implementation protects the
     // position however that broker natively can:
     //   Kite: places a GTT after entry (or registers an in-app exitMonitor
@@ -397,7 +398,7 @@ export interface BrokerExecutor {
     enterShort(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO'): Promise<Trade>;
     buyToClose(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO'): Promise<Trade>;
     // maxCost: the order is cut to the whole lots that fit in it at the order price (util/buyBudget.ts), or refused when not even one does.
-    marketBuy(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO', maxCost?: number): Promise<Trade>;
+    marketBuy(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO', maxCost?: number, limitPrice?: number): Promise<Trade>;
     marketSell(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, exchange: 'NFO' | 'BFO'): Promise<Trade>;
     placeLimitBuy(userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, price: number, exchange: 'NFO' | 'BFO'): Promise<{ orderId: string }>;
 
@@ -422,6 +423,10 @@ export interface BrokerExecutor {
     // minSellPrice: a target exit's floor. Every chunk sells at or above it (the target is never reduced); a chunk whose market price is
     // below it rests at the floor instead of selling lower. Omitted for stop-loss and manual exits.
     squareOff(userId: string, tradingSymbol: string, quantity: number, exchange: Exchange, minSellPrice?: number): Promise<Trade>;
+
+    // Optional: a sell above one freeze order, placed as orders of at most `freezeQty` WITHOUT waiting for the earlier fills; each fill is
+    // booked as it arrives. Returns one Trade for what was confirmed sold and throws squareOffChunked's chunk errors. Kite implements it.
+    squareOffSplit?(userId: string, tradingSymbol: string, quantity: number, exchange: Exchange, freezeQty: number, minSellPrice?: number): Promise<Trade>;
 
     // Optional: places a resting LIMIT sell at `limitPrice` instead of squareOff's
     // immediate (market or current-bid) exit - for a caller that must lock in a
