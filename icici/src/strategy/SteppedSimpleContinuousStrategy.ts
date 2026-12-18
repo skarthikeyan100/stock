@@ -16,8 +16,8 @@ import { entryStartTime,isBeforeEntryStart } from '../util/entryStart';
 import ContinuousHedgeBase,{ WAITING_HEDGE_RETRY_MS,EOD_RETRY_MS,Right,SimpleLeg,opposite,HEDGE_MULTIPLIER,PRICE_FRESH_MS,DEFAULT_REDUCE_SURPLUS_RATIO } from './ContinuousHedgeBase';
 
 // SteppedSimpleContinuousStrategy: SimpleContinuousStrategy with two changes and nothing else (tested as the variant in backtests):
-//   1. the hedge of an open leg grows by hedge STEP (header 3c): 2 x step x initialQuantity, at most 4 steps (65: 130, 260, 390, 520). Only a follow-up
-//      with no open leg to protect is HEDGE_MULTIPLIER (2) x the closed leg's quantity, capped at the same 8 x initialQuantity (SimpleContinuousStrategy: 1x);
+//   1. the hedge of an open leg grows by hedge STEP (header 3c): 2 x step x initialQuantity, at most 3 steps (65: 130, 260, 390). Only a follow-up
+//      with no open leg to protect is HEDGE_MULTIPLIER (2) x the closed leg's quantity, capped at the same 6 x initialQuantity (SimpleContinuousStrategy: 1x);
 //   2. maxInvestment caps every hedge buy like the root: whole lots that fit under the cap at the picked premium and again at the order price, or nothing happens until maxInvestment changes.
 // Config type: SteppedSimpleContinuousStrategy. Its state file is .SteppedSimpleContinuousStrategy.<userId>.json, separate from SimpleContinuousStrategy's.
 // SimpleContinuousStrategy (config keys: initialQuantity, maxInvestment, target, stop, plus enabled/brokers):
@@ -47,7 +47,7 @@ import ContinuousHedgeBase,{ WAITING_HEDGE_RETRY_MS,EOD_RETRY_MS,Right,SimpleLeg
 //      applies to halvings already kept. Open legs and resting sells are never touched.
 //      `maxHedgeQuantity` (quantity; absent / 0 / invalid / below one lot = no limit): no hedge or follow-up buy (open leg, closed leg, queued,
 //      retried) is larger than its whole lots; applied after the step-down, together with the maxInvestment trim. The root buy is not limited.
-//   3c. Hedge STEP (2026-12-14, user's rule): each successive hedge bought against the same open leg X is the next step, 1 to 4 (it stays at 4 after that).
+//   3c. Hedge STEP (2026-12-14, user's rule): each successive hedge bought against the same open leg X is the next step, 1 to 3 (it stays at 3 after that).
 //      The count is X's child legs (parentId = X) less `stepBase`, so a buy that filled nothing uses no step, a partly filled one does, and a state file
 //      from before the rule needs no migration (hedges already bought count). It does not depend on how far X has fallen.
 //   3b. Target and stop are the same for every leg: entry + target, entry - completeStop (no hedge-level stepping, removed 2026-12-16).
@@ -55,7 +55,7 @@ import ContinuousHedgeBase,{ WAITING_HEDGE_RETRY_MS,EOD_RETRY_MS,Right,SimpleLeg
 //      price falls to entry - completeStop it is exited (its resting sell is cancelled and the rest sold at market) and the loss is booked through
 //      the normal fill path (realizedPnl / the maxProfit total). The hedge of a falling leg is bought at entry - stop and then follows the
 //      normal chain (it sells at its own entry + target, the next one is bought, ...); the stop only removes the falling leg.
-//      Steps restart (2026-12-11, ContinuousHedgeBase.restartStepsAfterStop): when a leg is exited by completeStop the next hedge of an open opposite leg is initialQuantity, the ones after it steps 1 to 4 again (130, 260, 390, 520; no step-down for that leg).
+//      Steps restart (2026-12-11, ContinuousHedgeBase.restartStepsAfterStop): when a leg is exited by completeStop the next hedge of an open opposite leg is initialQuantity, the ones after it steps 1 to 3 again (130, 260, 390; no step-down for that leg).
 //   4b. Sell drift (`sellDrift`, points, optional; absent / 0 = off): when a leg's resting sell is that many points or more above its price, the leg is
 //      exited the same way (legExit.ts) and followed up as a closed leg. Whichever of 4 and 4b holds first sells; a leg is never sold twice.
 //   5. NO double-up (removed 2026-11-13, user's decision; ScaledHedgedStrategy has had none since 1a3c54e): a hedge leg whose sell fills at a
@@ -87,8 +87,8 @@ import ContinuousHedgeBase,{ WAITING_HEDGE_RETRY_MS,EOD_RETRY_MS,Right,SimpleLeg
 //      Every other refusal is retried as before. Resting sells, the stop loss and the exits are unaffected.
 // State (hedged / quantities) is kept per day in a JSON file and checked against the broker's open trades at reconcile.
 
-// Header 3c: the last hedge step. A hedge is never larger than 2 x MAX_HEDGE_STEP x initialQuantity.
-export const MAX_HEDGE_STEP = 4;
+// Header 3c: the last hedge step (2026-12-18, user: 3, was 4). A Stepped hedge is never larger than 2 x MAX_HEDGE_STEP x initialQuantity (6x); maxHedgeStep() lets a subclass differ.
+export const MAX_HEDGE_STEP = 3;
 
 export default class SteppedSimpleContinuousStrategy extends ContinuousHedgeBase {
     protected hedgeBuysAtMarket(): boolean { return true; } // hedge buys wait 30 s, then are bought at the market (header)
@@ -377,7 +377,7 @@ export default class SteppedSimpleContinuousStrategy extends ContinuousHedgeBase
                 ? (this.restartBuy(guarded) ?? this.steppedHedgeQty(guarded, this.stepMultiple(step) * (unit || guarded.qty), Math.min(maxQty, freeLots * lot)))
                 : (leg.ladderQty ?? leg.qty * HEDGE_MULTIPLIER);
             const peakUnit = unit || guarded?.qty || 0;
-            const wanted = peakUnit > 0 ? Math.min(sized, this.stepMultiple(MAX_HEDGE_STEP) * peakUnit) : sized;
+            const wanted = peakUnit > 0 ? Math.min(sized, this.stepMultiple(this.maxHedgeStep()) * peakUnit) : sized;
             if (wanted > maxQty) Log.log(`${this.tag} hedge of ${leg.tsym} limited by maxHedgeQuantity: ${wanted} -> ${maxQty}`);
             const hedgeQty = Math.min(wanted, maxQty, freeLots * lot);
             if (!(hedgeQty > 0)) {
@@ -456,7 +456,13 @@ export default class SteppedSimpleContinuousStrategy extends ContinuousHedgeBase
 
 
 
-    // Header 3c: the hedge of step `step` is this many times initialQuantity (2, 4, 6, 8).
+    // The last hedge step: later hedges against the same open leg stay at this step.
+    protected maxHedgeStep(): number {
+        return MAX_HEDGE_STEP;
+    }
+
+
+    // Header 3c: the hedge of step `step` is this many times initialQuantity (2, 4, 6).
     protected stepMultiple(step: number): number {
         return HEDGE_MULTIPLIER * step;
     }
@@ -487,8 +493,8 @@ export default class SteppedSimpleContinuousStrategy extends ContinuousHedgeBase
     protected hedgeStepOf(x: SimpleLeg): number {
         if (this.restartBuy(x) !== undefined) return 1;
         const unit = this.unitQuantity();
-        if (x.ladderQty !== undefined && unit > 0) return Math.min(MAX_HEDGE_STEP, Math.ceil(x.ladderQty / (HEDGE_MULTIPLIER * unit)));
-        return Math.min(MAX_HEDGE_STEP, Math.max(0, this.childCount(x) - (x.stepBase ?? 0)) + 1);
+        if (x.ladderQty !== undefined && unit > 0) return Math.min(this.maxHedgeStep(), Math.ceil(x.ladderQty / (HEDGE_MULTIPLIER * unit)));
+        return Math.min(this.maxHedgeStep(), Math.max(0, this.childCount(x) - (x.stepBase ?? 0)) + 1);
     }
 
 

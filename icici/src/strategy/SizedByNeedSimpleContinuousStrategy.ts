@@ -14,6 +14,12 @@ export default class SizedByNeedSimpleContinuousStrategy extends SteppedSimpleCo
     name = 'SizedByNeedSimpleContinuousStrategy';
 
 
+    // Unchanged by the 2026-12-18 Stepped limit of 3: this strategy keeps its 4 steps.
+    protected maxHedgeStep(): number {
+        return 4;
+    }
+
+
     // Rupees the next hedge of the open leg `x` still has to earn; 0 or less = its closed hedges already cover its loss and the goal.
     protected needOf(x: SimpleLeg): number {
         const price = this.ticks.get(x)?.ltp ?? x.lastLtp ?? x.entry;

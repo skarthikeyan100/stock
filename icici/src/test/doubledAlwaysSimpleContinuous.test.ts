@@ -9,10 +9,13 @@ const sizes = (Cls: any): number[] => {
     return [1, 2, 3, 4].map((step) => s.stepMultiple(step) * 65);
 };
 
-assert.deepStrictEqual(sizes(SteppedSimpleContinuousStrategy), [130, 260, 390, 520]);
-assert.deepStrictEqual(sizes(DoubledAlwaysSimpleContinuousStrategy), [130, 260, 520, 1040]); // 2x, 4x, 8x, 16x
+assert.deepStrictEqual(sizes(SteppedSimpleContinuousStrategy), [130, 260, 390, 520]); // the multiples only; the step is capped at maxHedgeStep()
+assert.deepStrictEqual(sizes(DoubledAlwaysSimpleContinuousStrategy), [130, 260, 520, 1040]); // 2x, 4x, 8x, 16x as multiples; capped at step 3 by maxHedgeStep()
 const d: any = new DoubledAlwaysSimpleContinuousStrategy('Test');
-assert.strictEqual(d.stepMultiple(MAX_HEDGE_STEP) * 65, 1040); // the largest hedge: the step is capped at MAX_HEDGE_STEP by the caller
+assert.strictEqual(MAX_HEDGE_STEP, 3);
+assert.strictEqual(d.maxHedgeStep(), 3);
+assert.strictEqual(d.stepMultiple(d.maxHedgeStep()) * 65, 520); // the largest hedge: 8x
+assert.strictEqual(new SteppedSimpleContinuousStrategy('Test')['stepMultiple'](new SteppedSimpleContinuousStrategy('Test')['maxHedgeStep']()) * 65, 390); // Stepped: 6x
 assert.strictEqual(d.name, 'DoubledAlwaysSimpleContinuousStrategy');
 console.log('doubledAlwaysSimpleContinuous: OK');
 process.exit(0);
