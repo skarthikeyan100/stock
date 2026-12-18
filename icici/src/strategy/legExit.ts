@@ -16,7 +16,7 @@ export interface ExitLeg {
     stopExit?: boolean; // persisted: that exit sell was the stop loss one
 }
 
-export interface ExitReason { label: 'STOP LOSS' | 'SELL DRIFT'; detail: string }
+export interface ExitReason { label: 'STOP LOSS' | 'SELL DRIFT' | 'TRAIL'; detail: string }
 
 export interface ExitHost<L extends ExitLeg> {
     userId: string;
