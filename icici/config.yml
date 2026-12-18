@@ -1,18 +1,16 @@
 settings:
   minPrice: 20
   maxPrice: 30000
-  targetPriceDiff: 2
-  stopLossPriceDiff: 10
   trailingDistance: 4
   cooldownSeconds: 0
   logQuotes: false
   storeTicks: true
   maxDailyDrawdownPercent: 25%
   maxWeeklyDrawdownPercent: 50%
-  targetPoints: 2
-  stopLossPoints: 10
+  manualTarget: 2
+  manualCompleteStop: 10
   target: 10
-  stopLoss: 20
+  completeStop: 20
   maxHoldTimeMinutes: 60
   skipNearestExpiryOnEve: false
   skipNearestExpiryOnExpiryDay: false
@@ -23,19 +21,23 @@ settings:
   entryStartTime: '10:00'
   maxProfit: 5000
   combinedMaxProfit: 100000
-  combinedMaxLoss: 100000
+  combinedMaxLoss: 50000
   mirrorPercentage: 100%
   levelRules:
     beginner:
       maxDailyDrawdownPercent: 15%
       maxWeeklyDrawdownPercent: 30%
       maxLossPerTradePercent: 10%
+      maxDailyProfitPercent: 15%
+      maxTradesPerDay: 3
       capital: 100000
       profitSplitPercent: 35
     advanced:
       maxDailyDrawdownPercent: 15%
       maxWeeklyDrawdownPercent: 30%
       maxLossPerTradePercent: 10%
+      maxDailyProfitPercent: 15%
+      maxTradesPerDay: 3
       capital: 200000
       profitSplitPercent: 25
   eodEmailTestRecipient: admin@nivedhatech.com
@@ -45,7 +47,7 @@ strategies:
     brokers:
       - kite
     averageThreshold: 40
-    targetPrice: 10
+    target: 10
     orderQuantity: 65
     sentiment: call
     loopCount: 5
@@ -54,12 +56,11 @@ strategies:
     brokers:
       - kite
       - ant
-      - breeze
       - prism
     initialQuantity: 65
-    slDistance: 10
-    targetDistance: 5
-    squareOffDistance: 40
+    stop: 10
+    target: 5
+    completeStop: 40
     postAverageTargetDistance: 2
     minPremium: 50
     maxInvestment: 100000
@@ -86,12 +87,12 @@ strategies:
     coverOrderEnabled: false
     coverOrderUserEmail: ''
     coverOrderQuantity: 0
-    coverOrderStopLossPoints: 0
+    coverOrderCompleteStop: 0
     pointsThreshold: 20
     numberOfDatapointsReceived: 50
     quantity: 65
-    targetPrice: 10
-    stopLossPrice: 5
+    target: 10
+    completeStop: 5
     maxHoldTimeMinutes: 600
     gapReversalMode: false
     gapReversalThreshold: 100
@@ -105,7 +106,7 @@ strategies:
       - MACD_4_8_3
     quantity: 65
     target: 10
-    stopLoss: none
+    completeStop: none
     maxHoldTimeMinutes: 60
     logEnabled: true
   - type: GoodMorningStrategy
@@ -113,8 +114,8 @@ strategies:
     brokers:
       - kite
     quantity: 65
-    targetPoints: 10
-    stopLossPoints: 10
+    target: 10
+    completeStop: 10
     logEnabled: true
     snapshotTime: '10:00'
     confirmTime: '10:30'
@@ -125,8 +126,8 @@ strategies:
     brokers:
       - kite
     quantity: 200
-    targetPoints: 30
-    stopLossPoints: 30
+    target: 30
+    completeStop: 30
     logEnabled: true
     snapshotTime: '09:40'
     confirmTime: '09:45'
@@ -137,8 +138,8 @@ strategies:
       - kite
     quantity: 1755
     logEnabled: true
-    slDistance: 10
-    squareOffDistance: 100
+    stop: 10
+    completeStop: 100
     maxLevels: 4
     spawnQuantityMode: '1'
     averageQuantityMode: same
@@ -156,7 +157,7 @@ strategies:
       - ant
     quantity: 65
     maxInvestment: 100000
-    targetPrice: 15
+    target: 15
     cooldownSeconds: 60
     driftCancelPoints: 10
     logEnabled: true
@@ -168,21 +169,21 @@ strategies:
     strike: 0
     expiry: '2026-01-01'
     optionType: CE
-    targetPrice: 0
+    entryPrice: 0
     quantity: 1755
-    targetPoints: 10
-    stopLossPoints: 15
+    target: 10
+    completeStop: 15
     logEnabled: true
   - type: BulkPcrStrategy
     userId: BulkPcr-SENSEX
     enabled: false
     quantity: 100
-    targetPoints: 20
+    target: 20
     right: none
     maxInvestment: 100000
     maxLossPerOrder: 0%
     maxProfit: 30%
-    slDistance: 30
+    stop: 30
     hedgeAtPercentOfStop: 50
     logEnabled: true
     brokers:
@@ -198,12 +199,12 @@ strategies:
     userId: BulkPcr-NIFTY
     enabled: false
     quantity: -1
-    targetPoints: 2
+    target: 2
     right: none
     maxInvestment: 100000
     maxLossPerOrder: 8%
     maxProfit: 10%
-    slDistance: 10
+    stop: 10
     hedgeAtPercentOfStop: 70
     hedgeTrailDistance: 2
     hedgeTargetFraction: 1
@@ -237,7 +238,7 @@ strategies:
       - '12:40'
       - '12:45'
     quantity: 100
-    targetPoints: 20
+    target: 20
     index: SENSEX
     brokers:
       - kite
@@ -285,7 +286,7 @@ strategies:
       - '13:30'
       - '13:35'
     quantity: -1
-    targetPoints: 2
+    target: 2
     index: NIFTY
     brokers:
       - kite
@@ -305,8 +306,8 @@ strategies:
     mode: standard
     wingStrikes: 2
     quantity: 65
-    targetPoints: 10
-    stopLossPoints: 15
+    target: 10
+    completeStop: 15
     brokers:
       - kite
     logEnabled: true
@@ -317,18 +318,18 @@ strategies:
     mode: standard
     wingStrikes: 2
     quantity: 20
-    targetPoints: 10
-    stopLossPoints: 15
+    target: 10
+    completeStop: 15
     brokers:
       - ant
     logEnabled: true
   - type: RecommendationStrategy
     enabled: false
     userId: Recommendation-1
-    contract: 25550 PE
-    entryPrice: 120
-    targetPrice: 140
-    stopLoss: 100
+    contract: 25700 PE
+    entryPrice: 140
+    targetPrice: 160
+    completeStopPrice: 120
     entryOffset: 5
     entryTolerance: 10
     maxInvestment: 100000
@@ -349,9 +350,8 @@ strategies:
     maxInvestment: 100000
     minMovePoints: 10
     limitOffset: 0
-    targetPoints: 5
-    stopLossPoints: 8
-    stopLossPercent: 10%
+    target: 5
+    completeStop: 10%
     entryTimeoutMinutes: 5
     index: NIFTY
     brokers:
@@ -394,7 +394,7 @@ strategies:
     maxInvestment: 50000
     minMovePoints: 10
     target: 5
-    stopLoss: 30%
+    completeStop: 30%
     noGainTimeoutMinutes: 30
     upDownSampleMinutes: 1
     entryTimeoutMinutes: 5
@@ -414,7 +414,7 @@ strategies:
     bodyDominance: 60
     closeLocation: 70
     target: 10
-    stopLoss: 10
+    completeStop: 10
     entryTimeoutMinutes: 5
     index: NIFTY
     brokers:
@@ -438,7 +438,7 @@ strategies:
     userId: GammaBurst-NIFTY
     maxInvestment: 200000
     target: 2
-    stopLoss: none
+    completeStop: none
     maxProfitableTrades: 3
     lastEntryTime: '15:00'
     index: NIFTY
@@ -449,7 +449,7 @@ strategies:
     userId: HighLow-NIFTY
     quantity: 130
     target: 10
-    stopLoss: 8
+    completeStop: 8
     candleMinutes: 10
     higherHighLow: true
     confirmCandle: true
@@ -467,7 +467,7 @@ strategies:
     maxInvestment: 10000
     maxProfit: 20000
     target: 5
-    stopLoss: 10
+    completeStop: 10
     driftPoints: 10
     entryEndTime: '15:00'
     index: NIFTY
@@ -482,14 +482,17 @@ strategies:
     enabled: false
     userId: Expiry-SENSEX
     right: PE
-    maxInvestment: 50000
+    maxInvestment: 100000
     maxProfit: 20000
-    target: 50
-    stopLoss: 50
+    target: 5
+    completeStop: 50
     driftPoints: 10
     index: SENSEX
     brokers:
-      - paper
+      - breeze
+    maxInvestmentByBroker:
+      breeze: 100000
+      kite: 200000
   - type: ExpiryRocStrategy
     enabled: false
     userId: ExpiryRoc-NIFTY
@@ -498,7 +501,7 @@ strategies:
     rocThreshold: 12
     maxInvestment: 200000
     target: 5
-    stopLoss: 10
+    completeStop: 10
     driftPoints: 10
     index: NIFTY
     brokers:
@@ -509,80 +512,211 @@ strategies:
     right: CE
     rocSeconds: 60
     rocThreshold: 20
-    maxInvestment: 200000
+    maxInvestment: 100000
     target: 25
-    stopLoss: 50
+    completeStop: 50
     driftPoints: 10
     index: SENSEX
     brokers:
       - paper
   - type: SimpleContinuousStrategy
     enabled: false
-    brokers:
-      - kite
-      - prism
-    initialQuantity: 65
-    skipNearestExpiryOnExpiryDay: false
-    onePositionPerSide: true
-    maxInvestment: 50000
-    maxInvestmentByBroker:
-      kite: 100000
-      ant: 50000
-      prism: 50000
-    maxProfit: 10000
-    priceDiff: 20
-    hedgeStepPoints: 2
-    maxLegsPerSide: 5
-    stackRecoveryPoints: 20
-    slDistance: 20
-  - type: DoubledSimpleContinuousStrategy
-    enabled: false
+    entryUsesPcr: false
     brokers:
       - kite
       - breeze
     initialQuantity: 65
     skipNearestExpiryOnExpiryDay: false
     onePositionPerSide: true
+    grid: true
     maxInvestment: 100000
     maxInvestmentByBroker:
-      kite: 300000
-      breeze: 200000
-    maxProfit: 1000000
-    priceDiff: 15
-    hedgeStepPoints: 2
+      kite: 100000
+      breeze: 100000
+      ant: 100000
+      prism: 100000
+    maxProfit: 5000
+    target: 10
+    stop: 10
     maxLegsPerSide: 5
     stackRecoveryPoints: 20
-    slDistance: 100
+    completeStop: 50
+  - type: SimpleContinuousStrategy
+    enabled: false
+    brokers:
+      - ant
+      - prism
+    initialQuantity: 0
+    skipNearestExpiryOnExpiryDay: false
+    onePositionPerSide: true
+    grid: true
+    maxInvestment: 100000
+    maxInvestmentByBroker:
+      ant: 100000
+      prism: 100000
+    maxProfit: 5000
+    target: 10
+    stop: 10
+    maxLegsPerSide: 5
+    stackRecoveryPoints: 20
+    completeStop: 60
+  - type: SteppedSimpleContinuousStrategy
+    enabled: false
+    entryUsesPcr: false
+    brokers:
+      - kite
+    initialQuantity: 130
+    skipNearestExpiryOnExpiryDay: false
+    onePositionPerSide: true
+    grid: true
+    maxInvestment: 100000
+    maxInvestmentByBroker:
+      kite: 100000
+      breeze: 100000
+    maxProfit: 5000
+    target: 10
+    stop: 15
+    maxLegsPerSide: 5
+    stackRecoveryPoints: 20
+    completeStop: 75
+    hedgeReduceMinSurplus: 2000
+    hedgeReduceSurplusRatio: 0.25
+    maxHedgeQuantity: 7020
+  - type: SizedByNeedSimpleContinuousStrategy
+    enabled: false
+    entryUsesPcr: false
+    brokers:
+      - kite
+    initialQuantity: 65
+    skipNearestExpiryOnExpiryDay: false
+    onePositionPerSide: true
+    grid: true
+    maxInvestment: 100000
+    maxInvestmentByBroker:
+      kite: 100000
+      breeze: 100000
+    maxProfit: 5000
+    target: 10
+    stop: 10
+    maxLegsPerSide: 5
+    stackRecoveryPoints: 20
+    completeStop: 60
+    maxHedgeQuantity: 7020
+  - type: DoubledSimpleContinuousStrategy
+    enabled: false
+    entryUsesPcr: false
+    brokers:
+      - kite
+      - breeze
+    initialQuantity: 65
+    skipNearestExpiryOnExpiryDay: false
+    onePositionPerSide: true
+    grid: true
+    maxInvestment: 100000
+    maxInvestmentByBroker:
+      kite: 100000
+      breeze: 100000
+    maxProfit: 5000
+    target: 10
+    stop: 10
+    maxLegsPerSide: 5
+    stackRecoveryPoints: 20
+    completeStop: 50
+    hedgeReduceMinSurplus: 2000
+    hedgeReduceSurplusRatio: 0.25
+    maxHedgeQuantity: 7020
+  - type: ModifiedDoubledSimpleContinuousStrategy
+    enabled: false
+    entryUsesPcr: false
+    brokers:
+      - kite
+    initialQuantity: 130
+    skipNearestExpiryOnExpiryDay: false
+    onePositionPerSide: true
+    grid: true
+    maxInvestment: 100000
+    maxInvestmentByBroker:
+      kite: 100000
+      breeze: 100000
+    maxProfit: 5000
+    target: 10
+    stop: 15
+    maxLegsPerSide: 5
+    stackRecoveryPoints: 20
+    completeStop: 75
     hedgeReduceMinSurplus: 2000
     hedgeReduceSurplusRatio: 0.25
     maxHedgeQuantity: 7020
   - type: ScaledHedgedStrategy
     enabled: false
+    entryUsesPcr: false
+    brokers:
+      - kite
+    initialQuantity: 130
+    skipNearestExpiryOnExpiryDay: false
+    onePositionPerSide: true
+    maxInvestment: 100000
+    maxInvestmentByBroker:
+      kite: 100000
+      breeze: 100000
+    maxProfit: 5000
+    target: 10
+    stop: 15
+    completeStop: 75
+  - type: AddOnStopSimpleContinuousStrategy
+    enabled: false
+    entryUsesPcr: false
     brokers:
       - breeze
     initialQuantity: 65
     skipNearestExpiryOnExpiryDay: false
     onePositionPerSide: true
-    maxInvestment: 50000
+    grid: true
+    maxInvestment: 100000
     maxInvestmentByBroker:
+      kite: 100000
       breeze: 100000
     maxProfit: 5000
-    priceDiff: 15
-    hedgeStepPoints: 2
-    slDistance: 50
+    target: 15
+    stop: 15
+    completeStop: 60
+    trailPoints: 6
+  - type: AveragingStrategy
+    enabled: false
+    entryUsesPcr: false
+    brokers:
+      - kite
+    initialQuantity: 65
+    maxInvestment: 200000
+    skipNearestExpiryOnExpiryDay: false
+    stepDistances:
+      - 50
+      - 40
+      - 30
+      - 20
+      - 10
+    addQuantityMode: double
+    target: 10
+    maxProfit: 5000
+    maxLoss: 50000
   - type: FrontendStrategy
     users:
       - skarthikeyan100@gmail.com
-forecast:
-  company:
-    name: Karthikeyan S
   - type: WeeklyMomentumStrategy
     enabled: false
     brokers:
       - kite
     investment: 100000
-    picksWeek: ''
-    stocks: {}
+    picksWeek: '2026-12-14'
+    stocks:
+      BOSCHLTD: 0
+      ETERNAL: 42
+      DIVISLAB: 1
+      BANKBARODA: 73
+      GAIL: 128
+forecast:
+  company:
+    name: Karthikeyan S
   maxActiveContractors: 5
   sessionDays:
     individual: 365
@@ -615,8 +749,8 @@ forecast:
     maxOpenPositions: 3
     dailyLossLimit: 0
     maxInvestment: 200000
-    targetPoints: 10
-    stopLossPoints: 20
+    target: 10
+    completeStop: 20
     recommendationSharePercent: 50
   fees:
     feePerCorrect: 0
@@ -629,7 +763,7 @@ srHypothesis:
   maxRangeWidth: 30
   buffer: 10
   target: 10
-  stopLoss: 10
+  completeStop: 10
   breachBuffer: 0
   breachConfirmSec: 0
   heldMinSec: 407
