@@ -14,7 +14,7 @@
  * The live price itself comes from AliceBlue's websocket touchline feed, not
  * REST - the REST OHLC endpoint (ant.getQuote), called once per symbol in a
  * loop, hit 429s in practice. Instead this script batches every resolved
- * option token into one websocket subscribe via src/tools/AntBatchQuote.ts
+ * option token into one websocket subscribe via src/tools/antws/AntBatchQuote.ts
  * (subscribe -> wait for ticks -> unsubscribe), shared with the EOD
  * counterpart script (GapScreenerOptionQuoteEod.ts).
  *
@@ -36,7 +36,7 @@ import * as path from 'path';
 import { parse } from 'csv-parse/sync';
 import { stringify } from 'csv-stringify/sync';
 import AntContractMaster from '../../ant/AntContractMaster';
-import { collectLiveQuotes, QUOTE_WAIT_MS } from '../AntBatchQuote';
+import { collectLiveQuotes, QUOTE_WAIT_MS } from '../antws/AntBatchQuote';
 
 // Anchored to process.cwd() (always the repo root - every gapscreener:*
 // npm script, and both cron wrapper scripts, run from there), NOT __dirname:

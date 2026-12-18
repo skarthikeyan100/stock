@@ -12,7 +12,7 @@
  * Run: npm run build (compile), then: node ./dist/test/antWebSocketWatchdog.test.js
  */
 
-import { isStale } from '../ant/AntWebSocket';
+import { isStale } from '../tools/antws/AntWebSocket';
 
 function assert(condition: boolean, message: string) {
     if (condition) {

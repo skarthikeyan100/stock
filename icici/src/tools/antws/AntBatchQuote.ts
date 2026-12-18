@@ -19,13 +19,13 @@
 // this dual-stack host can resolve the same ANT REST calls below over IPv6
 // and hit AliceBlue's IPv4-only allowlist (see kiteDns.ts's comment for the
 // full root-cause writeup).
-import { installIpv4OnlyHostOverride } from '../processes/order/kiteDns';
+import { installIpv4OnlyHostOverride } from '../../processes/order/kiteDns';
 installIpv4OnlyHostOverride();
 
-import ANT from '../ant/ANT';
-import AntSession from '../ant/AntSession';
-import AntWebSocket from '../ant/AntWebSocket';
-import { sleep } from '../util/sleep';
+import ANT from '../../ant/ANT';
+import AntSession from './AntSession';
+import AntWebSocket from './AntWebSocket';
+import { sleep } from '../../util/sleep';
 
 // How long to wait, after subscribing, for AliceBlue's websocket to deliver
 // the initial snapshot tick ('tk') for every subscribed token before giving

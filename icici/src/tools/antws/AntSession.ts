@@ -1,7 +1,7 @@
 import axiosModule from 'axios';
 import { createHash } from 'crypto';
-import Log from '../util/Log';
-import ANT, { ANT_HTTP_TIMEOUT_MS } from './ANT';
+import Log from '../../util/Log';
+import ANT, { ANT_HTTP_TIMEOUT_MS } from '../../ant/ANT';
 
 // Separate instance to avoid the global axios response interceptor registered
 // by src/prism/RestAPI.ts (Shoonya), which unwraps response.data and returns

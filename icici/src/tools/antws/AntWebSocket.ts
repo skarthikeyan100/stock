@@ -1,5 +1,5 @@
 import WebSocket from 'ws';
-import Log from '../util/Log';
+import Log from '../../util/Log';
 
 type TriggerCallback = (event: string, data?: any) => void;
 

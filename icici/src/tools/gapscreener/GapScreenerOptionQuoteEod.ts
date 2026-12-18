@@ -8,7 +8,7 @@
  * spot may have moved intraday) via AntContractMaster.findByTradingSymbol,
  * fetches its price via ANT's REST getScripQuote (polled one token at a time,
  * 1s apart - it still answers after the 3:30pm close) as the option's EOD quote.
- * REST is the default because the websocket batch helper (src/tools/AntBatchQuote.ts)
+ * REST is the default because the websocket batch helper (src/tools/antws/AntBatchQuote.ts)
  * opens a second ANT session for the same user, which can kick the production
  * data stream while the market is live; GAPSCREENER_USE_WS=1 opts back into it
  * before 3:30pm (after that the websocket delivers no ticks).
@@ -62,7 +62,7 @@ import { parse } from 'csv-parse/sync';
 import { stringify } from 'csv-stringify/sync';
 import AntContractMaster from '../../ant/AntContractMaster';
 import ANT from '../../ant/ANT';
-import { collectLiveQuotes, QUOTE_WAIT_MS } from '../AntBatchQuote';
+import { collectLiveQuotes, QUOTE_WAIT_MS } from '../antws/AntBatchQuote';
 import { sleep } from '../../util/sleep';
 
 // Anchored to process.cwd() (always the repo root - every gapscreener:*

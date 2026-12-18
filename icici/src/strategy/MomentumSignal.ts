@@ -19,7 +19,7 @@ interface PendingLeg {
 // ContinuousStrategy.resolveEntryRight) - a one-shot read of AliceBlue's
 // order-book imbalance (tbq/tsq, total buy/sell qty) on the nearest ATM
 // CALL and PUT, only available via ANT's depth-mode WebSocket subscription
-// (touchline mode does not carry tbq/tsq - see AntWebSocket.subscribeDepth).
+// (touchline mode does not carry tbq/tsq - see src/tools/antws/AntWebSocket.subscribeDepth).
 // Subscribes a token only if not already tracked by this instance, and
 // unsubscribes it again once a reading is obtained (or the wait times out) -
 // a one-shot fetch, not a standing subscription. One instance per owning
