@@ -115,7 +115,7 @@ kite_ws="N/A (no live tick stream for this broker)"
 prism_ws=$(ws_status "\[PrismDataStream\] Connected and streaming" '\[PrismDataStream\].*(Capture socket closed|Connect failed)|\[data\] Initial ant connect failed')
 prism_live=$(feed_liveness)
 case "$prism_ws" in OK*) [ -n "$prism_live" ] && prism_ws="$prism_live";; esac
-if [ ! -S "${TICK_SOCKET:-/tmp/prism-ticks.sock}" ]; then prism_ws="FAIL (capture socket ${TICK_SOCKET:-/tmp/prism-ticks.sock} missing: start ~/later/data)"; fi
+if [ ! -S "${TICK_SOCKET:-/tmp/prism-ticks.sock}" ]; then prism_ws="FAIL (capture socket ${TICK_SOCKET:-/tmp/prism-ticks.sock} missing: start ~/work/data)"; fi
 
 # The status helpers above run in $(...) subshells, so their `fail` increments
 # never reach this shell. Count failures from the computed values instead.

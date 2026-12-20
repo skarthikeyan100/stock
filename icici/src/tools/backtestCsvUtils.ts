@@ -2,7 +2,7 @@
  * Shared CSV-replay/mock-broker helpers for the strategy backtest tools
  * (ContinuousStrategyBacktest.ts, SupportResistanceStrategyBacktest.ts) -
  * extracted 2026-09-11 so both tools replay the same historical
- * later/data/backups/<Mon-DD>/csv/ layout and simulate fills against the same
+ * data/backups (next to the repo)/<Mon-DD>/csv/ layout and simulate fills against the same
  * synthetic contract directory, without drifting duplicate copies.
  */
 import * as fs from 'fs';
@@ -20,9 +20,9 @@ export function getFlag(name: string): boolean {
     return process.argv.includes(`--${name}`);
 }
 
-// Defaults to this repo's standard backup dir (later/data/backups/<Mon-DD>/csv/,
+// Defaults to this repo's standard backup dir (data/backups (next to the repo)/<Mon-DD>/csv/,
 // see discoverDayFolders below) so a backtest npm script works with no flags.
-export const DEFAULT_ALL_DAYS_DIR = '/home/karthikeyan/later/data/backups';
+export const DEFAULT_ALL_DAYS_DIR = path.resolve(__dirname, '../../../data/backups');
 
 export interface NiftyTick { ltp: number; ltt: number; }
 // tbq / tsq: total buy / sell quantity of the order book at the tick (absent on rows that carry none).
@@ -131,7 +131,7 @@ export function buildContractDirectory(ticks: OptionTick[]): Map<string, Contrac
 }
 
 // Reads baseDir/<day>/csv/Quote.csv + OptionQuote.csv for every subfolder of
-// baseDir (this repo's later/data/backups/<Mon-DD>/csv/ layout), skipping any
+// baseDir (this repo's data/backups (next to the repo)/<Mon-DD>/csv/ layout), skipping any
 // day missing either file. Sorted by parsed "Mon-DD" date, not plain string
 // sort, so a single-digit day (e.g. a future "Sep-5") still lands in the
 // right place relative to two-digit days.

@@ -5,7 +5,7 @@
  *   npm run analyze:ruleBlockGrid   -- every exit cell (target x stop x timeout) for the block: win %, net, profit factor, drawdown
  *   npm run analyze:ruleBlockLevers -- direction / time-of-day / consensus / leave-one-rule-out / each-rule-alone at three exits
  *
- * Options: --allDays <dir> (default ~/later/data/backups), --userId <id> (pick one RuleBased block).
+ * Options: --allDays <dir> (default ~/work/data/backups), --userId <id> (pick one RuleBased block).
  */
 const path=require('path');
 const os=require('os');

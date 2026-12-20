@@ -8,7 +8,7 @@ const opt = (n, d) => (process.argv.find((a) => a.startsWith(`--${n}=`)) || '').
 const DAY = opt('day', 'Dec-10'), MINUTES = Number(opt('minutes', '5'));
 const EXITS = opt('exits', '').split(',').filter(Boolean).map((p) => p.split('/'));
 const ROOT = process.cwd();
-const csv = path.join(os.homedir(), 'later/data/backups', DAY, 'csv');
+const csv = path.join(__dirname, '../../../data/backups', DAY, 'csv');
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'stop-reprice-'));
 fs.cpSync(path.join(ROOT, 'dist'), path.join(work, 'dist'), { recursive: true });
 fs.copyFileSync(path.join(ROOT, 'config.yml'), path.join(work, 'config.yml'));

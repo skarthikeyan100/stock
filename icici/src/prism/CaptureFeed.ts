@@ -4,7 +4,7 @@ import Log from '../util/Log';
 type TriggerCallback = (event: string, data?: any) => void;
 
 /**
- * The Prism capture's tick socket (~/later/data, src/tickServer.ts there), shaped like src/tools/antws/AntWebSocket.ts: connect, subscribe,
+ * The Prism capture's tick socket (../data (the Prism capture), src/tickServer.ts there), shaped like src/tools/antws/AntWebSocket.ts: connect, subscribe,
  * subscribeDepth, close and on('open' | 'quote' | 'close' | 'error'), so PrismDataStream reuses the ANT tick handling.
  * Wire format: newline JSON; the capture sends EVERY raw Prism tick (the same Noren fields ANT sends: t, e, tk, lp, ft, v, ap, bp1 ...) to
  * every client, and {cmd: 'subscribe' | 'subscribeDepth', exchange, token} asks it to add a contract (answered with a replay of the latest

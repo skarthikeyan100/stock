@@ -82,7 +82,7 @@ class PrismDataStream implements DataStream {
         const since = Math.max(this.lastNiftyTickAt, this.startedAt, open.getTime());
         if (now - since < this.NO_TICK_MS || now - this.lastNoTickAlertAt < this.NO_TICK_REPEAT_MS) return;
         this.lastNoTickAlertAt = now;
-        Log.log(`[PrismDataStream] ALERT: no NIFTY tick for ${Math.round((now - since) / 1000)}s during market hours (capture ${this.connected ? 'connected' : 'NOT connected'}) - check the Prism capture (~/later/data) and its Prism login`);
+        Log.log(`[PrismDataStream] ALERT: no NIFTY tick for ${Math.round((now - since) / 1000)}s during market hours (capture ${this.connected ? 'connected' : 'NOT connected'}) - check the Prism capture (the data project beside this repo) and its Prism login`);
     }
 
     static getInstance(writeTick: (tick: any) => void): PrismDataStream {

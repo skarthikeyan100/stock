@@ -29,8 +29,9 @@ import {
     getArg, loadNiftyTicks, loadNiftyOptionTicks, buildContractDirectory, contractKey, round2,
     discoverDayFolders, BacktestOrderClient, ContractInfo, NiftyTick, OptionTick,
 } from './backtestCsvUtils';
+import { DEFAULT_ALL_DAYS_DIR } from './backtestCsvUtils';
 
-const ALL_DAYS_DIR = getArg('allDays', '/home/karthikeyan/later/data/backups');
+const ALL_DAYS_DIR = getArg('allDays', DEFAULT_ALL_DAYS_DIR);
 const ONLY_DAYS = getArg('days', '').split(',').filter(Boolean);
 const OUT_FILE = getArg('out', '');
 const USER = `StopBacktest${process.pid}`; // per process, so two runs in parallel never share a state file

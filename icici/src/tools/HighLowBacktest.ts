@@ -23,12 +23,13 @@ import Log from '../util/Log';
 import HighLowStrategy from '../strategy/HighLowStrategy';
 import ReplayCandles from './ReplayCandles';
 import { getArg, getFlag, loadNiftyTicks, loadNiftyOptionTicks, buildContractDirectory, contractKey, fmtTime, round2, discoverDayFolders } from './backtestCsvUtils';
+import { DEFAULT_ALL_DAYS_DIR } from './backtestCsvUtils';
 const tokenRouter = require('../processes/strategies/tokenRouter');
 const latch = require('../strategy/globalMaxProfitLatch');
 
 const VERBOSE = getFlag('verbose');
 const DEBUG = !!process.env.HL_DEBUG;
-const ALL_DAYS_DIR = getArg('allDays', fs.existsSync('/home/karthikeyan/later/data/backups') ? '/home/karthikeyan/later/data/backups' : '/home/karthikeyan/work/data/backups');
+const ALL_DAYS_DIR = getArg('allDays', DEFAULT_ALL_DAYS_DIR);
 const STATE_FILE = path.join('/tmp', `highlow-backtest-${process.pid}.json`);
 
 // ---- the clock: Date / moment read the tick time ----

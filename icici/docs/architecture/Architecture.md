@@ -34,7 +34,7 @@ Three processes since 2026-10-29 (review decision 2 merged `order` and `strategi
 
 | Process | Entry | Owns |
 |---|---|---|
-| `data` | `src/processes/dataProcess.ts` | The tick feed: the Prism capture's local tick socket (`~/later/data`, `/tmp/prism-ticks.sock`) via `src/prism/CaptureFeed.ts` and `PrismDataStream` (every tick for every broker; ANT and Breeze do orders and order notifications only; `ALERT: no NIFTY tick` after 10 s of silence in 09:15-15:30). Serves ticks, and takes subscribe / unsubscribe / reconnect commands, on `DATA_IPC_SOCKET` (default `/tmp/icici-data.sock`, `DataServer`). **Never restarted automatically** (decision 5): a crash raises an alert and an operator restarts the run outside market hours. Also asks the Prism capture (`~/later/data`) to record each subscribed contract (`data/PrismSubscribe`); its ticks are discarded. |
+| `data` | `src/processes/dataProcess.ts` | The tick feed: the Prism capture's local tick socket (`~/work/data`, `/tmp/prism-ticks.sock`) via `src/prism/CaptureFeed.ts` and `PrismDataStream` (every tick for every broker; ANT and Breeze do orders and order notifications only; `ALERT: no NIFTY tick` after 10 s of silence in 09:15-15:30). Serves ticks, and takes subscribe / unsubscribe / reconnect commands, on `DATA_IPC_SOCKET` (default `/tmp/icici-data.sock`, `DataServer`). **Never restarted automatically** (decision 5): a crash raises an alert and an operator restarts the run outside market hours. Also asks the Prism capture (`~/work/data`) to record each subscribed contract (`data/PrismSubscribe`); its ticks are discarded. |
 | `trading` | `src/processes/tradingProcess.ts` | `order` + `strategies` in one process. Order side (`orderProcess.ts`): the only code that places, cancels and exits broker orders (ANT, Kite, Breeze, Prism executors in `processes/order/`), per-user bookkeeping and P&L, chunked orders, pending limit orders, order-notify streams, `exitMonitor.ts`. Strategy side (`strategiesProcess.ts`): strategy logic (`src/strategy/`), tick routing (`tokenRouter`), candle / stats builders. Strategies call the order side in-process (`OrderClient.useLocalServer`); it still serves `ORDER_IPC_SOCKET` and `STRATEGIES_IPC_SOCKET` for `frontend`. On start it restores open positions from Mongo alone (no broker read, no login) and then every strategy's state (`startupReconcile`, `Strategy.stateLoaded`); a reconcile never places an order (`OrderClient.withNoOrders`). Mongo is kept equal to the brokers by the end-of-day sync (15:45, `settings.eodReconcileTime`) and `npm run sync`. |
 | `frontend` | `src/server.ts` (`dist/server.js`) | Express REST + SSE API, auth, OAuth callbacks, config endpoints, serves the static React bundle from `public/`. Relays to `trading` over its two sockets and takes ticks from `data`. |
 
@@ -159,7 +159,7 @@ global setting a block can override (`util/expirySkip.ts`); an explicit `expiryO
 
 Offline replay of stored ticks. No broker or live process is involved.
 
-**Data:** `~/later/data/backups/<Mon-DD>/csv/{Quote,OptionQuote,Pcr}.csv`. `OptionQuote.csv` carries `tbq`/`tsq` (order-book totals).
+**Data:** `~/work/data/backups/<Mon-DD>/csv/{Quote,OptionQuote,Pcr}.csv`. `OptionQuote.csv` carries `tbq`/`tsq` (order-book totals).
 
 **Tools** (`src/tools/`, run from `dist/` with `MOCK_BROKER=true`). Each drives the real strategy class against a mock OrderClient, except RuleBased:
 

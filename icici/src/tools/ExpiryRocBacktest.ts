@@ -24,11 +24,12 @@ import { settingFor } from '../prism/configVocabulary';
 import Log from '../util/Log';
 import ExpiryRocStrategy from '../strategy/ExpiryRocStrategy';
 import { getArg, getFlag, loadIndexTicks, loadIndexOptionTicks, contractKey, fmtTime, round2, discoverDayFolders } from './backtestCsvUtils';
+import { DEFAULT_ALL_DAYS_DIR } from './backtestCsvUtils';
 const tokenRouter = require('../processes/strategies/tokenRouter');
 const latch = require('../strategy/globalMaxProfitLatch');
 
 const VERBOSE = getFlag('verbose');
-const ALL_DAYS_DIR = getArg('allDays', fs.existsSync('/home/karthikeyan/later/data/backups') ? '/home/karthikeyan/later/data/backups' : '/home/karthikeyan/work/data/backups');
+const ALL_DAYS_DIR = getArg('allDays', DEFAULT_ALL_DAYS_DIR);
 const INDEX = getArg('index', 'SENSEX') === 'NIFTY' ? 'NIFTY' : 'SENSEX';
 const EXCHANGE = INDEX === 'SENSEX' ? 'BFO' : 'NFO';
 const STATE_FILE = path.join('/tmp', `expiryroc-backtest-${process.pid}.json`);

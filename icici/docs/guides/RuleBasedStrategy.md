@@ -149,7 +149,7 @@ Log lines (with `logEnabled: true`):
 
 ## Backtest over the backup days
 
-`npm run backtest:ruleBased` scores RuleBased rules on the recorded days (default `~/later/data/backups/<Mon-DD>/csv`). It is in
+`npm run backtest:ruleBased` scores RuleBased rules on the recorded days (default `~/work/data/backups/<Mon-DD>/csv`). It is in
 `src/tools/RuleBasedBacktest.ts` and `src/tools/ruleBacktest/`.
 
 ```bash
@@ -158,7 +158,7 @@ npm run backtest:ruleBased -- --maxSize 2 --intervals 300,900,1800 --verifyTop 1
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--allDays` | `~/later/data/backups` | Folder of `<Mon-DD>/csv/` day folders |
+| `--allDays` | `~/work/data/backups` | Folder of `<Mon-DD>/csv/` day folders |
 | `--intervals` | `300,900,1800` | Candle lengths in seconds |
 | `--maxSize` | `2` | Largest rule (number of indicators); singles and pairs all-agree, triples and above also majority |
 | `--verifyTop` | `5` | Top rules replayed through the real `RuleBasedStrategy` and compared trade by trade |

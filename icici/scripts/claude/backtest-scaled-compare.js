@@ -29,7 +29,7 @@ entry.isBeforeEntryStart = (fallback) => {
 const surplusSeen = {};
 process.on('exit', () => { if (name === 'ScaledHedged') console.error('surplus checks per day (side: count)', JSON.stringify(surplusSeen)); });
 
-const dataDir = '/home/karthikeyan/later/data/backups';
+const dataDir = require('path').resolve(__dirname, '../../../data/backups');
 if (name === 'ScaledHedged') {
     const ContractSelection = dist('strategy/ContractSelection').default;
     let loaded = '', series = new Map();

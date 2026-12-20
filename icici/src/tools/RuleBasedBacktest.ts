@@ -1,5 +1,5 @@
 /**
- * RuleBasedStrategy backtest over the backup CSV days (default ~/later/data/backups/<Mon-DD>/csv).
+ * RuleBasedStrategy backtest over the backup CSV days (default ../data/backups/<Mon-DD>/csv).
  *
  *   npm run backtest:ruleBased -- [--allDays <dir>] [--intervals 300,900,1800] [--maxSize 2] [--verifyTop 5]
  *                                 [--costPerTrade 0] [--slippagePoints 0] [--maxStrikeDistance 100] [--out <dir>]
@@ -10,7 +10,7 @@
  */
 import * as os from 'os';
 import * as path from 'path';
-import { getArg } from './backtestCsvUtils';
+import { getArg, DEFAULT_ALL_DAYS_DIR } from './backtestCsvUtils';
 import { loadDays, pickContract, DayData } from './ruleBacktest/data';
 import { allIndicatorNames, enumerateRules, exitCells, neighbourIndices, RuleSpec } from './ruleBacktest/grid';
 import { buildIntervalDay, parseAll, ruleIndexes, rulesTrades, ruleDirections, IntervalDay, Trade } from './ruleBacktest/engine';
@@ -21,7 +21,7 @@ import { writeReport } from './ruleBacktest/report';
 async function main(): Promise<void> {
     const startedAt = new Date();
     const t0 = process.hrtime.bigint();
-    const allDays = getArg('allDays', path.join(os.homedir(), 'later', 'data', 'backups'));
+    const allDays = getArg('allDays', DEFAULT_ALL_DAYS_DIR);
     const intervals = getArg('intervals', '300,900,1800').split(',').map((s) => Number(s.trim())).filter((n) => n > 0);
     const maxSize = Number(getArg('maxSize', '2'));
     const verifyTop = Number(getArg('verifyTop', '5'));

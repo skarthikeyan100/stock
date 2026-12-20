@@ -25,6 +25,7 @@ import { Strategy } from '../../strategy/strategy';
 import {
     getArg, getFlag, loadNiftyTicks, loadNiftyOptionTicks, loadPcr, buildContractDirectory, contractKey, fmtTime, round2, discoverDayFolders,
 } from '../backtestCsvUtils';
+import { DEFAULT_ALL_DAYS_DIR } from '../backtestCsvUtils';
 import { StrategyBroker, BrokerRouter, TradeRow } from './mockBroker';
 import Log from '../../util/Log';
 import { installHooks, loadSurplus } from './hooks';
@@ -39,7 +40,7 @@ const SUPPORTED = new Set([
 ]);
 
 const VERBOSE = getFlag('verbose');
-const ALL_DAYS_DIR = getArg('allDays', '/home/karthikeyan/later/data/backups');
+const ALL_DAYS_DIR = getArg('allDays', DEFAULT_ALL_DAYS_DIR);
 // The broker's cap on open cost per strategy: the strategy's own maxInvestment (its config block, per broker), else 200000; --maxInvestment N overrides all.
 const MAX_INVESTMENT_ARG = getArg('maxInvestment', '');
 const ONLY_DAYS = getArg('day', '').split(',').map((d) => d.trim()).filter(Boolean);

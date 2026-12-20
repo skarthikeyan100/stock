@@ -5,7 +5,7 @@
 # Usage: login.sh [--dry-run] [--no-data] [--data-dir DIR] [prism|ant|kite|breeze ...]
 #   --dry-run       fill user id and password only (login.js); nothing submitted, nothing started
 #   --no-data       do not start the data project after the logins
-#   --data-dir DIR  the data project to start (default: ~/later/data)
+#   --data-dir DIR  the data project to start (default: ../data, next to this repo)
 #   brokers         optional subset of the four (default: all four)
 #
 # After a login run that succeeds (exit 0, not a dry run) the data project starts in the background: `npm run server` in DIR, its output in
@@ -16,7 +16,7 @@ set -u
 
 DRY=0
 NODATA=0
-DATA_DIR="$HOME/later/data"
+DATA_DIR="$(dirname "$(readlink -f "$0")")/../../data"   # the data project sits next to this repo (same layout on the server)
 ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in

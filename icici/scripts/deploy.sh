@@ -3,7 +3,7 @@
 # Server deployment script
 # Syncs data folder to remote server
 
-REMOTE_HOST="139.59.4.137"
+REMOTE_HOST="karthik"   # alias in /etc/hosts (162.243.26.136)
 REMOTE_USER="karthik"
 REMOTE_PATH="~/icici"
 LOCAL_SERVER_PATH="/home/karthikeyan/work/icici"

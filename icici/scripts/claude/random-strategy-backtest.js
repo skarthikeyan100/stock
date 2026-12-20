@@ -16,7 +16,7 @@
 // Contract: the nearest expiry at or after the slot time for the chosen strike and side.
 //
 // Usage (repo root): node scripts/claude/random-strategy-backtest.js [baseDir] [--verbose]
-//   baseDir defaults to /home/karthikeyan/later/data/backups; each <Mon-DD>/csv/{Quote,OptionQuote,Pcr}.csv is one day.
+//   baseDir defaults to /home/karthikeyan/work/data/backups; each <Mon-DD>/csv/{Quote,OptionQuote,Pcr}.csv is one day.
 // Read-only: never writes files, never touches Mongo, config.yml or state files.
 
 const fs = require('fs');
@@ -33,7 +33,7 @@ const MONTHS = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8,
 
 const args = process.argv.slice(2);
 const VERBOSE = args.includes('--verbose');
-const BASE = args.find((a) => !a.startsWith('--')) || '/home/karthikeyan/later/data/backups';
+const BASE = args.find((a) => !a.startsWith('--')) || require('path').resolve(__dirname, '../../../data/backups');
 
 // IST wall-clock -> epoch ms on a YYYY-MM-DD day.
 const istMs = (day, hhmm) => Date.parse(`${day}T${hhmm}:00+05:30`);

@@ -12,7 +12,7 @@ const path = require('path');
 const { BacktestSweep } = require('../BacktestSweep');
 
 const REPO = path.resolve(__dirname, '..', '..', '..');
-const BACKUPS = '/home/karthikeyan/later/data/backups';
+const BACKUPS = path.resolve(REPO, '..', 'data', 'backups');
 const WORK = process.env.SWEEP_WORK || path.join(require('os').homedir(), '.cache', 'icici-sweep');
 const RESULTS = process.env.SWEEP_RESULTS || path.join(WORK, 'results.jsonl');
 

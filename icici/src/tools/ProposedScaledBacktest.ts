@@ -19,9 +19,10 @@ import {
     getArg, getFlag, loadNiftyTicks, loadNiftyOptionTicks, buildContractDirectory, contractKey, fmtTime, round2,
     discoverDayFolders, BacktestOrderClient, ContractInfo,
 } from './backtestCsvUtils';
+import { DEFAULT_ALL_DAYS_DIR } from './backtestCsvUtils';
 
 const VERBOSE = getFlag('verbose');
-const ALL_DAYS_DIR = getArg('allDays', '/home/karthikeyan/later/data/backups');
+const ALL_DAYS_DIR = getArg('allDays', DEFAULT_ALL_DAYS_DIR);
 const STATE_FILE = path.join(__dirname, '../../.ProposedScaledStrategy.Backtest.json');
 
 interface PcrRow { at: number; pcr: number }

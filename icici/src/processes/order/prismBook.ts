@@ -3,7 +3,7 @@ import Log from '../../util/Log';
 
 /**
  * Latest best bid / best ask / ltp of the contracts the order process prices for Breeze, fed by the Prism capture's tick socket
- * (~/later/data src/tickServer.ts: newline JSON, {cmd: 'subscribe' | 'subscribeDepth', exchange, token} in, raw Noren ticks out).
+ * (../data (the Prism capture) src/tickServer.ts: newline JSON, {cmd: 'subscribe' | 'subscribeDepth', exchange, token} in, raw Noren ticks out).
  * The order process opens its OWN connection (the data process only forwards requests and throws the ticks away): the book is a plain
  * in-process cache, no IPC to the data process, no polling. Only contracts asked for here are subscribed; the capture replays its latest
  * touchline and depth to the asker at once for a contract it already ticks. Partial 'tf' / 'df' updates are merged into the held state.

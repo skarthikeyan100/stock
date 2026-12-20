@@ -11,7 +11,7 @@
 import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
-import { getArg } from './backtestCsvUtils';
+import { getArg, DEFAULT_ALL_DAYS_DIR } from './backtestCsvUtils';
 import configService from '../prism/ConfigService';
 import { settingFor } from '../prism/configVocabulary';
 import { exitRulesFrom, ExitRule, timeoutFrom } from '../strategy/exitRules';
@@ -73,7 +73,7 @@ const f0 = (n: number) => (Number.isFinite(n) ? Math.round(n).toLocaleString('en
 
 async function main(): Promise<void> {
     const startedAt = new Date();
-    const allDays = getArg('allDays', path.join(os.homedir(), 'later', 'data', 'backups'));
+    const allDays = getArg('allDays', DEFAULT_ALL_DAYS_DIR);
     const costs: Costs = { costPerTrade: Number(getArg('costPerTrade', '0')), slippagePoints: Number(getArg('slippagePoints', '0')) };
     const maxStrikeDistance = Number(getArg('maxStrikeDistance', '100'));
     const userId = getArg('userId', '');

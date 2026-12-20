@@ -20,5 +20,5 @@ for (const thr of [4, 8, 12, 20]) for (const [target, stop] of [[5, 10], [5, 5],
         cli: ['--day', DAY, '--index', 'NIFTY', '--rocSeconds', 60, '--rocThreshold', thr, '--target', target, '--completeStop', stop, '--maxInvestment', 200000],
     });
 }
-const sweep = new BacktestSweep({ repoDir: REPO, backupDir: '/home/karthikeyan/later/data/backups', workDir: WORK, workers: Number(process.env.SWEEP_WORKERS) || 4, dayLabels: [DAY] });
+const sweep = new BacktestSweep({ repoDir: REPO, backupDir: path.resolve(REPO, '..', 'data', 'backups'), workDir: WORK, workers: Number(process.env.SWEEP_WORKERS) || 4, dayLabels: [DAY] });
 sweep.run(jobs, { resultsFile: RESULTS }).then(() => console.log(`results: ${RESULTS}`));

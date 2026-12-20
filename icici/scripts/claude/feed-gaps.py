@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Gaps in one day's ticks: Prism backup CSVs vs the ANT ticks in Mongo (niftyTicks, tickHistory). Read-only.
-Usage: python3 -I scripts/claude/feed-gaps.py YYYY-MM-DD ~/later/data/backups/<Mon-DD>/csv [min gap seconds, default 5]
+Usage: python3 -I scripts/claude/feed-gaps.py YYYY-MM-DD ~/work/data/backups/<Mon-DD>/csv [min gap seconds, default 5]
 ANT data in Mongo is short-lived (tickHistory 36 h TTL), so run on the day or the next morning."""
 import csv, json, re, subprocess, sys, collections, datetime as dt
 
