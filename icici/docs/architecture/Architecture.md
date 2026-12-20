@@ -34,7 +34,7 @@ Three processes since 2026-10-29 (review decision 2 merged `order` and `strategi
 
 | Process | Entry | Owns |
 |---|---|---|
-| `data` | `src/processes/dataProcess.ts` | Broker tick WebSockets (ANT via `AntDataStream`, Breeze via `BreezeDataStream`). Serves ticks, and takes subscribe / unsubscribe / reconnect commands, on `DATA_IPC_SOCKET` (default `/tmp/icici-data.sock`, `DataServer`). **Never restarted automatically** (decision 5): a crash raises an alert and an operator restarts the run outside market hours. |
+| `data` | `src/processes/dataProcess.ts` | The tick feed: the Prism capture's local tick socket (`~/later/data`, `/tmp/prism-ticks.sock`) via `src/prism/CaptureFeed.ts` and `PrismDataStream` (every tick for every broker; ANT and Breeze do orders and order notifications only; `ALERT: no NIFTY tick` after 10 s of silence in 09:15-15:30). Serves ticks, and takes subscribe / unsubscribe / reconnect commands, on `DATA_IPC_SOCKET` (default `/tmp/icici-data.sock`, `DataServer`). **Never restarted automatically** (decision 5): a crash raises an alert and an operator restarts the run outside market hours. Also asks the Prism capture (`~/later/data`) to record each subscribed contract (`data/PrismSubscribe`); its ticks are discarded. |
 | `trading` | `src/processes/tradingProcess.ts` | `order` + `strategies` in one process. Order side (`orderProcess.ts`): the only code that places, cancels and exits broker orders (ANT, Kite, Breeze, Prism executors in `processes/order/`), per-user bookkeeping and P&L, chunked orders, pending limit orders, order-notify streams, `exitMonitor.ts`. Strategy side (`strategiesProcess.ts`): strategy logic (`src/strategy/`), tick routing (`tokenRouter`), candle / stats builders. Strategies call the order side in-process (`OrderClient.useLocalServer`); it still serves `ORDER_IPC_SOCKET` and `STRATEGIES_IPC_SOCKET` for `frontend`. On start it restores open positions from Mongo alone (no broker read, no login) and then every strategy's state (`startupReconcile`, `Strategy.stateLoaded`); a reconcile never places an order (`OrderClient.withNoOrders`). Mongo is kept equal to the brokers by the end-of-day sync (15:45, `settings.eodReconcileTime`) and `npm run sync`. |
 | `frontend` | `src/server.ts` (`dist/server.js`) | Express REST + SSE API, auth, OAuth callbacks, config endpoints, serves the static React bundle from `public/`. Relays to `trading` over its two sockets and takes ticks from `data`. |
 
@@ -53,7 +53,7 @@ Subscriptions are reference-counted twice: per owner inside a process (`DataLink
 
 ## Why they are separate
 
-- **`data` apart from `trading`.** `data` holds the tick WebSockets (including the ANT `createWsSess` session setup). A `trading` restart, which is routine in dev, never drops the feed, and a feed crash never takes order execution with it.
+- **`data` apart from `trading`.** `data` holds the tick feed (the Prism capture socket). A `trading` restart, which is routine in dev, never drops the feed, and a feed crash never takes order execution with it.
 - **`frontend` apart from `trading`.** It holds the Express API, OAuth callbacks, salaries, KYC and OCR, the most change-prone code. A UI or salary bug, or a restart of it, cannot stop trading.
 - **Orders and strategies together.** One startup sequence (preflight, restore from Mongo, then ticks) and plain in-process calls instead of an IPC hop. The old reason for the split, "a strategy restart must not orphan an in-flight order", is now covered by the startup restore (open positions rebuilt from Mongo, then each strategy's no-order `reconcile()`) rather than by a process boundary, so restarting `trading` with open positions still needs care. The restore skips expired contracts and unknown contracts whose stored Buys are all sold; only a contract the master does not know that still has open lots raises an ALERT.
 - **Network quirks are scoped per process.** Kite and ANT allow only IPv4 for order placement; Breeze's registered static IP is the IPv6 address. Forcing IPv4 process-wide broke Breeze (tried 2026-09-25), so `installIpv4OnlyHostOverride()` (`processes/order/kiteDns.ts`) is applied only in `trading` and `data`, only for specific hostnames.
@@ -101,7 +101,7 @@ Where the portal's code runs, so a restart or a hot-restart is predictable:
 | Invites, acceptance, `/owner/*`, `/contractor/*`, `/recommendations`, `/forecast`, statements, the contractor guard | `frontend` (`server.ts`) | Editing these restarts `frontend` only. The guard (`src/contractors/guard.ts`) is an `app.use` before every route and acts only on `role: 'contractor'`. |
 | Forecast engine (`src/forecast/engine.ts`): latest NIFTY, 1-minute candles, the 1-per-second tick store, the future's depth, both filters, scoring every 30 s | `frontend` | It reads the same ticks as the SSE streams (`DataLink.onTick`) and asks `data` for the NIFTY future's depth feed (`subscribeDepth`). Not in `trading`, so a trading restart does not lose it; a `frontend` restart rebuilds the candles from the stored ticks. |
 | Orders | `trading` (order process, the same `manualBuy` as Search & Buy) | No strategy block is involved (the per-contractor `Recommendation-S..`/`Forecast-S..` slot pool was removed 2026-11-16). An approved recommendation, or a Beginner forecast that passed both filters, is placed as a normal user order under the contractor's own user id (their email): `src/contractors/order.ts` -> `manualBuy` a recommendation rests as a limit buy at the recommended price with its target/stop attached on the fill (`order/entryExits.ts`), a forecast buys at once; sized from `forecast.orders.maxInvestment` (`bookkeeping.resolveContractorQuantity`); the admin mirrors contractors like any user. |
-| `data` | additive only | `AntDataStream.onFutTick` also carries `tbq`/`tsq` on the `fut` tick when the depth feed is subscribed. Nothing else reads them. |
+| `data` | additive only | `PrismDataStream.onFutTick` also carries `tbq`/`tsq` on the `fut` tick when the depth feed is subscribed. Nothing else reads them. |
 
 Data flow of a Beginner forecast: `POST /forecast` -> record (write-once) -> both filters -> `decisions` row -> (only if `forecast.orders.enabled`) arm the slot block -> `RecommendationStrategy` places the order. Nothing in the response tells the contractor whether or how it was used. An Advanced recommendation waits as PENDING until the owner approves it on `/console` (persistent pop-up), which arms the slot the same way.
 
@@ -165,7 +165,7 @@ Offline replay of stored ticks. No broker or live process is involved.
 
 | Tool | Strategy |
 |---|---|
-| `SimpleContinuousBacktest`, `DoubledSimpleContinuousBacktest` | same-named strategies |
+| `SimpleContinuousBacktest`, `DoubledOnceSimpleContinuousBacktest` | same-named strategies |
 | `ScaledHedgedBacktest` (and `ProposedScaledBacktest`) | same-named; settings copied from the SimpleContinuous block |
 | `ContinuousStrategyBacktest`, `SupportResistanceStrategyBacktest` | same-named |
 | `HighLowBacktest` | HighLow, one day per run |

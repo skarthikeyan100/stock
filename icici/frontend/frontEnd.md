@@ -137,7 +137,7 @@ Central state for open/closed trades, P&L, and order actions. Connects to `/posi
 | `placeOrder(right)` | `GET /order?index=NIFTY&right=<right>&action=Buy` | Flash trade — server auto-picks strike |
 | `placeContractOrder(contract)` | `GET /order?contract=<contract>&action=Buy` | Specific symbol from typeahead |
 | `squareOff(token, qty)` | `GET /squareoff?token=<token>&qty=<qty>` | Market exit |
-| `setTargetStopLoss(token, tp, sl)` | `POST /settarget` `{ token, targetPoints, stopLossPoints }` | Per-trade TP/SL |
+| `setTargetStopLoss(token, tp, sl)` | `POST /settarget` `{ token, target, completeStop }` | Per-trade TP/SL |
 
 All order calls send `X-User-Id: <user.email>` header.
 
@@ -192,7 +192,7 @@ Admin-only dashboard with two tabs:
 - Loads from `GET /config`, saves via `POST /config`.
 - Sections rendered with `renderConfigField()` helper (number input or boolean toggle):
   - **Global Settings:** `minPrice`, `maxPrice`
-  - **ContinuousStrategy:** enabled, initialQuantity, slDistance, minPremium, allottedCapital, spawnQuantityMode, right, cooldownSeconds, momentumEnabled, momentumTimeoutMs, logEnabled
+  - **ContinuousStrategy:** enabled, initialQuantity, stop, minPremium, allottedCapital, spawnQuantityMode, right, cooldownSeconds, momentumEnabled, momentumTimeoutMs, logEnabled
   - **SentimentStrategy:** enabled, averageThreshold, targetPrice, orderQuantity, sentiment, loopCount
   - **RateOfChangeStrategy:** enabled, rocThresholdPercent, quantity, targetProfitPercent, stopLossPercent, maxHoldTimeMinutes, cooldownSeconds, useWindowMomentum, gapOnlyMode, gapReversalMode, gapReversalThreshold, logEnabled
 

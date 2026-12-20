@@ -32,7 +32,7 @@ for d in data:
                     f"<td></td><td class='n'>{fmt(o['mark']) if o['mark'] is not None else 'n/a'}</td><td>last tick price</td>"
                     f"{num(((o['mark'] or o['entry']) - o['entry']) * o['qty'])}<td></td><td></td></tr>" for o in d['open'])
     cfg = d.get('config') or {}
-    keys = ['initialQuantity', 'maxInvestment', 'target', 'stop', 'completeStop', 'maxProfit', 'maxLoss', 'stepDistances', 'addQuantityMode', 'hedgeStepPoints']
+    keys = ['initialQuantity', 'maxInvestment', 'target', 'stop', 'completeStop', 'maxProfit', 'maxLoss', 'stepDistances', 'addQuantityMode']
     cfgtxt = ', '.join(f'{k}={json.dumps(cfg[k])}' for k in keys if k in cfg)
     sections.append(
         f"<h2>{e(d['userId'])} · {e(d['day'])}</h2><p class='meta'>{e(cfgtxt)}. Max invested {d['maxInvested']:,}. "

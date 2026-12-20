@@ -14,7 +14,7 @@ function ledger(out) { // Continuous / SupportResistance --verbose
     let u = 0; for (const m of open.matchAll(/unrealized=(-?[\d.]+)/g)) u += Number(m[1]);
     return { net: num(/ledger cross-check\):\s+(-?[\d.]+)/, out) + u, trades: num(/closed trades:\s+(\d+)/, out) + num(/open at EOD:\s+(\d+)/, out) };
 }
-function simple(out, _e, day) { // table row of SimpleContinuous / DoubledSimpleContinuous
+function simple(out, _e, day) { // table row of SimpleContinuous / DoubledOnceSimpleContinuous
     const m = new RegExp(`^${day}\\s.*?\\s(\\d+)\\s+(\\d+)\\s+\\d+/\\d+\\s+-?\\d+\\s+-?\\d+\\s+(-?\\d+)\\s+\\d+\\s+(\\d+)\\s+(?:YES|-)\\s*$`, 'm').exec(out);
     if (!m) throw new Error('no table row');
     return { net: Number(m[3]), trades: Number(m[1]), capital: Number(m[4]) };
@@ -27,7 +27,7 @@ function scaled(_o, err) {
 const files = (c) => ['--niftyFile', `${c.csv}/Quote.csv`, '--optionFile', `${c.csv}/OptionQuote.csv`, '--verbose'];
 const TOOLS = {
     SimpleContinuous: { js: 'SimpleContinuousBacktest', args: (c) => ['--allDays', c.one], parse: simple },
-    DoubledSimpleContinuous: { js: 'DoubledSimpleContinuousBacktest', args: (c) => ['--allDays', c.one], parse: simple },
+    DoubledOnceSimpleContinuous: { js: 'DoubledOnceSimpleContinuousBacktest', args: (c) => ['--allDays', c.one], parse: simple },
     ScaledHedged: { js: 'ScaledHedgedBacktest', args: (c) => ['--allDays', c.one, '--out', `${c.out}.html`], parse: scaled },
     Continuous: { js: 'ContinuousStrategyBacktest', args: files, parse: ledger },
     SupportResistance: { js: 'SupportResistanceStrategyBacktest', args: files, parse: ledger },

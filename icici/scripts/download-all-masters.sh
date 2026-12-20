@@ -86,7 +86,8 @@ if curl -sf "https://directlink.icicidirect.com/NewSecurityMaster/SecurityMaster
     # Unzip into a temp dir and validate BEFORE touching the live files.
     TMP_BREEZE="$(mktemp -d)"
     if unzip -o "$TMP_ZIP" -d "$TMP_BREEZE" >/dev/null && ls "$TMP_BREEZE"/*.txt >/dev/null 2>&1 \
-        && [ -z "$(find "$TMP_BREEZE" -name '*.txt' -size -1k)" ]; then
+        && [ -z "$(find "$TMP_BREEZE" -name '*.txt' -size -1k)" ] \
+        && node "$REPO_ROOT/dist/util/trimMaster.js" "$TMP_BREEZE"; then
         for f in "$BREEZE_DIR"/*.txt; do
             [ -f "$f" ] && backup "$f"
         done

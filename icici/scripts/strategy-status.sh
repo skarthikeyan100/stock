@@ -7,6 +7,8 @@
 # Which strategies: ONLY those enabled in config.yml (expanded per broker the way the platform names instances: <userId>, <userId>-ANT,
 # <userId>-Breeze), shown with zeros until they trade, so a newly enabled strategy appears with no change here. Trades of a disabled
 # strategy are left out of every table (user's rule, 2026-11-13); the by-broker table is filtered the same way (?match=).
+# `traded` (the `a` key of `npm run status`) drops that filter: every strategy with a trade in the scope is listed, enabled or not, and counts in
+# every table; enabled ones keep their zero rows. The date scope is unchanged (`all` is what widens it).
 # The frontend users listed on the FrontendStrategy block (config.yml) count as one strategy: their trades show as the `FrontendStrategy` row in
 # every table (with a zero row before they trade). Other real users stay out.
 # If config.yml cannot be read, a WARNING says the enabled-strategy filter could not be applied: every strategy with trades is listed, disabled
@@ -26,32 +28,37 @@
 # ?closed=1 for the closed rows). The admin email also carries the mirrored shares of other users buys (settings.mirrorPercentage); a trade row
 # does not record that, so admin rows are not marked. The strategy tables are not printed in this mode; `all` works the same way.
 # `net` prints today's P&L from the brokers' OWN books (kite, ant, prism, breeze), so orders placed outside the platform (manual) count too. This is the one exception to the manual-orders-are-ignored rule.
-# Output is ONE number and nothing else (user's rule 2026-11-26): the net, realized + unrealized summed over the brokers (2 decimals). Each broker uses its OWN convention: kite, ant, prism the DAY-AVERAGE (realized = sold qty x (avg sell - avg buy), unrealized = open qty x (ltp - avg of the open side)), not FIFO); breeze reports the average of its still-open lots, so it is FIFO per contract from its trade book. Kite derives the split from its buy/sell value fields (it reports every pnl as unrealised), ant and prism use their own realized/unrealized fields, breeze (no P&L reported) is derived from its trade book. A proof per broker (total = the broker's own pnl / MtoM / amounts, breeze net quantity and FIFO open-lot average = its positions) or a carried-over contract leaves that broker out and the same line then ends with `(EXCLUDES <broker> (<why>), ...)`. If no broker gives a figure the one line is `ERROR: ...` instead. `net all` is accepted and prints the same.
+# Output is ONE number and nothing else (user's rule 2026-11-26): the net, realized + unrealized summed over the brokers (2 decimals). Each broker uses its OWN convention: kite, ant, prism the DAY-AVERAGE (realized = sold qty x (avg sell - avg buy), unrealized = open qty x (ltp - avg of the open side)), not FIFO); breeze reports the average of its still-open lots, so it is FIFO per contract from its trade book (the last 7 days, so a lot carried from an earlier day is closed against its own buy price; only today's closes are realized). A carried-over lot counts from its BUY price (entry cost) on every broker, so the earlier days' move is included: ant and prism value it at the previous close, so it is rebased to ant overnightPrice / prism upldprc. A contract Kite carried from an earlier day is taken from its NET row (Kite's own pnl, from the entry cost, so it includes the earlier days' move). Kite derives the split from its buy/sell value fields (it reports every pnl as unrealised), ant and prism use their own realized/unrealized fields, breeze (no P&L reported) is derived from its trade book. A proof per broker (total = the broker's own pnl / MtoM / amounts, breeze net quantity and FIFO open-lot average = its positions), or a carried-over contract on ant / prism with no entry cost, leaves that broker out and the same line then ends with `(EXCLUDES <broker> (<why>), ...)`. If no broker gives a figure the one line is `ERROR: ...` instead. `net all` is accepted and prints the same.
 # Paper is left out by the BROKER of each trade / position, never by a strategy's current config: a real trade of a strategy that is on paper now stays
 # in BY STRATEGY and BY BROKER (their TOTALs agree), a paper trade never shows, and a paper-only strategy with no real trade has no row.
 # `reconcile` is the same-day proof that the platform's books agree with the brokers' fills: per broker and per contract, sell value - buy value of the platform's
 # own fills plus the cost of its open lots (from each broker's trade book, /strategyPnl?detail=1) against the platform's closedTrades realized (/strategyPnl?closed=1),
 # listing every contract that differs by more than 1.5 rupees x lots with the likely cause (a fill with no raw Trade doc, an order-id collision with another broker,
 # a Sell with no closedTrades row, a duplicated or mis-priced booking). A pairing difference is not a gap; the user's manual orders are left out except what the
-# platform booked from them. Read-only (dist/tools/reconcileRealized.js; the platform's own 15:45 sync logs the same gaps as `realizedGap` ALERT lines).
-# Usage: scripts/strategy-status.sh [net|users|reconcile] [all] [port]
+# platform booked from them. A contract traded on an earlier day is compared over its whole life (all its closedTrades rows against all the book's days) when the
+# broker's book still lists every one of its fills, else it is named as NOT checked. Read-only (dist/tools/reconcileRealized.js; the platform's own 15:45 sync logs the same gaps as `realizedGap` ALERT lines).
+# Usage: scripts/strategy-status.sh [net|users|reconcile] [all] [traded] [port]
 #   e.g.  scripts/strategy-status.sh   |  scripts/strategy-status.sh all 3000  |  scripts/strategy-status.sh 3000  |  scripts/strategy-status.sh users  |  scripts/strategy-status.sh users all
 OPENED=today
 USERS=0
 NET=0
+TRADED=0
 ARGS=()
 for a in "$@"; do if [ "$a" = "reconcile" ]; then RECONCILE=1; fi; done
-for a in "$@"; do if [ "$a" = "all" ]; then OPENED=all; elif [ "$a" = "reconcile" ]; then :; elif [ "$a" = "users" ]; then USERS=1; elif [ "$a" = "net" ]; then NET=1; else ARGS+=("$a"); fi; done
+for a in "$@"; do if [ "$a" = "all" ]; then OPENED=all; elif [ "$a" = "reconcile" ]; then :; elif [ "$a" = "users" ]; then USERS=1; elif [ "$a" = "net" ]; then NET=1; elif [ "$a" = "traded" ]; then TRADED=1; else ARGS+=("$a"); fi; done
 PORT="${ARGS[0]:-3000}"
+if [ "$1" = "reset" ]; then PORT="${2:-3000}" exec node "$(dirname "$0")/claude/status-since-reset.js"; fi
 for a in "$@"; do if [ "$a" = "list" ]; then
   cat <<'LIST'
 status             3 tables (BY STRATEGY, BY BROKER, UNREALIZED BY BROKER AND STRATEGY): trades opened today, enabled strategies and FrontendStrategy (its listed users) only
 status all         the same 3 tables, also trades opened on an earlier day and closed today or still open; includes disabled strategies
+status traded      the same 3 tables, trades opened today of every strategy that traded, enabled or not (in `npm run status`: key a = this, key d = enabled only)
 status users       the real users (emails) who trade from the frontend: BY USER, BY BROKER, OPEN POSITIONS, closed TRADES (opened today)
 status users all   the same, also earlier-day trades
 status net         one number: today's net P&L from the brokers' own books (proof-checked), manual orders included; names any broker it excludes
 status reconcile   per broker and contract: the platform fills' cash + open cost against the platform's closedTrades (manual orders left out), every contract that differs (> 1.5 rupees x lots) with the likely cause
 status paper       paper-broker strategies (GammaBurst, HighLow on paper): config, paper positions and trades, log lines
+status reset       closed trades bought after each strategy's last reset today, with a total
 status list        this list
 LIST
   exit 0
@@ -63,18 +70,29 @@ if [ "$NET" = 1 ]; then
   # `status net` (user's rule 2026-11-20: the brokers' OWN books, so manual / non-platform orders count too; 2026-11-25: realized, unrealized and total
   # must equal what each broker itself reports, rupee for rupee, 2 decimals). Per broker (kite/ant/prism use the broker's DAY-AVERAGE convention: realized =
   # sold qty * (average sell - average buy), unrealized = open qty * (ltp - average of the open side); NOT FIFO; verified 2026-11-25: ANT and Prism netAveragePrice = day buy average and their realized equals the day-average figure, not FIFO; Breeze below is FIFO)::
-  #   kite   = positions.day (today's trades only; `net` adds nothing for a contract traded today and would also carry earlier-day lots). Kite labels
-  #            every pnl "unrealised" (realised is always 0), so the split is derived from its own buy/sell value and quantity fields with that convention.
+  #   kite   = positions.day (today's trades only), EXCEPT a contract whose positions.net row has overnight_quantity != 0: its NET row is used (Kite's own
+  #            pnl, from the entry cost). The DAY row always shows overnight_quantity 0 and books the sale of a carried lot as a short with no cost
+  #            (verified 2026-12-14). Kite labels every pnl "unrealised" (realised is always 0), so the split is derived from its own buy/sell value and
+  #            quantity fields with that convention; a carried row whose split cannot be derived is counted whole (its pnl) as unrealized.
   #   ant    = realizedPnl / unrealizedPnl of its positions (its own fields); proof MtoM = realized + unrealized.
   #   prism  = rpnl / urmtom of its positions (its own fields); proof (totsellamt - totbuyamt + netqty*lp) = rpnl + urmtom.
-  #   breeze = reports no P&L (positions pnl is null), so derived from today's trade book with FIFO per contract (its position average_price is the average of the open lots,
-  #            verified 2026-11-25; the book lists newest first); proof: net quantity and FIFO open-lot average (0.05) per open contract equal the positions. No broker figure exists to compare the money with.
-  # Any proof that fails, a carried-over contract (earlier-day quantity) or an unreadable book leaves that broker out (named with the reason after the number), never a different number.
+  #            ant / prism CARRIED lots (user's rule 2026-12-14: counted from the buy price, like kite and breeze): their own figures value them at the
+  #            previous close (verified 2026-12-14: ant MtoM = daySellValue - dayBuyValue + netQty*ltp - overnightQty*previousDayClose; prism
+  #            cfbuyavgprc = previous close), so the row is rebased to the entry cost (ant overnightPrice, prism upldprc) and split with the day-average
+  #            convention; a row without that price, or failing that proof, leaves the broker out.
+  #   breeze = reports no P&L (positions pnl is null), so derived from its trade book (last 7 days) with FIFO per contract, counting today's closes and the open lots
+  #            (its position average_price is the average of the open lots, verified 2026-11-25; the book lists newest first within a day and exchange);
+  #            proof: net quantity and FIFO open-lot average (0.05) per contract equal the positions, so a lot opened before the book starts fails it.
+  #            No broker figure exists to compare the money with.
+  # Any proof that fails, a carried-over contract on ant / prism without an entry cost or an unreadable book leaves that broker out (named with the reason after the number), never a different number.
   # Output: the number only, no table and no users row.
   K="$(curl -s -m20 "localhost:$PORT/broker/kite/positions")"; A="$(curl -s -m20 "localhost:$PORT/broker/ant/positions")"
   P="$(curl -s -m20 "localhost:$PORT/broker/prism/positions")"; B="$(curl -s -m20 "localhost:$PORT/broker/breeze/positions")"
   BT="$(curl -s -m20 "localhost:$PORT/broker/breeze/trades")"
-  K="$K" A="$A" P="$P" B="$B" BT="$BT" node -e '
+  # payloads go through private temp files (an env string is capped near 128 KB; the Breeze trade book exceeds it)
+  NETDIR="$(mktemp -d)"; trap 'rm -rf "$NETDIR"' EXIT
+  printf '%s' "$K" >"$NETDIR/K"; printf '%s' "$A" >"$NETDIR/A"; printf '%s' "$P" >"$NETDIR/P"; printf '%s' "$B" >"$NETDIR/B"; printf '%s' "$BT" >"$NETDIR/BT"
+  NETDIR="$NETDIR" node -e '
 process.on("uncaughtException",e=>{console.log("ERROR: net not computed: "+e.message);process.exit(1)});
 const parse=s=>{try{return JSON.parse(s)}catch{return null}};
 const num=v=>{const n=parseFloat(v);return Number.isFinite(n)?n:0};
@@ -89,43 +107,70 @@ const split=(bq,bv,sq,sv,q,last)=>{
   const as=sq>0?sv/sq:0;return {r:bq>0?bq*as-bv:0,u:-q*(as-last)};
 };
 const kite=()=>{
-  const k=parse(process.env.K);
-  if(!(k&&k.success&&k.positions&&Array.isArray(k.positions.day)))return {name:"kite",err:"positions unavailable"};
+  const k=parse(require("fs").readFileSync(process.env.NETDIR+"/K","utf8"));
+  if(!(k&&k.success&&k.positions&&Array.isArray(k.positions.day)&&Array.isArray(k.positions.net)))return {name:"kite",err:"positions unavailable"};
+  // A contract carried from an earlier day shows that only on its NET row (the DAY row always says overnight_quantity 0): use the NET row for it.
+  const id=p=>[p.exchange,p.tradingsymbol,p.product].join("|");
+  const carried=new Map(k.positions.net.filter(p=>num(p.overnight_quantity)!==0).map(p=>[id(p),p]));
   let r=0,u=0,tot=0;
-  for(const p of k.positions.day){
+  for(const p of [...k.positions.day.filter(p=>!carried.has(id(p))),...carried.values()]){
     if(!has(p.pnl)||!has(p.buy_value)||!has(p.sell_value)||!has(p.quantity)||!has(p.last_price))return {name:"kite",err:"a position row is unreadable ("+p.tradingsymbol+")"};
-    if(num(p.overnight_quantity)!==0)return {name:"kite",err:"carried-over contract "+p.tradingsymbol+" (earlier-day quantity): realized/unrealized split not derivable from the day row"};
-    const m=num(p.multiplier)||1,s=split(num(p.buy_quantity),num(p.buy_value),num(p.sell_quantity),num(p.sell_value),num(p.quantity),num(p.last_price)*m);
-    if(Math.abs(s.r+s.u-num(p.pnl))>TOL)return {name:"kite",err:"proof failed on "+p.tradingsymbol+": realized+unrealized "+(s.r+s.u).toFixed(2)+" != Kite pnl "+num(p.pnl).toFixed(2)};
-    r+=s.r;u+=s.u;tot+=num(p.pnl);
+    const m=num(p.multiplier)||1,q=num(p.quantity),s=split(num(p.buy_quantity),num(p.buy_value),num(p.sell_quantity),num(p.sell_value),q,num(p.last_price)*m);
+    const proven=Math.abs(s.r+s.u-num(p.pnl))<=TOL;
+    if(carried.has(id(p))){
+      // Kite\u0027s own pnl is the figure; it is split only when the open side\u0027s quantity covers the remainder and the split adds up to it.
+      if(q===0)r+=num(p.pnl);
+      else if(proven&&num(q>0?p.buy_quantity:p.sell_quantity)>=Math.abs(q)){r+=s.r;u+=s.u}
+      else u+=num(p.pnl);
+    }else{
+      if(!proven)return {name:"kite",err:"proof failed on "+p.tradingsymbol+": realized+unrealized "+(s.r+s.u).toFixed(2)+" != Kite pnl "+num(p.pnl).toFixed(2)};
+      r+=s.r;u+=s.u;
+    }
+    tot+=num(p.pnl);
   }
   if(Math.abs(r+u-tot)>TOL)return {name:"kite",err:"proof failed: total "+(r+u).toFixed(2)+" != sum of Kite pnl "+tot.toFixed(2)};
   return {name:"kite",r,u};
 };
 const ant=()=>{
-  const a=parse(process.env.A);
+  const a=parse(require("fs").readFileSync(process.env.NETDIR+"/A","utf8"));
   if(!(a&&a.success===true&&Array.isArray(a.positions)))return {name:"ant",err:"positions unavailable"};
   let r=0,u=0,tot=0;
   for(const p of a.positions){
     if(!has(p.realizedPnl)||!has(p.unrealizedPnl)||!has(p.MtoM))return {name:"ant",err:"a position row is unreadable ("+p.tradingSymbol+")"};
-    if(num(p.overnightQuantity)!==0)return {name:"ant",err:"carried-over contract "+p.tradingSymbol+" (earlier-day quantity)"};
     if(Math.abs(num(p.realizedPnl)+num(p.unrealizedPnl)-num(p.MtoM))>TOL)return {name:"ant",err:"proof failed on "+p.tradingSymbol+": realized+unrealized != MtoM"};
-    r+=num(p.realizedPnl);u+=num(p.unrealizedPnl);tot+=num(p.MtoM);
+    const on=num(p.overnightQuantity);
+    if(on===0){r+=num(p.realizedPnl);u+=num(p.unrealizedPnl);tot+=num(p.MtoM);continue}
+    // carried: MtoM values the lot at the previous close; rebase it to overnightPrice (the entry cost)
+    if(!(num(p.overnightPrice)>0)||!(num(p.previousDayClose)>0)||!has(p.dayBuyValue)||!has(p.daySellValue)||!has(p.netQuantity)||!has(p.ltp))return {name:"ant",err:"no entry cost for carried-over contract "+p.tradingSymbol};
+    const m=num(p.multiplier)||1,q=num(p.netQuantity),last=num(p.ltp)*m,db=num(p.dayBuyValue),ds=num(p.daySellValue);
+    if(Math.abs(ds-db+q*last-on*num(p.previousDayClose)*m-num(p.MtoM))>1)return {name:"ant",err:"proof failed on carried-over "+p.tradingSymbol+": MtoM is not measured from the previous close"};
+    const cost=Math.abs(on)*num(p.overnightPrice)*m;
+    const s=split(num(p.dayBuyQuantity)+Math.max(on,0),db+(on>0?cost:0),num(p.daySellQuantity)+Math.max(-on,0),ds+(on<0?cost:0),q,last);
+    const t=num(p.MtoM)+on*(num(p.previousDayClose)-num(p.overnightPrice))*m;
+    if(Math.abs(s.r+s.u-t)>1)return {name:"ant",err:"proof failed on carried-over "+p.tradingSymbol+": day quantities do not add up to the net quantity"};
+    r+=s.r;u+=s.u;tot+=s.r+s.u;
   }
   if(Math.abs(r+u-tot)>TOL)return {name:"ant",err:"proof failed: total != sum of MtoM"};
   return {name:"ant",r,u};
 };
 const prism=()=>{
-  const p=parse(process.env.P);
+  const p=parse(require("fs").readFileSync(process.env.NETDIR+"/P","utf8"));
   if(!(p&&p.success&&Array.isArray(p.positions)))return {name:"prism",err:"positions unavailable"};
   let r=0,u=0;
   for(const x of p.positions){
     if(!has(x.rpnl)||!has(x.urmtom)||!has(x.totbuyamt)||!has(x.totsellamt)||!has(x.netqty)||!has(x.lp))return {name:"prism",err:"a position row is unreadable ("+x.tsym+")"};
-    if(num(x.cfbuyqty)!==0||num(x.cfsellqty)!==0)return {name:"prism",err:"carried-over contract "+x.tsym+" (earlier-day quantity)"};
     const t=(num(x.totsellamt)-num(x.totbuyamt)+num(x.netqty)*num(x.lp))*(num(x.mult)||1)*(num(x.prcftr)||1);
     // Prism rounds each row to paise but computes rpnl and urmtom from the unrounded averages: allow 1 rupee per row
     if(Math.abs(num(x.rpnl)+num(x.urmtom)-t)>1)return {name:"prism",err:"proof failed on "+x.tsym+": rpnl+urmtom "+(num(x.rpnl)+num(x.urmtom)).toFixed(2)+" != sell-buy+net*ltp "+t.toFixed(2)};
-    r+=num(x.rpnl);u+=num(x.urmtom);
+    const cb=num(x.cfbuyqty),cs=num(x.cfsellqty);
+    if(cb===0&&cs===0){r+=num(x.rpnl);u+=num(x.urmtom);continue}
+    // carried: cfbuyamt / cfsellamt value the lot at the previous close; rebase it to upldprc (the entry cost)
+    const e=num(x.upldprc),m=(num(x.mult)||1)*(num(x.prcftr)||1);
+    if((cb!==0&&cs!==0)||!(e>0)||!has(x.cfbuyamt)||!has(x.cfsellamt)||!has(x.daybuyqty)||!has(x.daysellqty))return {name:"prism",err:"no entry cost for carried-over contract "+x.tsym};
+    const s=split(num(x.daybuyqty)+cb,num(x.totbuyamt)-num(x.cfbuyamt)+cb*e,num(x.daysellqty)+cs,num(x.totsellamt)-num(x.cfsellamt)+cs*e,num(x.netqty),num(x.lp));
+    const adj=(num(x.cfbuyamt)-cb*e+cs*e-num(x.cfsellamt))*m;
+    if(Math.abs((s.r+s.u)*m-(t+adj))>1)return {name:"prism",err:"proof failed on carried-over "+x.tsym+": day quantities do not add up to the net quantity"};
+    r+=s.r*m;u+=s.u*m;
   }
   return {name:"prism",r,u};
 };
@@ -133,23 +178,23 @@ const MON=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","De
 const ist=new Date(Date.now()+330*60000);
 const today=String(ist.getUTCDate()).padStart(2,"0")+"-"+MON[ist.getUTCMonth()]+"-"+ist.getUTCFullYear();
 const breeze=()=>{
-  const bt=parse(process.env.BT),b=parse(process.env.B);
+  const bt=parse(require("fs").readFileSync(process.env.NETDIR+"/BT","utf8")),b=parse(require("fs").readFileSync(process.env.NETDIR+"/B","utf8"));
   if(!(bt&&bt.success===true&&Array.isArray(bt.trades)))return {name:"breeze",err:"trade book unavailable"};
   if(!(b&&b.success===true&&Array.isArray(b.positions)))return {name:"breeze",err:"positions unavailable"};
   const key=t=>[t.expiry_date,num(t.strike_price),t.right].join("|");
-  const rows=bt.trades;
-  if(rows.length>=100&&rows[rows.length-1].trade_date===today)return {name:"breeze",err:"trade book is capped at 100 rows and today alone fills it"};
-  // FIFO per contract (Breeze reports its position average as the average of the lots still OPEN, verified 2026-11-25). The book lists newest first,
-  // so today'"'"'s rows are walked in reverse (oldest first). A lot is signed (+ long, - short); an opposite fill consumes the oldest open lots first.
+  // FIFO per contract (Breeze reports its position average as the average of the lots still OPEN, verified 2026-11-25) over the WHOLE book (7 days), so a
+  // lot bought on an earlier day and sold today is closed against its own buy price; only closes made today are realized. The book lists newest first
+  // (NFO then BFO), so the rows are reversed and then ordered by day (stable: the order within a day is kept). A lot is signed (+ long, - short).
   const c=new Map();
-  for(const t of rows.filter(t=>t.trade_date===today).reverse()){
+  for(const t of bt.trades.slice().reverse().sort((a,b)=>Date.parse(a.trade_date)-Date.parse(b.trade_date))){
     const q=num(t.quantity),px=num(t.average_cost);
-    if(!(q>0)||!(px>0)||(t.action!=="Buy"&&t.action!=="Sell"))return {name:"breeze",err:"trade book has an unreadable row"};
-    const k=key(t);if(!c.has(k))c.set(k,{lots:[],r:0});const x=c.get(k);
+    if(!(q>0)||!(px>0)||!Number.isFinite(Date.parse(t.trade_date))||(t.action!=="Buy"&&t.action!=="Sell"))return {name:"breeze",err:"trade book has an unreadable row"};
+    const k=key(t);if(!c.has(k))c.set(k,{lots:[],r:0,today:false,expiry:t.expiry_date});const x=c.get(k);
+    const now=t.trade_date===today;if(now)x.today=true;
     let left=q;const sgn=t.action==="Buy"?1:-1;
     while(left>0&&x.lots.length&&Math.sign(x.lots[0].q)===-sgn){
       const l=x.lots[0],n=Math.min(left,Math.abs(l.q));
-      x.r+=n*(l.q>0?px-l.px:l.px-px); // long lot closed by a sell, short lot closed by a buy
+      if(now)x.r+=n*(l.q>0?px-l.px:l.px-px); // long lot closed by a sell, short lot closed by a buy
       l.q-=Math.sign(l.q)*n;left-=n;if(l.q===0)x.lots.shift();
     }
     if(left>0)x.lots.push({q:sgn*left,px});
@@ -159,6 +204,8 @@ const breeze=()=>{
   let r=0,u=0;
   for(const [k,x] of c){
     const q=sum(x.lots,l=>l.q),p=pos.get(k);
+    // skipped: closed on an earlier day, or left open by the book on a contract already expired (settled, no position)
+    if(!x.today&&!p&&(q===0||Date.parse(x.expiry)<Date.parse(today)))continue;
     if(q!==0&&(!p||p.q!==q))return {name:"breeze",err:"proof failed: trade book net quantity "+q+" != positions for "+k};
     if(q===0&&p)return {name:"breeze",err:"proof failed: positions hold "+k+" the trade book has closed"};
     r+=x.r;
@@ -169,7 +216,7 @@ const breeze=()=>{
       u+=sum(x.lots,l=>l.q*(p.ltp-l.px));
     }
   }
-  for(const k of pos.keys())if(!c.has(k))return {name:"breeze",err:"carried-over contract "+k+" (no trade today)"};
+  for(const k of pos.keys())if(!c.has(k))return {name:"breeze",err:"carried-over contract "+k+" (opened before the trade book starts)"};
   return {name:"breeze",r,u};
 };
 const brokers=[kite(),ant(),prism(),breeze()];
@@ -253,7 +300,7 @@ DETAIL="$(curl -s -m20 "localhost:$PORT/strategyPnl?detail=1&opened=$OPENED")"
 CLOSED_ALL="$(curl -s -m10 "localhost:$PORT/strategyPnl?closed=1&opened=$OPENED")"
 ROOT="$(dirname "$(readlink -f "$0")")/.."
 LOG="$(dirname "$(readlink -f "$0")")/../logs/orchestrator-$(TZ=Asia/Kolkata date +%F).log"
-OPENED="$OPENED" PORT="$PORT" BY_STRATEGY="$BY_STRATEGY" DETAIL="$DETAIL" CLOSED_ALL="$CLOSED_ALL" LOG="$LOG" ROOT="$ROOT" node -e '
+OPENED="$OPENED" TRADED="$TRADED" PORT="$PORT" BY_STRATEGY="$BY_STRATEGY" DETAIL="$DETAIL" CLOSED_ALL="$CLOSED_ALL" LOG="$LOG" ROOT="$ROOT" node -e '
 const f=n=>(n>=0?"+":"")+n.toFixed(2);
 // config.yml: the enabled strategy blocks, and the frontend users listed on the FrontendStrategy block, whose trades are shown as ONE strategy.
 const FRONTEND="FrontendStrategy";
@@ -326,8 +373,8 @@ try{
 // (rule of 2026-11-17). Neither shows the real users (their rows contain an @ sign), also when config.yml cannot be read.
 const allMode=process.env.OPENED==="all";
 const isUserName=n=>n.includes("@");
-// everyStrategy: no enabled filter (`all`, or config.yml unreadable): every non-user strategy.
-const everyStrategy=allMode||!enabledNames;
+// everyStrategy: no enabled filter (`all`, `traded`, or config.yml unreadable): every non-user strategy.
+const everyStrategy=allMode||process.env.TRADED==="1"||!enabledNames;
 // The open positions every table must be built from: the same strategies as BY STRATEGY.
 const keepDetail=s=>everyStrategy?!isUserName(s):enabledNames.has(s);
 const tableDetail=detailSnap?detailSnap.filter(d=>keepDetail(d.strategy)):null;
@@ -338,10 +385,10 @@ for(const name of zeroNames)if(!have.has(name))byStrategy.push({strategy:name,re
 byStrategy.sort((a,b)=>a.strategy.localeCompare(b.strategy));
 // No row at all: say only what is known. Plain status hides disabled strategies, so it must not claim there were no trades at all.
 if(!byStrategy.length){
-  const none=allMode?"no real strategy trade (closed or still open)":(enabledNames?"no real trade opened today by an enabled strategy":"no real strategy trade opened today");
+  const none=allMode?"no real strategy trade (closed or still open)":(!everyStrategy?"no real trade opened today by an enabled strategy":"no real strategy trade opened today");
   if(!enabledNames)console.log(none+"; which strategies are enabled is unknown");
   else if(enabledNames.size)console.log("only paper strategies are enabled (see `status paper`); "+none);
-  else console.log("no strategy enabled; "+none+(allMode?"":" (`status all` also lists disabled strategies)"));
+  else console.log("no strategy enabled; "+none+(everyStrategy?"":" (`status all` also lists disabled strategies)"));
   process.exit(0);
 }
 console.log(process.env.OPENED==="all"?"(all trades: also those opened on an earlier day)":"(trades opened today only; `all` adds earlier-day trades closed or still open today)");
@@ -412,10 +459,10 @@ const restText=(r,orders,protectedBy)=>{
   const key=r.user+"|"+r.broker+"|"+r.tsym;
   const mine=orders?orders.filter(o=>o.key===key):[];
   if(mine.length){
-    const byPrice=new Map();
-    for(const o of mine){const p=o.price===null?"?":o.price.toFixed(2);byPrice.set(p,(byPrice.get(p)||0)+o.qty)}
-    if(byPrice.size===1&&[...byPrice.values()][0]===r.quantity)return [...byPrice.keys()][0];
-    return [...byPrice].map(([p,q])=>p+" x"+q).join(", ");
+    // One figure: the quantity-weighted average of the resting sell prices (unpriced sells are left out).
+    let pq=0,q=0;
+    for(const o of mine)if(o.price!==null){pq+=o.price*o.qty;q+=o.qty}
+    return q?(pq/q).toFixed(2):"?";
   }
   const g=protectedBy.get(key);
   if(g)return g.p.toFixed(2)+" ("+g.via+")";

@@ -105,21 +105,23 @@ kite_token=$(token_status kite positions)
 breeze_token=$(token_status breeze trades)
 prism_token=$(token_status prism positions)
 
-ant_ws=$(ws_status "\[AntDataStream\] Connected and streaming" '\[AntDataStream\].*(Disconnected|onerror|onclose|Connect failed|WebSocket closed)|\[AntWS\].*(Disconnected|closed)|\[data\] Initial ant connect failed')
-# The connect line only says when the socket last CONNECTED: during market hours also require a recent NIFTY-future heartbeat
-# ([VWAP-FEED], logged every 60 s while ticks flow) so a feed that is down or silent shows as FAIL (2026-11-13: a failed connect at
-# restart left no ticks for 26 min while this still printed the old connect time).
-ant_live=$(feed_liveness)
-case "$ant_ws" in OK*) [ -n "$ant_live" ] && ant_ws="$ant_live";; esac
-breeze_ws=$(ws_status "\[BreezeDataStream\] Connected and streaming" '\[BreezeDataStream\].*(disconnected|connect_error)' '\[BreezeDataStream\] socket connected')
+# Ticks (every broker's) come from the Prism capture's local socket through the data process's PrismDataStream; ANT and Breeze do orders and
+# order notifications only, so they have no market-data WebSocket to check. The Prism row reports the stream: its last connect line must not be
+# followed by a close / failed connect, and during market hours a recent NIFTY-future heartbeat ([VWAP-FEED], every 60 s while ticks flow)
+# must exist (2026-11-13: a failed connect at restart left no ticks for 26 min while the old connect time was still printed).
+ant_ws="N/A (orders only; ticks come from the Prism capture)"
+breeze_ws="N/A (orders only; ticks come from the Prism capture)"
 kite_ws="N/A (no live tick stream for this broker)"
-prism_ws="N/A (fills subscribe on the ANT feed)"
+prism_ws=$(ws_status "\[PrismDataStream\] Connected and streaming" '\[PrismDataStream\].*(Capture socket closed|Connect failed)|\[data\] Initial ant connect failed')
+prism_live=$(feed_liveness)
+case "$prism_ws" in OK*) [ -n "$prism_live" ] && prism_ws="$prism_live";; esac
+if [ ! -S "${TICK_SOCKET:-/tmp/prism-ticks.sock}" ]; then prism_ws="FAIL (capture socket ${TICK_SOCKET:-/tmp/prism-ticks.sock} missing: start ~/later/data)"; fi
 
 # The status helpers above run in $(...) subshells, so their `fail` increments
 # never reach this shell. Count failures from the computed values instead.
 fail=0
 for status in "$ant_session" "$kite_session" "$breeze_session" "$prism_session" \
-              "$ant_token" "$kite_token" "$breeze_token" "$prism_token" "$ant_ws" "$breeze_ws"; do
+              "$ant_token" "$kite_token" "$breeze_token" "$prism_token" "$prism_ws"; do
     case "$status" in FAIL*) fail=$((fail+1));; esac
 done
 

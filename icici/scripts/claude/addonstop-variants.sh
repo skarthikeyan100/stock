@@ -24,6 +24,7 @@ for (const s of c.strategies) {
 fs.writeFileSync(process.argv[1], dump(c));
 ' "$TMP/config.yml"
 
+NOLATCH="maxProfit=1000000000"
 COMBO="maxLegsPerContract=2 readdCooldownMinutes=10 completeStop=25"
 VARIANTS=(
     "baseline:"
@@ -41,6 +42,22 @@ VARIANTS=(
     "all-tighten5-trail8:$COMBO stopTighten=5 trailPoints=8"
     "all-tighten10-trail6:$COMBO stopTighten=10 trailPoints=6"
     "all-tighten10-trail8:$COMBO stopTighten=10 trailPoints=8"
+    # Same rules with the profit latch switched off (maxProfit must stay positive for the gate, so it is set out of reach).
+    "baseline-nolatch:$NOLATCH"
+    "cooldown5-nolatch:$NOLATCH readdCooldownMinutes=5"
+    "cooldown15-nolatch:$NOLATCH readdCooldownMinutes=15"
+    "tighten5-nolatch:$NOLATCH stopTighten=5"
+    "trail6-nolatch:$NOLATCH trailPoints=6"
+    "trail8-nolatch:$NOLATCH trailPoints=8"
+    "cap2-nolatch:$NOLATCH maxLegsPerContract=2"
+    "qty195-nolatch:$NOLATCH maxOpenQty=195"
+    "legstop20-nolatch:$NOLATCH completeStop=20"
+    "legstop25-nolatch:$NOLATCH completeStop=25"
+    "tighten10-nolatch:$NOLATCH stopTighten=10"
+    "all-tighten5-trail6-nolatch:$NOLATCH $COMBO stopTighten=5 trailPoints=6"
+    "all-tighten5-trail8-nolatch:$NOLATCH $COMBO stopTighten=5 trailPoints=8"
+    "all-tighten10-trail6-nolatch:$NOLATCH $COMBO stopTighten=10 trailPoints=6"
+    "all-tighten10-trail8-nolatch:$NOLATCH $COMBO stopTighten=10 trailPoints=8"
 )
 
 for v in "${VARIANTS[@]}"; do

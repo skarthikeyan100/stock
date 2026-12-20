@@ -216,6 +216,11 @@ for r in rows:
     r['sell_reason'] = sell_reason(r)
     prev[key].append(r)
 
+# Only the report day's own trades: a row whose buy was on an earlier day (a position carried over) is left out entirely.
+carried = [r for r in rows if r['buy_t'].date() != DAY]
+rows = [r for r in rows if r['buy_t'].date() == DAY]
+if carried: print(f"ignored {len(carried)} carried-over trade(s): " + ', '.join(f"{r['strategy']} {r['tsym']}" for r in carried))
+
 # --- price evidence per contract for the unrealized mark ---
 evidence = {}
 for f in fills:

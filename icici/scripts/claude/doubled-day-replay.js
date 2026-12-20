@@ -1,19 +1,18 @@
-// Replays one day through the real DoubledSimpleContinuousStrategy, once per configured broker instance (its config.yml settings),
+// Replays one day through the real DoubledOnceSimpleContinuousStrategy, once per configured broker instance (its config.yml settings),
 // with a mock broker. Buys fill at the last tick, resting sells at their limit, market sells at the last tick; no slippage.
 // No end-of-day close: open legs are marked at the last tick.
 // Run from the repo root after `npx tsc`, without network so live Mongo and brokers are unreachable:
-//   MOCK_BROKER=true unshare -rn node scripts/claude/doubled-day-replay.js <csvDir> [priceDiff slDistance [Doubled|Simple|SimpleDoubled]]
-// With a 4th argument every variant runs once with the same caps (maxInvestment 200000, no maxProfit trip). SimpleDoubled is SimpleContinuous with hedge quantity x2, patched in memory only.
-// STRATEGY=Doubled|Simple|ScaledHedged (no 4th argument) replays that type's own config.yml instances. The root entry's order-book surplus is
+//   MOCK_BROKER=true unshare -rn node scripts/claude/doubled-day-replay.js <csvDir> [target stop completeStop [Doubled|Simple|SimpleDoubled]]
+// With a 5th argument every variant runs once with the same caps (maxInvestment 200000, no maxProfit trip). SimpleDoubled is SimpleContinuous with hedge quantity x2, patched in memory only.
+// STRATEGY=Doubled|Simple|ScaledHedged (no 5th argument) replays that type's own config.yml instances. The root entry's order-book surplus is
 // read from the tbq/tsq columns of the stored option ticks (a strike that was not stored gives no entry).
 // INVEST=<rupees> runs one kite instance only (the type's first block, its own maxProfit) with that maxInvestment.
-// HEDGE_STEP=<points> overrides hedgeStepPoints (0 = every hedge level keeps the same target and stop).
 // csvDir holds Quote.csv, OptionQuote.csv (one expiry only) and Pcr.csv; logs and the replay state file are written there.
 const fs = require('fs'), path = require('path');
 const { parse } = require('csv-parse/sync');
 const dist = (m) => require(path.resolve('dist', m));
-const [csv, priceDiff, slDistance, variant] = process.argv.slice(2);
-if (!csv || process.env.MOCK_BROKER !== 'true') { console.error('usage: MOCK_BROKER=true node doubled-day-replay.js <csvDir> [priceDiff slDistance]'); process.exit(2); }
+const [csv, target, stop, completeStop, variant] = process.argv.slice(2);
+if (!csv || process.env.MOCK_BROKER !== 'true') { console.error('usage: MOCK_BROKER=true node doubled-day-replay.js <csvDir> [target stop completeStop]'); process.exit(2); }
 const RealDate = Date;
 let now = 0;
 global.Date = class extends RealDate { constructor(...a) { super(...(a.length ? a : [now || RealDate.now()])); } static now() { return now || RealDate.now(); } };
@@ -31,7 +30,7 @@ const t = (ms) => new RealDate(ms).toTimeString().slice(0, 8);
     const lines = [];
     Log.log = (...a) => lines.push(`${t(now)} ${a.map((x) => (x instanceof Error ? x.message : String(x))).join(' ')}`);
     dist('strategy/globalMaxProfitLatch').isGlobalMaxProfitLatched = async () => false;
-    const byName = { Doubled: 'DoubledSimpleContinuousStrategy', Simple: 'SimpleContinuousStrategy', ScaledHedged: 'ScaledHedgedStrategy' };
+    const byName = { Doubled: 'DoubledOnceSimpleContinuousStrategy', Stepped: 'SteppedSimpleContinuousStrategy', SizedByNeed: 'SizedByNeedSimpleContinuousStrategy', Simple: 'SimpleContinuousStrategy', ScaledHedged: 'ScaledHedgedStrategy' };
     const type = byName[process.env.STRATEGY] || (!variant || variant === 'Doubled' ? byName.Doubled : byName.Simple);
     const depth = new Map(); // `${strike}${CE|PE}` -> [ms, tbq - tsq]
     for (const r of parse(fs.readFileSync(path.join(csv, 'OptionQuote.csv'), 'utf8'), { columns: true, skip_empty_lines: true })) {
@@ -64,7 +63,7 @@ const t = (ms) => new RealDate(ms).toTimeString().slice(0, 8);
 
     for (const inst of instances) {
         // broker is cleared so every instance takes the same (default) contract path; its own caps stay.
-        const cfg = { ...inst, enabled: true, broker: undefined, ...(priceDiff ? { priceDiff: Number(priceDiff), slDistance: Number(slDistance) } : {}), ...(process.env.HEDGE_STEP ? { hedgeStepPoints: Number(process.env.HEDGE_STEP) } : {}) };
+        const cfg = { ...inst, enabled: true, broker: undefined, ...(target ? { target: Number(target), stop: Number(stop), completeStop: Number(completeStop) } : {}) };
         const broker = inst.broker || 'kite';
         const mock = new utils.BacktestOrderClient(dir, 'call');
         const sells = new Map(), fills = [];
@@ -114,7 +113,7 @@ const t = (ms) => new RealDate(ms).toTimeString().slice(0, 8);
                 if (v >= 10000 && hit10k === '-') hit10k = t(now);
             }
         }
-        console.log(`\n=== ${broker}: maxInvestment ${cfg.maxInvestment} priceDiff ${cfg.priceDiff} slDistance ${cfg.slDistance} ===`);
+        console.log(`\n=== ${broker}: maxInvestment ${cfg.maxInvestment} target ${cfg.target} stop ${cfg.stop} completeStop ${cfg.completeStop} ===`);
         mock.closedTrades.forEach((c, n) => console.log(`${String(n + 1).padStart(3)} ${c.tsym.slice(-6)} q=${String(c.quantity).padStart(4)} ${t(c.entryTime)} ${c.entryPrice.toFixed(2).padStart(7)} -> ${t(c.exitTime)} ${c.exitPrice.toFixed(2).padStart(7)} pnl=${Math.round(c.pnl)}`));
         for (const [tk, e] of mock.openTrades) console.log(`OPEN ${e.tsym.slice(-6)} q=${e.quantity} entry=${e.entryPrice.toFixed(2)} last=${price(tk)}`);
         console.log(`RESULT ${broker} closed=${mock.closedTrades.length} realized=${Math.round(realized())} open=${Math.round(unreal())} net=${Math.round(realized() + unreal())} peakInvested=${Math.round(peak)} worstNet=${Math.round(worst.v)}@${worst.at} first10k=${hit10k}`);

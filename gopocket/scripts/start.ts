@@ -12,9 +12,8 @@ if (fs.existsSync(path.join(ROOT, '.env'))) process.loadEnvFile(path.join(ROOT, 
 const ROUTER_DIR = path.resolve(process.env.WHATSAPP_DIR ?? path.join(ROOT, '..', 'whatsapp'));
 const cfg = loadConfig();
 
-// Each project's `npm run dev` tees its output into its own logs/gopocket.log or logs/whatsapp.log.
+// Each project's `npm run dev` tees its output into icici/logs/gopocket/gopocket.log or icici/logs/whatsapp/whatsapp.log.
 function launch(dir: string, cmd: string[]): void {
-  fs.mkdirSync(path.join(dir, 'logs'), { recursive: true });
   spawn(cmd[0], cmd.slice(1), { cwd: dir, detached: true, stdio: 'ignore' }).unref();
 }
 
@@ -33,7 +32,7 @@ if ((await isListening(cfg.port)) || findProcess(ROOT, 'src/index.ts') || findPr
 } else {
   launch(ROOT, ['npm', 'run', 'dev']); // always under tsc-watch: restarts after every successful compile
   const up = await waitFor(() => isListening(cfg.port), 40);
-  console.log(up ? `GoPocket: started, listening on port ${cfg.port}; log: logs/gopocket.log` : 'GoPocket: started, not listening yet. If a browser window opened, enter the OTP there; log: logs/gopocket.log');
+  console.log(up ? `GoPocket: started, listening on port ${cfg.port}; log: ../icici/logs/gopocket/gopocket.log` : 'GoPocket: started, not listening yet. If a browser window opened, enter the OTP there; log: ../icici/logs/gopocket/gopocket.log');
 }
 
 // 2. WhatsApp router
@@ -43,6 +42,6 @@ if (running) {
 } else {
   launch(ROUTER_DIR, ['npm', 'run', 'dev']);
   const up = await waitFor(() => findProcess(ROUTER_DIR, 'src/index.ts') !== null, 15);
-  console.log(up ? `WhatsApp router: started; log: ${path.join(ROUTER_DIR, 'logs', 'whatsapp.log')} (a QR code appears there only if WhatsApp must be linked again)` : 'WhatsApp router: did not start, check its log');
+  console.log(up ? `WhatsApp router: started; log: ${path.join(ROOT, '..', 'icici', 'logs', 'whatsapp', 'whatsapp.log')} (a QR code appears there only if WhatsApp must be linked again)` : 'WhatsApp router: did not start, check its log');
   if (!up) process.exit(1);
 }

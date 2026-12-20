@@ -1,7 +1,7 @@
 // Replays one day (or section) through the real ExpiryStrategy (NIFTY block) with a mock broker.
 // Run from a directory holding a copy of dist/ and config.yml, with MOCK_BROKER=true and CONFIG_PATH set.
 // Usage: node section-expiry-backtest.js <csvDir> <points> [--verbose] [--index=SENSEX] [--stop=<points>] [--invest=<rupees>] [--pcr-from-oi | --no-pcr]
-// target = points; stopLoss = --stop (default: points). --index picks the Expiry-<INDEX> block (default NIFTY); --invest overrides maxInvestment (and drops the per-broker overrides).
+// target = points; completeStop = --stop (default: points). --index picks the Expiry-<INDEX> block (default NIFTY); --invest overrides maxInvestment (and drops the per-broker overrides).
 // Fill model: buy and sell limits fill on a later tick that reaches them; PCR and tbq/tsq are the latest stored values. Open
 // positions are marked at the last tick. No broker-side protection (the strategy's tick stop is used). No slippage.
 const fs = require('fs'), path = require('path');
@@ -42,7 +42,7 @@ async function main() {
     const config = configService.getConfig();
     const block = config.strategies.find((s) => s.userId === `Expiry-${INDEX}`);
     const broker = INDEX === 'NIFTY' ? block.brokers[0] : 'kite'; // the SENSEX block lists paper; the mock broker accepts any name
-    const cfg = { ...block, userId: 'Expiry-Backtest', enabled: true, brokers: [broker], target: Number(points), stopLoss: Number(STOP) };
+    const cfg = { ...block, userId: 'Expiry-Backtest', enabled: true, brokers: [broker], target: Number(points), completeStop: Number(STOP) };
     if (INVEST) { cfg.maxInvestment = Number(INVEST); delete cfg.maxInvestmentByBroker; }
     const strategy = new Strategy(cfg.userId);
     strategy.enabled = true;

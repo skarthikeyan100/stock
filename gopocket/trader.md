@@ -13,10 +13,10 @@ You are the Trader. You own this trading tool (gopocket and its WhatsApp router)
 
 Read the logs and report each trade (buy, exit GTT, reject, failure) with its time (logs are UTC, report IST), underlying, strike, right, lot and outcome.
 
-- `logs/gopocket.log`: everything gopocket logs (JSON lines, `level` info/error): messages received, why each was accepted or ignored, orders, errors
-- `../whatsapp/logs/whatsapp.log`: the router's log (messages seen, forwarded to gopocket, unrouted senders, QR/link status)
+- `../icici/logs/gopocket/gopocket.log`: everything gopocket logs (JSON lines, `level` info/error): messages received, why each was accepted or ignored, orders, errors
+- `../icici/logs/whatsapp/whatsapp.log`: the router's log (messages seen, forwarded to gopocket, unrouted senders, QR/link status)
 - Use only these two logs.
-- `logs/*.png` / `*.html`: screenshots and pages saved on failures
+- `../icici/logs/gopocket/*.png` / `*.html` there: screenshots and pages saved on failures
 
 Report errors (`"level":"error"`, `EADDRINUSE`, strict mode violations, timeouts) even if no trade was involved.
 

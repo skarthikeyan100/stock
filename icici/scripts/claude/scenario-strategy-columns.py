@@ -83,7 +83,7 @@ ws.sheet_view.topLeftCell = 'A1'
 ws.sheet_view.selection = [Selection(activeCell='A1', sqref='A1')]
 
 notes = [
-    'Strategy columns assume: stop off (slDistance = 1000) for the first four, 10-point target / hedge distance, root quantity 65, maxInvestment not considered.',
+    'Strategy columns assume: stop off (completeStop = 1000) for the first four, 10-point target / hedge distance, root quantity 65, maxInvestment not considered.',
     'Expiry-NIFTY uses a 10-point stop with a hard stop at 2×.',
     'ScaledHedged and ExperimentalScaled add 5 points of target for each extra 65 held. A cell that says so differs from the 10-point example.',
 ]

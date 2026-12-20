@@ -37,7 +37,7 @@ export interface LockedOrders {
   /** The live price of the contract picked in Search & Buy (set with setSearchContract). */
   searchQuote: PricedContract | null;
   setSearchContract: (contract: string | null) => void;
-  positionPrice: (trade: Trade) => number | null;
+  positionPrice: (trade: Pick<Trade, 'token' | 'tsym' | 'broker'>) => number | null;
   pending: PendingOrder[];
   notices: OrderNotice[];
   dismissNotice: (id: string) => void;
@@ -176,7 +176,7 @@ export function useLockedOrders({ mode, index, setPlacing, setError, describeErr
   };
   const searchQuote = searchContract && stream?.message.contract?.contract === searchContract ? priced(stream.message.contract) : null;
 
-  const positionPrice = (trade: Trade): number | null => {
+  const positionPrice = (trade: Pick<Trade, 'token' | 'tsym' | 'broker'>): number | null => {
     // (A row without a broker field is matched by contract alone. No broker name is spelled here: this file is in the bundle contractors load.)
     const p = stream?.message.positions.find((x) => x.token === String(trade.token) && x.tsym === trade.tsym && (!trade.broker || x.broker === trade.broker));
     return p && p.price !== null && p.price > 0 && age(p.ageMs) <= SELL_STALE_MS ? p.price : null;
@@ -226,7 +226,7 @@ export function useLockedOrders({ mode, index, setPlacing, setError, describeErr
     send('buy', '/order/buy-locked', { index: shown.contract.split('_')[0], right, strikePrice: shown.strike, token: shown.token, limitPrice: shown.price }, boughtReply(shown.token));
 
   const buyContract = (shown: PricedContract, targetPoints?: number, stopLossPoints?: number) =>
-    send('buy', '/order/buy-locked', { contract: shown.contract, token: shown.token, limitPrice: shown.price, targetPoints, stopLossPoints }, boughtReply(shown.token));
+    send('buy', '/order/buy-locked', { contract: shown.contract, token: shown.token, limitPrice: shown.price, target: targetPoints, completeStop: stopLossPoints }, boughtReply(shown.token));
 
   const squareOffAt = (trade: Trade, shownPrice: number) =>
     send(`sell:${trade.broker}:${trade.token}`, '/order/squareoff-locked', { token: String(trade.token), broker: trade.broker, price: shownPrice, qty: trade.quantity }, (reply) => {

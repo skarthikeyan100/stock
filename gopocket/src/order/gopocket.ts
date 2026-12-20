@@ -39,10 +39,10 @@ const FILL_TIMEOUT = 5_000;
 
 async function saveEvidence(page: Page, tag: string): Promise<void> {
   try {
-    fs.mkdirSync('logs', { recursive: true });
+    fs.mkdirSync('../icici/logs/gopocket', { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    await page.screenshot({ path: `logs/${stamp}-${tag}.png` });
-    fs.writeFileSync(`logs/${stamp}-${tag}.html`, await page.content());
+    await page.screenshot({ path: `../icici/logs/gopocket/${stamp}-${tag}.png` });
+    fs.writeFileSync(`../icici/logs/gopocket/${stamp}-${tag}.html`, await page.content());
   } catch {
     // evidence is best effort
   }

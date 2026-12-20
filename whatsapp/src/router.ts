@@ -1,9 +1,12 @@
 import { isAllowedSender } from './whitelist.js';
+import { buildBuyUrl, type WealthwaveBuy } from './wealthwave.js';
 
 export interface Route {
   name: string;
   senders: string[];
   url: string;
+  /** 'forward' POSTs the message to the broker; 'wealthwave' parses a call and places a buy at the url. */
+  type: 'forward' | 'wealthwave';
 }
 
 export interface ForwardPayload {
@@ -23,7 +26,9 @@ export function parseRoutes(raw: unknown): Route[] {
     if (!Array.isArray(o.senders) || o.senders.length === 0) throw new Error(`routes[${i}].senders must list at least one sender`);
     const host = new URL(String(o.url)).hostname;
     if (!['127.0.0.1', 'localhost', '[::1]'].includes(host)) throw new Error(`routes[${i}].url must be a loopback address`);
-    return { name: o.name, senders: o.senders.map(String), url: String(o.url) };
+    const type = o.type ?? 'forward';
+    if (type !== 'forward' && type !== 'wealthwave') throw new Error(`routes[${i}].type must be 'forward' or 'wealthwave'`);
+    return { name: o.name, senders: o.senders.map(String), url: String(o.url), type };
   });
 }
 
@@ -39,6 +44,21 @@ export async function forward(route: Route, payload: ForwardPayload, fetchFn: Fe
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10_000),
+    });
+    return res.ok ? { ok: true } : { ok: false, error: `${route.name} answered ${res.status}` };
+  } catch (e) {
+    return { ok: false, error: `${route.name} unreachable: ${(e as Error).message}` };
+  }
+}
+
+/** Places a parsed Wealthwave call as a buy: POST to the route's url with the buy as query params. Never throws. */
+export async function placeBuy(route: Route, buy: WealthwaveBuy, fetchFn: FetchFn = fetch as never): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetchFn(buildBuyUrl(route.url, buy), {
+      method: 'POST',
+      headers: {},
+      body: '',
       signal: AbortSignal.timeout(10_000),
     });
     return res.ok ? { ok: true } : { ok: false, error: `${route.name} answered ${res.status}` };

@@ -1,7 +1,7 @@
 # GoPocket
 
 Reads NIFTY, SENSEX and BANKNIFTY option calls from WhatsApp and places a **Regular limit buy** (Positional, as many lots as `maxInvestment` allows) on
-https://web.gopocket.in with a visible Playwright browser (`headless: false`), then, once the buy is COMPLETE, a **sell OCO GTT** (stoploss + target) as the exit (Cover/bracket orders are not allowed on the account). Exit messages are ignored. Outcomes go to the console and `logs/messages.log`; the bot never sends a
+https://web.gopocket.in with a visible Playwright browser (`headless: false`), then, once the buy is COMPLETE, a **sell OCO GTT** (stoploss + target) as the exit (Cover/bracket orders are not allowed on the account). Exit messages are ignored. Outcomes go to the console and `../icici/logs/gopocket/messages.log`; the bot never sends a
 WhatsApp message.
 
 ## Setup
@@ -38,7 +38,7 @@ cp config.example.json config.json   # edit stop/target fallbacks
 ## Starting everything
 `npm run start` starts GoPocket and the WhatsApp router (`../whatsapp`, or `WHATSAPP_DIR`), each only if it is not
 already running (GoPocket is detected by its port, the router by its process). Both run in the background; logs are
-`logs/gopocket.log` and `../whatsapp/logs/whatsapp.log`. If the saved GoPocket session is logged out it stops and tells
+`../icici/logs/gopocket/gopocket.log` and `../icici/logs/whatsapp/whatsapp.log`. If the saved GoPocket session is logged out it stops and tells
 you to run `npm run login`. If it is logged out and `.env` has `GOPOCKET_MOBILE` and `GOPOCKET_PASSWORD` (copy `.env.example`; gitignored, keep it `chmod 600`), it logs in by itself and asks you for the OTP in the terminal; without them it tells you to run `npm run login`.
 
 ## Status (2026-11-17 night) and what is next
@@ -54,7 +54,7 @@ Live trading was tested on 2026-11-18. Orders are always real: there is no dry-r
 1. **First live order (owner-run, market hours):** run a 1-lot order, watch the result. Unverified until then: toast/status parsing, the rejected-reason lookup (Orders > Executed > Info), the bracket/cover cut-off time (the only recorded rejection was "'BO' Orders are disallowed after system square off"), how to cancel a pending order, and the order-placement request.
 2. **A real post from the channel** (`Pavithra Sky Calls`) through router -> gopocket: the chat-name match has only been tested with a self-chat message.
 3. **Automated login in `npm run start`** (`.env` mobile + password, OTP asked in the terminal): written from the recorded screens, never run against the site. Headless login is also untested; set `"headless": false` if the site refuses it.
-4. **The restarted router** has not been checked to have finished linking to WhatsApp (`../whatsapp/logs/whatsapp.log`).
+4. **The restarted router** has not been checked to have finished linking to WhatsApp (`../icici/logs/whatsapp/whatsapp.log`).
 
 **Known risks**
 - SENSEX and BANKNIFTY calls use the message price as given (owner's decision): a typo'd strike or stale call is ordered as written. NIFTY keeps the spot-band and price-range checks.

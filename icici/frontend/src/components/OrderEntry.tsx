@@ -60,8 +60,8 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   // Mirrors the fallback chain manualBuyOnKite/manualBuyOnAnt apply server-side
-  // when targetPoints/stopLossPoints are omitted: the user's own override, else
-  // config.yml's global settings.targetPoints/stopLossPoints - so the
+  // when target/completeStop are omitted: the user's own override, else
+  // config.yml's global settings.manualTarget/manualCompleteStop - so the
   // placeholder shows the real value that will be used, not a vague "(default)".
   useEffect(() => {
     if (demo) return; // the demo never applies a fallback target/stop: a blank box places the trade with neither
@@ -69,14 +69,14 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
       .then(res => (res.ok ? res.json() : null)) // /config is admin-only: a trader just gets no placeholder hint
       .then(data => {
         if (!data) return;
-        setDefaultTargetPoints(data?.settings?.targetPoints ?? data?.settings?.targetPriceDiff ?? null);
-        setDefaultStopLossPoints(data?.settings?.stopLossPoints ?? data?.settings?.stopLossPriceDiff ?? null);
+        setDefaultTargetPoints(data?.settings?.manualTarget ?? null);
+        setDefaultStopLossPoints(data?.settings?.manualCompleteStop ?? null);
       })
       .catch(err => console.error('Failed to load config:', err));
   }, [demo]);
 
-  const effectiveDefaultTarget = demo ? null : (user?.targetPoints ?? user?.defaultTargetPoints ?? defaultTargetPoints);
-  const effectiveDefaultStopLoss = demo ? null : (user?.stopLossPoints ?? user?.defaultStopLossPoints ?? defaultStopLossPoints);
+  const effectiveDefaultTarget = demo ? null : (user?.manualTarget ?? user?.defaultManualTarget ?? defaultTargetPoints);
+  const effectiveDefaultStopLoss = demo ? null : (user?.manualCompleteStop ?? user?.defaultManualCompleteStop ?? defaultStopLossPoints);
 
   // Load symbols list once. Expiry filtering happens server-side now, at
   // generation time (see frontend/update-symbols.sh, which filters Kite's real
@@ -259,7 +259,8 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
       </fieldset>
       {!demo && (
         <FlashSettingsModal show={showFlashSettings} onHide={() => setShowFlashSettings(false)}
-          defaultTarget={defaultTargetPoints} defaultStopLoss={defaultStopLossPoints} />
+          defaultTarget={defaultTargetPoints} defaultStopLoss={defaultStopLossPoints}
+          livePrices={[locked?.flash.call?.price, locked?.flash.put?.price].filter((p): p is number => p !== undefined)} />
       )}
 
       </>)}

@@ -4,7 +4,7 @@ Range: `53e3d8e..0043844` plus the uncommitted work in `icici/` and `whatsapp/` 
 **Last reviewed commit: `0043844`** (uncommitted work as of 2026-12-08 12:15 IST). The next review starts there.
 
 Method: high effort, four inline angles, deduplicated, not separately verified. No tests or tsc run. No source or config changed.
-Not read line by line: new backtest tools and scripts, `ProposedScaledStrategy.ts`, the committed body of `DoubledSimpleContinuousStrategy.ts`, tests other than the Expiry one, docs.
+Not read line by line: new backtest tools and scripts, `ProposedScaledStrategy.ts`, the committed body of `DoubledOnceSimpleContinuousStrategy.ts`, tests other than the Expiry one, docs.
 
 ## Important
 
@@ -16,7 +16,7 @@ Not read line by line: new backtest tools and scripts, `ProposedScaledStrategy.t
 
 4. `src/strategy/ScaledHedgedStrategy.ts:1202` - The same price step can be hedged twice. `hedgeSteps` is incremented only on the normal buy path, not when an unconfirmed buy is adopted (here and in `settlePendingHedges`, line 1394). With `hedgeSteps` 1 and an adopted step-2 buy, the next tick at that price buys step 2 again. Fix: increment on both adoption paths.
 
-5. `src/strategy/SimpleContinuousStrategy.ts:1237` - A second hedge can be bought for one open leg. When another leg closes at target, `open.hedged = false` and `hedge()` run even if the open leg already has a hedge in flight, a recorded `pendingHedge`, or `noFunds`; `runHedge` checks none of these. The uncommitted `DoubledSimpleContinuousStrategy` has a `free` guard for this. Fix: apply the same guard here.
+5. `src/strategy/SimpleContinuousStrategy.ts:1237` - A second hedge can be bought for one open leg. When another leg closes at target, `open.hedged = false` and `hedge()` run even if the open leg already has a hedge in flight, a recorded `pendingHedge`, or `noFunds`; `runHedge` checks none of these. The uncommitted `DoubledOnceSimpleContinuousStrategy` has a `free` guard for this. Fix: apply the same guard here.
 
 6. `whatsapp/src/wealthwave.ts:43` - A "breakout confirmation" call is bought before the breakout. The entry price is sent as `price`, which the loopback path turns into a resting limit buy with no 5-minute cancel; with the option at 100 and entry 120 it fills at once near 100, while target and stop points were computed from 120. Fix: wait for the LTP to cross the entry (trigger order or watcher).
 

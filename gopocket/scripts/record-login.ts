@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 import { dashboardNav } from '../src/order/session.js';
 
 // One-time recorder: opens a headed browser with a THROWAWAY profile, you log in by hand, and every time the page's
-// form changes it writes the field ids / labels / button texts to logs/login-flow.json. It never reads what you type
+// form changes it writes the field ids / labels / button texts to ../icici/logs/gopocket/login-flow.json. It never reads what you type
 // (no input values), and the throwaway profile is deleted at the end. Your real session in browser-profile/ is untouched.
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gp-record-login-'));
 const context = await chromium.launchPersistentContext(dir, { headless: false, viewport: { width: 1296, height: 760 } });
@@ -36,8 +36,8 @@ while (Date.now() < deadline) {
   if (await dashboardNav(page).isVisible().catch(() => false)) break;
   await page.waitForTimeout(500);
 }
-fs.mkdirSync('logs', { recursive: true });
-fs.writeFileSync('logs/login-flow.json', JSON.stringify(steps, null, 2));
-console.log(`Saved ${steps.length} screens to logs/login-flow.json`);
+fs.mkdirSync('../icici/logs/gopocket', { recursive: true });
+fs.writeFileSync('../icici/logs/gopocket/login-flow.json', JSON.stringify(steps, null, 2));
+console.log(`Saved ${steps.length} screens to ../icici/logs/gopocket/login-flow.json`);
 await context.close();
 fs.rmSync(dir, { recursive: true, force: true });

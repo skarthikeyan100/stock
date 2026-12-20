@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import qrcodeTerminal from 'qrcode-terminal';
 import whatsappWeb from 'whatsapp-web.js';
 import { logError, logInfo } from './logger.js';
-import { forward, isSelfChat as isSelfChatMessage, parseRoutes, resolveRoute } from './router.js';
+import { forward, isSelfChat as isSelfChatMessage, parseRoutes, placeBuy, resolveRoute } from './router.js';
+import { parseWealthwave } from './wealthwave.js';
 
 const { Client, LocalAuth } = whatsappWeb;
 
@@ -57,6 +58,18 @@ client.on('message_create', async (msg) => {
       logInfo('Ignoring message from unrouted sender', { from: msg.from });
       return;
     }
+    if (route.type === 'wealthwave') {
+      const buy = parseWealthwave(msg.body);
+      if (!buy) {
+        logInfo(`Ignoring message from ${route.name}: not a NIFTY breakout confirmation call`, { id: msg.id._serialized });
+        return;
+      }
+      const placed = await placeBuy(route, buy);
+      if (placed.ok) logInfo(`Placed buy via ${route.name}`, { ...buy, id: msg.id._serialized });
+      else logError(`Buy via ${route.name} failed`, { error: placed.error, ...buy, id: msg.id._serialized });
+      return;
+    }
+
     const result = await forward(route, { messageId: msg.id._serialized, sender: msg.from, text: msg.body });
     if (result.ok) logInfo(`Forwarded to ${route.name}`, { id: msg.id._serialized });
     else logError(`Forward to ${route.name} failed`, { error: result.error, id: msg.id._serialized });

@@ -42,6 +42,7 @@ async function main() {
     cfg.brokers = [broker];
     Strategy.processStartedAt = require('moment')();
     const strategy = new Strategy(cfg.userId);
+    if (name === 'OptimizedTrade') { const ReplayCandles = dist('tools/ReplayCandles').default; new ReplayCandles().attach(strategy); }
     strategy.enabled = true;
     strategy.stateLoaded = true;
     strategy.cfg = () => cfg;

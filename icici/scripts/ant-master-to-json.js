@@ -13,6 +13,7 @@
 // Usage: node ant-master-to-json.js <in.csv> <out.json> <ROOT_KEY>
 //   ROOT_KEY is 'NFO', 'BFO' or 'NSE'. NSE (cash equities) has no Expiry Date column; its rows are kept as they arrive.
 const fs = require('fs');
+const { ANT_FIELDS } = require('../dist/util/trimMaster'); // only the fields the platform reads are written
 
 const [, , inPath, outPath, rootKey] = process.argv;
 if (!inPath || !outPath || !rootKey) {
@@ -37,7 +38,8 @@ for (let i = 1; i < lines.length; i++) {
     const cols = lines[i].split(',');
     if (cols.length !== header.length) continue; // skip malformed/truncated rows
     const rec = {};
-    header.forEach((h, idx) => { rec[h] = cols[idx]; });
+    header.forEach((h, idx) => { if (ANT_FIELDS.includes(h)) rec[h] = cols[idx]; });
+    if (rootKey === 'BFO' && cols[header.indexOf('Symbol')] !== 'SENSEX') continue; // SENSEX is the only BSE underlying traded here
     if (!hasExpiry) { records.push(rec); continue; }
     const expiryMs = Date.parse(rec['Expiry Date'] + 'T00:00:00.000Z');
     if (!Number.isFinite(expiryMs)) { skippedNoExpiry++; continue; } // would otherwise be stored as the string 'NaN'

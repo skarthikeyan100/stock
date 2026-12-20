@@ -11,6 +11,7 @@ export default function PendingBuyCard({ order, showBroker }: { order: PendingOr
   const { isAdmin } = useAuth();
   const [busy, setBusy] = useState(false);
   const rightLabel = optionRight(order);
+  const ltp = locked?.positionPrice({ token: order.token, tsym: order.tsym, broker: order.broker }) ?? null;
 
   const handleCancel = async () => {
     if (busy || !locked) return;
@@ -38,7 +39,7 @@ export default function PendingBuyCard({ order, showBroker }: { order: PendingOr
               <Badge bg="warning" text="dark" className="ms-2">Pending</Badge>
             </h5>
             <small className="text-muted">
-              Qty: {order.quantity} &middot; Limit: &#8377;{order.price.toFixed(2)}
+              Qty: {order.quantity} &middot; Pending price: &#8377;{order.price.toFixed(2)} &middot; Current price: {ltp !== null ? <>&#8377;{ltp.toFixed(2)}</> : '-'}
               {order.filled > 0 && <> &middot; {order.filled} filled</>}
             </small>
           </Col>

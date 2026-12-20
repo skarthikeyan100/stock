@@ -5,7 +5,7 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "dev": "tsc-watch --noEmit --onSuccess \"sh -c 'tsx src/index.ts 2>&1 | tee -a logs/gopocket.log'\"",
+    "dev": "tsc-watch --noEmit --onSuccess \"sh -c 'mkdir -p ../icici/logs/gopocket; tsx src/index.ts 2>&1 | tee -a ../icici/logs/gopocket/gopocket.log'\"",
     "login": "tsx scripts/login.ts",
     "probe": "tsx scripts/probe.ts",
     "test": "vitest run",

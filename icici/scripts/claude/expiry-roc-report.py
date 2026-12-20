@@ -26,7 +26,7 @@ for i, (net, d, t, tp, sl) in enumerate(runs, 1):
 p.append('</tbody></table></div>')
 for f in trade_files:
     t = json.load(open(f)); c = t['cfg']
-    p.append(f'<h2>Trades: window {c["rocSeconds"]} s, threshold {c["rocThreshold"]} pts, target {c["target"]}, stop {c["stopLoss"]} &mdash; realized {fm(t["realized"])}, open {fm(t["unrealized"])}</h2>')
+    p.append(f'<h2>Trades: window {c["rocSeconds"]} s, threshold {c["rocThreshold"]} pts, target {c["target"]}, stop {c["completeStop"]} &mdash; realized {fm(t["realized"])}, open {fm(t["unrealized"])}</h2>')
     p.append('<div class="scroll"><table><thead><tr><th>#</th><th>Contract</th><th class="n">Qty</th><th>Buy time</th><th class="n">Buy</th><th>Reason for the trade (entry)</th><th>Sell time</th><th class="n">Sell</th><th>Reason for the exit</th><th class="n">P&amp;L</th><th class="n">Cumulative</th></tr></thead><tbody>')
     for i, r in enumerate(t['rows'], 1):
         p.append(f'<tr><td>{i}</td><td>{e(r["tsym"])}</td><td class="n">{r["qty"]}</td><td>{r["buyAtText"]}</td><td class="n">{r["buyPx"]:.2f}</td><td class="w">{e(r["entry"])}</td><td>{r["sellAtText"] or "open"}</td><td class="n">{r["sellPx"]:.2f}</td><td class="w">{e(r["exit"])}</td><td class="n {cl(r["pnl"])}">{fm(r["pnl"])}</td><td class="n {cl(r["total"])}">{fm(r["total"])}</td></tr>')

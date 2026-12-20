@@ -31,7 +31,7 @@ Basis: `docs/guides/strategies.md`, `docs/architecture/Architecture.md`, `docs/a
 - ANT WebSocket tick stream (NIFTY, SENSEX, option tokens, depth mode tbq/tsq) with backoff reconnect
 - Breeze WebSocket stream (explicit stockToken subscribe form)
 - NIFTY nearest-future feed (`fut` ticks: price, volume, exchange VWAP `ap`, own VWAP, VWAP-FEED health alerts, `vwapSamples`)
-- Kite and Prism ticks proxied through ANT feed (`feedSource` mapping; `paper` → ANT)
+- One tick feed for every broker: the Prism capture's tick socket (`CaptureFeed`, `PrismDataStream`); `feedSource` maps every broker to the one `'ant'` exchange-token feed; ANT and Breeze do orders and order notifications only (Part B, 2026-12-16)
 - DataServer: slow-client drop, per-client hold release on disconnect
 - Optional quote persistence (`settings.logQuotes`), Mongo `NiftyQuote/SensexQuote`
 - Index quote history, shared 300 s stats builder, aligned candle builder (`originSeconds`, `seed`), Yahoo `^NSEI` 15m seed (cached)
@@ -80,7 +80,7 @@ Basis: `docs/guides/strategies.md`, `docs/architecture/Architecture.md`, `docs/a
 - Order-process pollers (re-entrancy-guarded): open-position drawdown every 10 s, GTT fills 60 s, manual-sell ALERT reconcile 60 s (Kite), foreign-sell safety poll 15 s, pending limit-order trackers 15 s per broker, EOD reconcile tick 60 s
 - Drawdown-breach force close (`forceCloseTrade`, shared in-flight guard)
 - Expiry-day force close of every open position and butterfly short leg at 15:15 (`util/marketHours`, polled every 60 s)
-- Exit-reject retry policy (`exitRejectPolicy`, max 5) shared by BulkPcr and Hourly; Breeze quote cross-check (`quoteCrossCheck`) for order pricing
+- Exit-reject retry policy (`exitRejectPolicy`, max 5) shared by BulkPcr and Hourly; Breeze order pricing from the Prism capture's tick book (own socket connection of the order process, `prismBook.ts`: best bid/ask/ltp fresh within 5 s, contract subscribed on first use), falling back to ANT ScripDetails bid/ask when there is no fresh entry (Breeze getQuotes REST no longer called, 2026-12-16; `quoteCrossCheck` widens the buy side to max(ask, ltp))
 
 ## 5. Strategy framework
 - `Strategy` base: enabled/time-window/`stateLoaded` gating of ticks, fills and cancels; `canHandleOptionQuote`; fut-quote opt-in; self-managed vs monitor exits
@@ -90,11 +90,11 @@ Basis: `docs/guides/strategies.md`, `docs/architecture/Architecture.md`, `docs/a
 - Shared engines: `LegManager` (leg tree), `LimitEntryStrategy`, `CandleEntryStrategy`, `PnlStop`, `TrailStop`, `halfTrail`, `checkpointTrail`, `exitRules`, `entryStop`, `maxProfitLock`, `effectiveMaxProfit`, `globalMaxProfitLatch`, `finiteGuard`
 - State persistence: JSON state files, Mongo state docs, `SerialWriter`, `legLineage`, `strategyLatches`
 - Restart safety: reconcile without orders, platform-sell evidence, open-trades retry, unconfirmed-buy resolution
-- Global settings with per-block override: `target`, `stopLoss`, `maxHoldTimeMinutes`, `maxProfit`, `skipNearestExpiryOnEve/OnExpiryDay`, `entryTimeoutMinutes`; global-only: `eodCloseTime`, `entryStartTime`
+- Global settings with per-block override: `target`, `completeStop`, `maxHoldTimeMinutes`, `maxProfit`, `skipNearestExpiryOnEve/OnExpiryDay`, `entryTimeoutMinutes`; global-only: `eodCloseTime`, `entryStartTime`
 - Global `settings.maxProfit` (rupees, per strategy per broker): trip locks the cap with limit sells, latches for the day, survives restart; monitor for strategies without their own stop; does not apply to `RecommendationStrategy`
 - Profit monitors (global `maxProfit`, `combinedMaxProfit`) value open positions from the last option tick the strategies process received (`markPrice.ts`); a live ANT quote is fetched only for a position with no tick (cached 30 s, calls 1.2 s apart, 60 s back-off after a 429)
 - `settings.combinedMaxProfit` (rupees, optional): combined day P&L of all strategies on all real brokers reaching it (checked once a minute) runs lock-profits once a day (disables every strategy in config.yml, limit-sells every open strategy long); users' trades are not counted and their positions and resting orders are not touched (manual lock-profits still covers everyone); latch durable in Mongo (`strategyLatches`, ownerType `CombinedMaxProfit`; a day's row under the earlier name `OverAllMaxProfit` counts too); `src/processes/strategies/combinedMaxProfit.ts`
-- SimpleContinuousStrategy `slDistance` (points, optional): any leg falling to entry - slDistance is cancelled and sold at market; the loss is booked through the fill event
+- SimpleContinuousStrategy `completeStop` (points, optional): any leg falling to entry - completeStop is cancelled and sold at market; the loss is booked through the fill event
 - Non-finite P&L fail-safe on every trip decision
 - Profit/loss cooldown release (per-block `profitCooldownSeconds`, `lossCooldownSeconds`)
 - Expiry-day/eve next-expiry rule; half-days-to-expiry OTM strike shift (`entryStrike`) for spot-index buys
@@ -102,10 +102,10 @@ Basis: `docs/guides/strategies.md`, `docs/architecture/Architecture.md`, `docs/a
 - Strategy admin: `GET /strategies`, `POST /strategies`, `POST /strategies/:type/reset` (optional `userId`, `clearPnl`) in `routes/admin.ts`; `GET /strategyPnl` in `routes/trading.ts`
 
 ## 6. Strategies (one line each; all `enabled` via `config.yml` only)
-- **BulkPcrStrategy** (NIFTY, SENSEX blocks): one-shot PCR/`right` entry, chunked, resting +N sell; ANT opposite-side pair hedge on `slDistance`; resting limit re-buy with drift re-place; hedge trail exit; per-order `maxLossPerOrder` with cut cap and cooldown release; per-broker `maxProfit` (PnlStop); margin-shrunk top-up; EOD close; `reset({keepStops})`
+- **BulkPcrStrategy** (NIFTY, SENSEX blocks): one-shot PCR/`right` entry, chunked, resting +N sell; ANT opposite-side pair hedge on `stop`; resting limit re-buy with drift re-place; hedge trail exit; per-order `maxLossPerOrder` with cut cap and cooldown release; per-broker `maxProfit` (PnlStop); margin-shrunk top-up; EOD close; `reset({keepStops})`
 - **BulkPcrAutoStartStrategy**: scheduled slots arm BulkPcr by writing config; opt-in catch-up (`catchUpMissedSlot`) of the latest missed slot; skips latched brokers; stuck-error recovery
 - **ContinuousStrategy**: PCR-direction root, momentum veto only when `momentumEnabled`, LegManager tree (target, hard square-off, adverse ladder hedge/average, refill, capital/max-profit/max-loss latches)
-- **SimpleContinuousStrategy**: one root/day, resting sell at +`priceDiff`, one-time hedge chain, `onePositionPerSide` / `maxLegsPerSide` stacking rules, first-profit restart, locked-price max-profit
+- **SimpleContinuousStrategy**: one root/day, resting sell at +`target`, one-time hedge chain, `onePositionPerSide` / `maxLegsPerSide` stacking rules, first-profit restart, locked-price max-profit
 - **ScaledHedgedStrategy**: Simple variant with scaled hedge size, one CE/one PE contract per cycle, `maxInvestment` on every buy
 - **ExperimentalScaledStrategy**: removed 2026-12-09 (identical to ScaledHedged after the continuous-strategy alignment).
 - **SupportResistanceStrategy**: S/R breach (held-duration filter) via LegManager, shared max-profit latch; detector tuning read from the top-level `srHypothesis` config block
@@ -180,7 +180,7 @@ Basis: `docs/guides/strategies.md`, `docs/architecture/Architecture.md`, `docs/a
 - Tools: gap screener generate/quote/cover-order, order-tree printers, email senders, `buildAgreements`, `makeSalarySlips`, `makeDemoTicks`, `migrateTestUserToContractor`, quote date range, ANT batch quote, sentiment analyzer, shared `emitter`
 - Skills: check-broker-sessions, monitor-strategies, recommend, trades-summary
 - Config API: `GET/POST /config` with validation and diff-based write
-- Global price/exit settings: `minPrice`, `maxPrice`, `targetPoints`, `stopLossPoints`, `targetPriceDiff`, `stopLossPriceDiff`, `cooldownSeconds` (also seed per-user defaults and the level table). `trailingDistance` is accepted and validated but no code reads it (setting it has no effect). `minPrice`/`maxPrice` have almost no live consumer: the order-list filter only runs for a Prism-broker RoC/RuleBased strategy and the Breeze push fill-price sanity band reads them
+- Global price/exit settings: `minPrice`, `maxPrice`, `manualTarget`, `manualCompleteStop`, `cooldownSeconds` (also seed per-user defaults and the level table). `trailingDistance` is accepted and validated but no code reads it (setting it has no effect). `minPrice`/`maxPrice` have almost no live consumer: the order-list filter only runs for a Prism-broker RoC/RuleBased strategy and the Breeze push fill-price sanity band reads them
 - Per-broker OAuth routes `/:broker/login|callback`, `POST /breeze/callback`, `GET /shoonya/callback`, `POST /ant/connect`
 - Per-user routes: `/users/:email/notifications`, `/trades/open|closed`, `/salaries`, `/offer-letter`; `GET /admin/erasure-log`; `/contractor/trades`, `/contractor/positionstream`; `/demo/health|subscribe|resolve|symbols`
 

@@ -109,7 +109,7 @@ export default function PositionCard({ trade, closed, demo }: { trade: Trade; cl
               )}
               {resting.length > 0 && (
                 <Badge bg="warning" text="dark" className="ms-2">
-                  {resting[0].price > 0 ? `Pending @${Math.round(resting[0].price)}` : 'Pending'}
+                  {resting[0].price > 0 ? `Pending @${resting[0].price.toFixed(2)}` : 'Pending'}
                 </Badge>
               )}
             </h5>

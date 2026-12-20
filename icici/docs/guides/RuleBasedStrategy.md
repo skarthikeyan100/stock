@@ -32,7 +32,7 @@ majority vote, set `requireAllIndicators: false` on the block).
     - RSI_5_80_20, EMA_5_13         # rule 3: both must agree
   quantity: 65
   target: 15
-  stopLoss: 10
+  completeStop: 10
   maxHoldTimeMinutes: 60
 ```
 
@@ -69,7 +69,7 @@ EMA 5/13 … 30/70 (nine pairs); Bollinger periods 5–30 with deviations 1, 1.5
 ```yaml
 settings:
   target: 10            # global exit: 10 points above the entry; "5%" or none also allowed
-  stopLoss: 20          # global exit: 20 points below the entry; "10%" or none also allowed
+  completeStop: 20          # global exit: 20 points below the entry; "10%" or none also allowed
   maxHoldTimeMinutes: 60  # global timeout: minutes held, winners and losers alike; 'none' = no timeout
 
 strategies:
@@ -83,7 +83,7 @@ strategies:
     cooldownSeconds: 300
     requireAllIndicators: true    # false = a majority of each rule's indicators
     target: "10%"                 # optional override of settings.target
-    stopLoss: none                # optional override: no stop-loss
+    completeStop: none                # optional override: no stop-loss
     logEnabled: true
 ```
 
@@ -93,18 +93,17 @@ strategies:
 | `indicators` | required | List of rules. Each item is a rule; commas inside an item join indicators that must agree |
 | `quantity` | 65 | Contracts per trade |
 | `target` | `settings.target` | Points or `N%` above the entry, or `none`. Required, from the block or from settings |
-| `stopLoss` | `settings.stopLoss` | Points or `N%` below the entry, or `none`. Required, from the block or from settings |
+| `completeStop` | `settings.completeStop` | Points or `N%` below the entry, or `none`. Required, from the block or from settings |
 | `maxHoldTimeMinutes` | `settings.maxHoldTimeMinutes` | Minutes a position is held, whatever its P&L. `none` (or 0) = no timeout. Required, from the block or from settings |
 | `requireAllIndicators` | `true` | `true`: all of a rule's indicators must agree. `false`: a majority; NEUTRAL or no value casts no vote |
 | `cooldownSeconds` | 0 | Wait after a trigger before the next one |
 | `logEnabled` | `true` | Debug logging |
 
-The block's id is its `userId`, or `RuleBased` when none is given. Legacy keys `targetProfitPercent`, `stopLossPercent`,
-`targetPoints`, `stopLossPoints` are ignored (an ALERT is logged at startup).
+The block's id is its `userId`, or `RuleBased` when none is given. The legacy key `targetProfitPercent` is ignored (an ALERT is logged at startup); `stopLossPercent`, `targetPoints`, `stopLossPoints` are refused.
 
 ## Exits
 
-Target and stop-loss come from `settings.target` / `settings.stopLoss` and can be overridden on the block with the same formats
+Target and stop-loss come from `settings.target` / `settings.completeStop` and can be overridden on the block with the same formats
 (points, `"N%"` of the entry price, or `none`). They are checked on each option tick of the held contract, in this order:
 
 1. **Timeout**: `maxHoldTimeMinutes` after the entry, for winners and losers alike (sold as `timeout`). It is not a loss-only exit.
@@ -140,7 +139,7 @@ Log lines (with `logEnabled: true`):
 
 **No trades.**
 1. `enabled: true` on the block, and the time is 10:00–15:00.
-2. An `ALERT` in the log: an unknown indicator name, or a `target`/`stopLoss` that is missing or invalid (in the block and in settings).
+2. An `ALERT` in the log: an unknown indicator name, or a `target`/`completeStop` that is missing or invalid (in the block and in settings).
 3. `Rules disagree` in the log: a conflict on that candle.
 4. Cooldown still running, or a position already open.
 5. Each indicator needs enough history. The live builder starts from the first tick after the process starts, so after a

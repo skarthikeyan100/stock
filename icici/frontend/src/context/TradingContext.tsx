@@ -200,8 +200,8 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     setOrderError(null);
     try {
       const params = new URLSearchParams({ contract });
-      if (targetPoints !== undefined) params.set('targetPoints', String(targetPoints));
-      if (stopLossPoints !== undefined) params.set('stopLossPoints', String(stopLossPoints));
+      if (targetPoints !== undefined) params.set('target', String(targetPoints));
+      if (stopLossPoints !== undefined) params.set('completeStop', String(stopLossPoints));
       const response = await apiPost(`/order/buy?${params.toString()}`);
       if (!response.ok) {
         setOrderError(describeOrderError({ error: await readError(response) }));
@@ -221,7 +221,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
   const setTargetStopLoss = useCallback(async (token: string, targetPoints: number, stopLossPoints: number, broker?: string): Promise<boolean> => {
     setOrderError(null);
     try {
-      const response = await apiPost('/order/settarget', { token, targetPoints, stopLossPoints, ...(broker ? { broker } : {}) });
+      const response = await apiPost('/order/settarget', { token, target: targetPoints, completeStop: stopLossPoints, ...(broker ? { broker } : {}) });
       if (!response.ok) {
         setOrderError(await readError(response));
         return false;

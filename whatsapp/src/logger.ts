@@ -1,4 +1,4 @@
-// JSON lines on stdout; `npm run dev` tees stdout into logs/<name>.log (gopocket.log / whatsapp.log).
+// JSON lines on stdout; `npm run dev` tees stdout into ../icici/logs/<gopocket|whatsapp>/<name>.log.
 
 function logEvent(level: 'info' | 'error', message: string, extra?: Record<string, unknown>): void {
   const entry = { timestamp: new Date().toISOString(), level, message, ...extra };
