@@ -1,6 +1,6 @@
 import MomentumSignal from './MomentumSignal';
 import { investmentForBroker } from '../prism/configVocabulary';
-import { entryStartTime, isBeforeEntryStart } from '../util/entryStart';
+import { effectiveStartTime, isBeforeEntryStart } from '../util/entryStart';
 import { BrokerRetry,isPermanentRejection } from '../util/brokerRetry';
 import { NonFiniteAlert,profitTotalOf,shouldTrip } from './finiteGuard';
 import * as fs from 'fs';
@@ -898,7 +898,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
         if (this.state.rootNoFunds) { this.gateLog.log('root buy refused for insufficient funds - not retried today (reset re-arms)'); return; }
         if (this.rootTaken()) { this.gateLog.log('root already opened today'); return; }
         // Only a NEW root waits (the first one and a re-selection alike): settlement, exits, hedges and EOD close are all handled above or elsewhere.
-        if (isBeforeEntryStart('10:00')) { this.gateLog.log(`before settings.entryStartTime ${entryStartTime() ?? '10:00'}`); return; }
+        if (isBeforeEntryStart('10:00', new Date(), this.cfg()?.startTime)) { this.gateLog.log(`before start time ${effectiveStartTime('10:00', this.cfg()?.startTime)}`); return; }
 
         this.entering = true; // synchronous, before any await
         // The root buy may wait minutes for its fill: this tick handler returns meanwhile (`entering` holds the slot).

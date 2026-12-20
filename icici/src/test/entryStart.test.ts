@@ -3,7 +3,7 @@
  * Run: npx tsc, then: node ./dist/test/entryStart.test.js   (MOCK_BROKER must be unset: mock mode bypasses the gate)
  */
 import configService from '../prism/ConfigService';
-import { entryStartTime, isBeforeEntryStart } from '../util/entryStart';
+import { blockStartTime, entryStartTime, isBeforeEntryStart } from '../util/entryStart';
 
 function assert(condition: boolean, message: string) {
     console.log(`  ${condition ? 'PASS' : 'FAIL'}: ${message}`);
@@ -30,5 +30,7 @@ async function main() {
     assert(isBeforeEntryStart('10:00', at(9, 59)) === true && isBeforeEntryStart('10:00', at(10, 0)) === false, 'no setting: the strategy fallback applies (ScaledHedged 10:00)');
     setStart('11:30');
     assert(isBeforeEntryStart('10:00', at(11, 0)) === true, 'the setting wins over the fallback');
+    assert(isBeforeEntryStart('10:00', at(10, 4), '10:05') === true && isBeforeEntryStart('10:00', at(11, 40), '10:05') === false, 'a block startTime wins over the global setting');
+    assert(blockStartTime('25:00') === undefined && isBeforeEntryStart('10:00', at(11, 0), '25:00') === true, 'an invalid block startTime is ignored (global applies)');
 }
 main().then(() => process.exit(process.exitCode ?? 0));

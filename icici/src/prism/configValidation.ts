@@ -114,6 +114,8 @@ function renamedKeyErrors(label: string, obj: Record<string, any>): string[] {
 // maxInvestment may be quoted in YAML ("100000"): a plain numeric string is
 // accepted and converted to a number. Anything else (e.g. "1,00,000") is left
 // as-is so validation rejects it.
+const START_TIME_BLOCKS = ['SimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledOnceSimpleContinuousStrategy', 'DoubledAlwaysSimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'AddOnStopSimpleContinuousStrategy', 'ScaledHedgedStrategy'];
+
 export function coerceMaxInvestment(v: unknown): unknown {
     if (typeof v === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(v)) return Number(v);
     return v;
@@ -306,6 +308,11 @@ export function validateNumericRanges(label: string, obj: Record<string, any>): 
         } else if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(obj.eodCloseTime))) {
             errors.push(`${label}.eodCloseTime must be 'HH:mm' (24-hour), got ${JSON.stringify(obj.eodCloseTime)}`);
         }
+    }
+
+    // startTime: per-block 'HH:mm' (24-hour), the earliest new root of the SimpleContinuous family and ScaledHedgedStrategy; overrides settings.entryStartTime.
+    if (obj.startTime != null && START_TIME_BLOCKS.includes(label) && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(obj.startTime))) {
+        errors.push(`${label}.startTime must be 'HH:mm' (24-hour), got ${JSON.stringify(obj.startTime)}`);
     }
 
     // entryStartTime: global only ('HH:mm', 24-hour): earliest new entry for ScaledHedgedStrategy, DoubledOnceSimpleContinuousStrategy (new root) and HighLowStrategy.

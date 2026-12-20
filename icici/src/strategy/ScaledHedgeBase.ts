@@ -18,7 +18,7 @@ import { isCoveredByOthers } from './maxProfitLock';
 import { noteRestingPlaced,noteRestingFilled,restingFromPending } from './restingCover';
 import { expiryDayOverrideOf } from '../util/expirySkip';
 import { INDEX_LOT_SIZE,NIFTY_FREEZE_QUANTITY } from '../constants';
-import { entryStartTime,isBeforeEntryStart } from '../util/entryStart';
+import { effectiveStartTime,isBeforeEntryStart } from '../util/entryStart';
 import ContinuousHedgeBase,{ ROOT_MIN_PREMIUM,PENDING_HEDGE_RETRY_MS,EOD_RETRY_MS,Right,SimpleLeg,State,PendingRootBuy,opposite,PairContract } from './ContinuousHedgeBase';
 
 // Common code of ScaledHedgedStrategy: the latest CE/PE picks stay subscribed (a fresh ATM contract is picked per hedge), maxInvestment cap, scaled hedge size.
@@ -259,7 +259,7 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
         if (this.state.rootNoFunds) { this.gateLog.log('root buy refused for insufficient funds - not retried today (reset re-arms)'); return; }
         if (this.rootTaken()) { this.gateLog.log('root already opened today'); return; }
         // Only a NEW root waits (the first one and a re-selection alike): settlement, exits, hedges and EOD close are all handled above or elsewhere.
-        if (isBeforeEntryStart('10:00')) { this.gateLog.log(`before settings.entryStartTime ${entryStartTime() ?? '10:00'}`); return; }
+        if (isBeforeEntryStart('10:00', new Date(), this.cfg()?.startTime)) { this.gateLog.log(`before start time ${effectiveStartTime('10:00', this.cfg()?.startTime)}`); return; }
 
         this.entering = true; // synchronous, before any await
         // The root buy may wait minutes for its fill: this tick handler returns meanwhile (`entering` holds the slot).
