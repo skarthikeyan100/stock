@@ -4,7 +4,7 @@ import SteppedSimpleContinuousStrategy from './SteppedSimpleContinuousStrategy';
 // hedge bought against the same open leg is DOUBLE the previous one, from initialQuantity x 2, up to step 3 (Stepped's limit, MAX_HEDGE_STEP).
 //   CE root 65 stops -> PE hedge 130 (2x); the PE closes at a profit -> the next hedge of the CE is 260 (4x); closes -> 520 (8x), and 520 after that.
 // Stepped grows 130, 260, 390 (2 x step); this is 2 ^ step. The step counting (child legs of the open leg, stepBase), the completeStop / reset restart at
-// initialQuantity, maxHedgeQuantity / maxInvestment trim and step-down are all inherited.
+// initialQuantity, maxHedgeQuantity / maxInvestment trim are all inherited.
 // The sibling DoubledOnceSimpleContinuousStrategy keeps the hedge at 2 x the protected leg instead.
 // Config type: DoubledAlwaysSimpleContinuousStrategy. Its state file is .DoubledAlwaysSimpleContinuousStrategy.<userId>.json.
 export default class DoubledAlwaysSimpleContinuousStrategy extends SteppedSimpleContinuousStrategy {

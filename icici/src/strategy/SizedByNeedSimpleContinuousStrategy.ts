@@ -5,7 +5,7 @@ import SteppedSimpleContinuousStrategy from './SteppedSimpleContinuousStrategy';
 // SizedByNeedSimpleContinuousStrategy: SteppedSimpleContinuousStrategy with one change: the hedge of an open leg is sized by what still needs recovering.
 //   need = open loss of the leg + goal (initialQuantity x target) - realized P&L of the leg's closed hedges
 //   quantity = need / target, rounded up to whole lots, at most the step's size (2 x step x initialQuantity)
-// An open leg whose need is 0 or less gets no hedge; its ticks are checked again. There is no step-down (hedgeReduce* keys are not read).
+// An open leg whose need is 0 or less gets no hedge; its ticks are checked again. There is no step-down (removed from the Stepped family 2026-12-21).
 // A follow-up of a CLOSED leg has no price condition: while an opposite leg is open it buys at least one lot.
 // The initialQuantity buy after a completeStop and a follow-up with no open leg are unchanged.
 // Config type: SizedByNeedSimpleContinuousStrategy. Its state file is .SizedByNeedSimpleContinuousStrategy.<userId>.json.

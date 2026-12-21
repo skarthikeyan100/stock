@@ -7,8 +7,7 @@ import { SimpleLeg } from './ContinuousHedgeBase';
 //   CE root 130 -> its hedge PE is 260; the PE closes at a profit -> the next hedge of the CE is again 260;
 //   the CE closes at a profit with the PE (260) still open -> the PE is now the leg to protect, so its hedge CE is 520.
 // The quantity of the leg being protected is the base (not initialQuantity), so after a completeStop or a reset the size is not restarted at initialQuantity
-// either: the ladder those set (ladderQty) is cleared again. Everything else is inherited: maxHedgeQuantity / maxInvestment trim, step-down (inert here: the
-// halved size never goes below 2 x the open quantity, which is the full size), targets, stops, max profit.
+// either: the ladder those set (ladderQty) is cleared again. Everything else is inherited: maxHedgeQuantity / maxInvestment trim, targets, stops, max profit.
 // Config type: DoubledOnceSimpleContinuousStrategy. Its state file is .DoubledOnceSimpleContinuousStrategy.<userId>.json.
 export default class DoubledOnceSimpleContinuousStrategy extends SteppedSimpleContinuousStrategy {
 

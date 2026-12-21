@@ -93,8 +93,6 @@ export interface SimpleLeg {
     // (2026-11-25 Breeze L12: the flag stayed true with no hedge leg after the restart cleared the in-memory latch, so the leg hung unhedged).
     // `inFlight`: recorded BEFORE the buy call (which waits up to BUY_FILL_WAIT), so a restart in the middle of the wait cannot buy it twice.
     pendingHedge?: { tsym: string; token: string; exchange: 'NFO' | 'BFO'; strike: number; right: Right; premium: number; qty: number; same?: boolean; at: number; addToLegId?: string; heldBefore?: number; noFunds?: string; inFlight?: boolean };
-    hedgeStep?: number; // step-down of this (open) leg's hedge size: how many times it has been halved (header 3)
-    hedgeStepChildren?: number; // closed child legs there were at the last step: the next step needs one more
     capBlocked?: number; // the maxInvestment that could not pay one lot of this leg's hedge: nothing is done until the configured value differs
     hedgeSteps?: number; // hedge buys made for this leg, one per `stop` step (absent on legs saved before the per-step re-hedge: normalised in the adverse trigger)
     addServed?: number; // AddOnStop: `stop` steps of this leg's fall already served (the hedge buy counts as the first step, then one add per further step); absent = not seen yet
@@ -106,7 +104,6 @@ export interface SimpleLeg {
     ladderQty?: number; // quantity of the next hedge / follow-up bought for this leg (starts at initialQuantity), instead of the size from its own quantity
     levelFrom?: number; // price its hedge level is counted from, instead of its entry
     stepBase?: number; // DoubledOnceSimpleContinuous: child legs of this leg that do not count as used hedge steps (they were bought before the steps restarted)
-    noStepDown?: boolean; // DoubledOnceSimpleContinuous: the steps of this leg restarted after a completeStop, its hedge size is not stepped down any more
     levelReset?: boolean; // a hedge buy of this leg was already in flight / unconfirmed at the restart: the leg it creates is level 1
     ended?: boolean; // closed leg settled by a reset(): no follow-up of any kind (lost follow-up, stale hedged flag, queued hedge) is ever run for it; kept for P&L / sell ownership / fill matching
     avgDone?: number; // AveragingStrategy: adds made to this leg (the index of the next step)
@@ -145,7 +142,6 @@ export const HEDGE_MULTIPLIER = 2;
  // V1: hedge quantity = HEDGE_MULTIPLIER x the causing leg quantity
 export const PRICE_FRESH_MS = 10_000;
  // an open leg's tick older than this does not prove the hedge price condition (header 3)
-export const DEFAULT_REDUCE_SURPLUS_RATIO = 0.25;
 export const DOUBLE_RETRY_MS = 30_000;
 
 export interface PairContract { tradingSymbol: string; token: string; exchange: 'NFO' | 'BFO'; strike: number; premium: number }
@@ -284,8 +280,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
 
 
     // completeStop rule (2026-12-11): once a leg is exited by its completeStop, the hedge steps start over. For an open leg of the OPPOSITE right the next hedge
-    // is initialQuantity whatever its own size, later ones follow from that (ladderAfter), its level is counted from its price now and the step-down
-    // starts over. State only: runs where the fill is booked (live or reconcile), so it survives a restart.
+    // is initialQuantity whatever its own size, later ones follow from that (ladderAfter), its level is counted from its price now. State only: runs where the fill is booked (live or reconcile), so it survives a restart.
     protected restartStepsAfterStop(stopped: SimpleLeg): void {
         const byStop = stopped.stopExit && stopped.soldValue / stopped.soldQty < stopped.entry;
         stopped.stopExit = undefined;
@@ -300,8 +295,6 @@ export default abstract class ContinuousHedgeBase extends Strategy {
             survivor = true;
             if (initial > 0) leg.ladderQty = initial;
             leg.levelFrom = leg.lastLtp && leg.lastLtp > 0 ? Math.min(leg.entry, leg.lastLtp) : leg.entry;
-            leg.hedgeStep = undefined;
-            leg.hedgeStepChildren = legs.filter((c) => c.parentId === leg.id && c.status === 'closed' && c.soldQty > 0).length;
             // A cap that could not pay for the old size is tried again with the new one.
             if (leg.capBlocked !== undefined && !leg.noFunds && !leg.pendingHedge) { leg.capBlocked = undefined; leg.hedged = false; }
         }
@@ -483,7 +476,6 @@ export default abstract class ContinuousHedgeBase extends Strategy {
         const goneSold = children.filter((c) => c.status === 'closed' && c.soldQty > 0).length;
         const r: SimpleLeg = { ...leg, carriedFromDay: old.day, role: leg.added ? leg.role : 'root', hadHedge: leg.hadHedge || children.length > 0 };
         if (goneBought > 0) r.stepBase = (leg.stepBase ?? 0) - goneBought;
-        if (leg.hedgeStepChildren !== undefined) r.hedgeStepChildren = leg.hedgeStepChildren - goneSold;
         if (leg.noFunds || leg.capBlocked !== undefined) r.hedged = false; // refused that day: tried again
         delete r.noFunds; delete r.capBlocked; delete r.pendingHedge; delete r.hedgeWaiting; delete r.levelReset;
         delete r.lockPrice; delete r.exiting; delete r.stopExit; delete r.cancelSell; delete r.pnlRef; delete r.pnlRefPending;
@@ -1802,8 +1794,6 @@ export default abstract class ContinuousHedgeBase extends Strategy {
 
     // Reset = new start for a live leg's hedge steps: the closed children it already has no longer count as used steps. Overridden where steps are counted from children.
     protected restartLiveLegSteps(leg: SimpleLeg): void {
-        leg.hedgeStep = undefined;
-        leg.hedgeStepChildren = Object.values(this.state.legs).filter((c) => c.parentId === leg.id && c.status === 'closed' && c.soldQty > 0).length;
         leg.stepBase = Object.values(this.state.legs).filter((c) => c.parentId === leg.id && c.qty > 0).length;
     }
 
