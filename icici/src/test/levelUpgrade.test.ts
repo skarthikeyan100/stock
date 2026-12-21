@@ -13,7 +13,7 @@ async function throws(fn: () => Promise<unknown>, part: string): Promise<boolean
 async function main() {
     const db = installFakeDb();
     const users = db.collection('users');
-    const seed = (email: string, extra: Record<string, any> = {}) => users.insertOne({ email, name: email, role: 'user', enabled: true, proficiencyLevel: 'beginner', accountCapital: 100000, investmentAmount: 100000, profitSplitPercent: 35, ...extra });
+    const seed = (email: string, extra: Record<string, any> = {}) => users.insertOne({ email, name: email, role: 'user', enabled: true, proficiencyLevel: 'beginner', accountCapital: 100000, investmentAmount: 100000, ...extra });
 
     console.log('canRequestUpgrade');
     assert(canRequestUpgrade({ proficiencyLevel: undefined }).ok, 'a Beginner can request');
@@ -39,7 +39,7 @@ async function main() {
     console.log('decideUpgradeRequest approve');
     const ok = await decideUpgradeRequest(r1.id, 'approve', 'admin@x.com');
     const u: any = await getUser('a@x.com');
-    assert(u.proficiencyLevel === 'advanced' && u.accountCapital === 200000 && u.investmentAmount === 200000 && u.profitSplitPercent === 25, 'approval makes the user Advanced with 2L capital');
+    assert(u.proficiencyLevel === 'advanced' && u.accountCapital === 200000 && u.investmentAmount === 200000 && u.profitSplitPercent === undefined, 'approval makes the user Advanced with 2L capital and sets no profit split');
     assert(u.advancedSince instanceof Date && u.advancedAcceptance === undefined, 'records when');
     assert(ok.request.status === 'approved' && ok.request.decidedBy === 'admin@x.com', 'request marked approved by the admin');
     assert(await throws(() => decideUpgradeRequest(r1.id, 'approve', 'admin@x.com'), 'already decided'), 'a second approve of the same request is refused');

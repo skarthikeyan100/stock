@@ -22,8 +22,8 @@ export interface LevelRules {
 }
 
 export const DEFAULT_LEVEL_RULES: Record<ProficiencyLevel, Omit<LevelRules, 'level'>> = {
-    beginner: { maxDailyDrawdownPercent: 15, maxWeeklyDrawdownPercent: 30, maxLossPerTradePercent: 10, maxDailyProfitPercent: 15, maxTradesPerDay: 3, capital: 100000, profitSplitPercent: 35 },
-    advanced: { maxDailyDrawdownPercent: 15, maxWeeklyDrawdownPercent: 30, maxLossPerTradePercent: 10, maxDailyProfitPercent: 15, maxTradesPerDay: 3, capital: 200000, profitSplitPercent: 25 },
+    beginner: { maxDailyDrawdownPercent: 15, maxWeeklyDrawdownPercent: 30, maxLossPerTradePercent: 10, maxDailyProfitPercent: 15, maxTradesPerDay: 5, capital: 100000, profitSplitPercent: 35 },
+    advanced: { maxDailyDrawdownPercent: 15, maxWeeklyDrawdownPercent: 30, maxLossPerTradePercent: 10, maxDailyProfitPercent: 15, maxTradesPerDay: 5, capital: 200000, profitSplitPercent: 25 },
 };
 
 export function normalizeLevel(v: unknown): ProficiencyLevel {

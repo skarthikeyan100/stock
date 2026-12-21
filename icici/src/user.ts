@@ -102,7 +102,8 @@ export interface User {
     aadharDocId?: string;
     aadharVerified: boolean;
     // Payments & payouts
-    profitSplitPercent: number;
+    /** Contractor accounts only (research portal). Employees have no profit split. */
+    profitSplitPercent?: number;
     // 'beginner' (default) or 'advanced': picks the rules in config.yml settings.levelRules.
     proficiencyLevel?: 'beginner' | 'advanced';
     // Set when the user becomes Advanced.
@@ -262,7 +263,6 @@ export async function getOrCreateUser(rawEmail: string, name: string, picture: s
         if ((existing.investmentAmount ?? existing.accountCapital) === undefined) updates.investmentAmount = levelDefaultsFor('beginner').accountCapital;
         if (existing.useGTT === undefined) updates.useGTT = true;
         if (existing.aadharVerified === undefined) updates.aadharVerified = false;
-        if (existing.profitSplitPercent === undefined) updates.profitSplitPercent = levelDefaultsFor('beginner').profitSplitPercent;
         if (existing.entityType === undefined) updates.entityType = 'individual';
         if (existing.gstVerified === undefined) updates.gstVerified = false;
         if (Object.keys(updates).length > 0) await col.updateOne({ email }, { $set: updates });
@@ -275,7 +275,6 @@ export async function getOrCreateUser(rawEmail: string, name: string, picture: s
             name: updates.name ?? existing.name,
             picture: updates.picture ?? existing.picture,
             aadharVerified: updates.aadharVerified ?? existing.aadharVerified,
-            profitSplitPercent: updates.profitSplitPercent ?? existing.profitSplitPercent,
             entityType: updates.entityType ?? existing.entityType,
             gstVerified: updates.gstVerified ?? existing.gstVerified,
         } as User);
@@ -301,7 +300,6 @@ export async function getOrCreateUser(rawEmail: string, name: string, picture: s
         dobVerified: false,
         panVerified: false,
         aadharVerified: false,
-        profitSplitPercent: levelDefaultsFor('beginner').profitSplitPercent,
         entityType: 'individual',
         gstVerified: false,
     };
@@ -321,7 +319,7 @@ export async function getAllUsers(): Promise<User[]> {
     return docs.map((d) => withCanonicalFields(d as unknown as User));
 }
 
-export async function updateUserSettings(email: string, settings: { lossLimit?: number | null; weeklyLossLimit?: number | null; perTradeLossLimit?: number | null; maxProfit?: number | null; maxTrades?: number | null; lotLimit?: number; lotCount?: number; investmentMode?: string; investmentModeLocked?: boolean; accountCapital?: number; investmentAmount?: number; useGTT?: boolean; broker?: 'kite' | 'ant' | 'breeze'; brokers?: string[]; enabled?: boolean; perOrderCap?: number | null; strategyCapital?: number | null; allottedCapital?: number | null; manualTarget?: number | null; manualCompleteStop?: number | null; profitSplitPercent?: number; proficiencyLevel?: 'beginner' | 'advanced' }): Promise<User | null> {
+export async function updateUserSettings(email: string, settings: { lossLimit?: number | null; weeklyLossLimit?: number | null; perTradeLossLimit?: number | null; maxProfit?: number | null; maxTrades?: number | null; lotLimit?: number; lotCount?: number; investmentMode?: string; investmentModeLocked?: boolean; accountCapital?: number; investmentAmount?: number; useGTT?: boolean; broker?: 'kite' | 'ant' | 'breeze'; brokers?: string[]; enabled?: boolean; perOrderCap?: number | null; strategyCapital?: number | null; allottedCapital?: number | null; manualTarget?: number | null; manualCompleteStop?: number | null; proficiencyLevel?: 'beginner' | 'advanced' }): Promise<User | null> {
     const update: any = {};
     const lotLimit = settings.lotLimit ?? settings.lotCount;
     if (lotLimit !== undefined) { update.lotLimit = lotLimit; update.lotCount = lotLimit; }
@@ -353,7 +351,6 @@ export async function updateUserSettings(email: string, settings: { lossLimit?: 
     const strategyCapital = settings.strategyCapital !== undefined ? settings.strategyCapital : settings.allottedCapital;
     if (strategyCapital === null) { unset.strategyCapital = ''; unset.allottedCapital = ''; }
     else if (strategyCapital !== undefined) { update.strategyCapital = strategyCapital; update.allottedCapital = strategyCapital; }
-    if (settings.profitSplitPercent !== undefined) update.profitSplitPercent = settings.profitSplitPercent;
     if (settings.proficiencyLevel !== undefined) update.proficiencyLevel = settings.proficiencyLevel;
     const ops: any = {};
     if (Object.keys(update).length > 0) ops.$set = update;
@@ -362,11 +359,11 @@ export async function updateUserSettings(email: string, settings: { lossLimit?: 
     return getUser(email);
 }
 
-/** Makes the user Advanced (once: a no-op when they already are) and sets the Advanced capital and profit share. Returns whether this call did it. */
-export async function markAdvanced(email: string, f: { accountCapital: number; profitSplitPercent: number }): Promise<boolean> {
+/** Makes the user Advanced (once: a no-op when they already are) and sets the Advanced capital. Returns whether this call did it. */
+export async function markAdvanced(email: string, f: { accountCapital: number }): Promise<boolean> {
     const res: any = await collection().updateOne(
         { email, proficiencyLevel: { $ne: 'advanced' } },
-        { $set: { proficiencyLevel: 'advanced', advancedSince: new Date(), accountCapital: f.accountCapital, investmentAmount: f.accountCapital, profitSplitPercent: f.profitSplitPercent } }
+        { $set: { proficiencyLevel: 'advanced', advancedSince: new Date(), accountCapital: f.accountCapital, investmentAmount: f.accountCapital } }
     );
     return (res?.modifiedCount ?? res?.result?.nModified ?? 0) > 0;
 }

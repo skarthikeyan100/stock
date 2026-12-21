@@ -141,6 +141,7 @@ Basis: `docs/guides/strategies.md`, `docs/architecture/Architecture.md`, `docs/a
 
 ## 8. Users, levels and accounts
 - Google login (admin only), employee username/password sign-in (rate limited), change and admin reset of passwords, analyst invite links, signed session cookie, 30-day expiry, `sessionsValidAfter` revocation, CSRF POST-only rule
+- Employee trading rules: buys only 10:00-15:00 IST (`settings.tradingWindow`), one trade per IST clock hour (`settings.maxTradesPerHour`), 5 trades a day (`levelRules.<level>.maxTradesPerDay`); exits are never blocked (`src/tradingHours.ts`, checked in `routes/trading.ts`). No profit split for employees
 - Employee create/delete (no role change), settings, profile, KYC verify flags, PAN/Aadhaar documents (GridFS), bank details, offer letter generated at creation
 - Beginner/Advanced levels from `settings.levelRules`; level table single source; public rules endpoint
 - Upgrade requests; capital-increase requests (successful-weeks rule); admin decisions

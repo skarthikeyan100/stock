@@ -1,0 +1,43 @@
+/**
+ * When an employee (any non-admin frontend user) may START a trade, and how often.
+ *   settings.tradingWindow:    { start: 'HH:MM', end: 'HH:MM' }  IST; a buy is accepted from start up to (not including) end. Default 10:00 - 15:00.
+ *   settings.maxTradesPerHour: trades that may start in one IST clock hour (10:00-10:59, 11:00-11:59, ...). Default 1.
+ * Only new buys are gated: exits (stop, target, square-off) are never blocked by the window. A buy still waiting for its fill counts as started now.
+ */
+export interface TradingHours { start: string; end: string; maxTradesPerHour: number }
+
+export const DEFAULT_TRADING_HOURS: TradingHours = { start: '10:00', end: '15:00', maxTradesPerHour: 1 };
+
+const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
+export const validHHMM = (v: unknown): v is string => typeof v === 'string' && HHMM.test(v);
+const minutesOf = (hhmm: string): number => { const m = HHMM.exec(hhmm)!; return Number(m[1]) * 60 + Number(m[2]); };
+
+export function tradingHoursFrom(settings: Record<string, any> | undefined): TradingHours {
+    const w = settings?.tradingWindow ?? {};
+    const start = validHHMM(w.start) ? w.start : DEFAULT_TRADING_HOURS.start;
+    const end = validHHMM(w.end) ? w.end : DEFAULT_TRADING_HOURS.end;
+    const per = settings?.maxTradesPerHour;
+    // A reversed or empty window in the file falls back to the default rather than blocking every buy silently.
+    if (minutesOf(start) >= minutesOf(end)) return { ...DEFAULT_TRADING_HOURS, maxTradesPerHour: Number.isInteger(per) && per > 0 ? per : DEFAULT_TRADING_HOURS.maxTradesPerHour };
+    return { start, end, maxTradesPerHour: Number.isInteger(per) && per > 0 ? per : DEFAULT_TRADING_HOURS.maxTradesPerHour };
+}
+
+const IST_OFFSET_MS = 5.5 * 3600_000;
+const istMinuteOfDay = (ms: number): number => Math.floor((((ms + IST_OFFSET_MS) % 86_400_000) + 86_400_000) % 86_400_000 / 60_000);
+const istHourKey = (ms: number): number => Math.floor((ms + IST_OFFSET_MS) / 3_600_000);
+
+/**
+ * The reason a buy at `now` (epoch ms) is refused, or undefined when it may go ahead.
+ * `startedMs`: start times of the trades the user has opened today; `waiting`: buys placed but not yet filled.
+ */
+export function tradingHoursError(a: { now: number; hours: TradingHours; startedMs: number[]; waiting: number }): string | undefined {
+    const { now, hours } = a;
+    const minute = istMinuteOfDay(now);
+    if (minute < minutesOf(hours.start) || minute >= minutesOf(hours.end)) return `Trading is open from ${hours.start} to ${hours.end} IST only`;
+    const thisHour = istHourKey(now);
+    const inHour = a.startedMs.filter((ms) => istHourKey(ms) === thisHour).length + a.waiting;
+    if (inHour >= hours.maxTradesPerHour) {
+        return `Trade limit reached: at most ${hours.maxTradesPerHour} trade${hours.maxTradesPerHour === 1 ? '' : 's'} per hour (${inHour} already this hour). Next hour starts at ${String((Math.floor(minute / 60) + 1) % 24).padStart(2, '0')}:00 IST`;
+    }
+    return undefined;
+}

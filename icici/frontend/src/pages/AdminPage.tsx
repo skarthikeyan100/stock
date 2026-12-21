@@ -512,7 +512,7 @@ export default function AdminPage() {
   };
 
   const handleMakeAdvanced = async (u: UserRow) => {
-    if (!window.confirm(`Make ${u.name} an Advanced user? Advanced is permanent and moves them to the Advanced capital and profit split.`)) return;
+    if (!window.confirm(`Make ${u.name} an Advanced user? Advanced is permanent and moves them to the Advanced capital.`)) return;
     try {
       const res = await apiPost(`/users/${encodeURIComponent(u.email)}/settings`, { proficiencyLevel: 'advanced' });
       if (!res.ok) throw new Error(await readError(res));

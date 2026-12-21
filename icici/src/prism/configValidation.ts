@@ -3,6 +3,7 @@
 // for the full investigation behind the field lists and the grandfathering
 // behavior in validateFlatConfig.
 
+import { validHHMM } from '../tradingHours';
 import { FRONTEND_STRATEGY_TYPE } from '../util/frontendUsers';
 import { PERCENT_KEYS, toPercentNumber } from './percentConfig';
 import { isBrokerName } from '../util/brokerName';
@@ -163,6 +164,14 @@ export function validateNumericRanges(label: string, obj: Record<string, any>): 
         if (label !== 'settings') errors.push(`${label}.resetTripEnabled is a global setting - move it to settings.resetTripEnabled`);
         else if (typeof obj.resetTripEnabled !== 'boolean') errors.push(`settings.resetTripEnabled must be true or false (got ${JSON.stringify(obj.resetTripEnabled)})`);
     }
+
+    // settings.tradingWindow / settings.maxTradesPerHour: when and how often a non-admin frontend user may start a trade (src/tradingHours.ts).
+    if (label === 'settings' && obj.tradingWindow !== undefined && obj.tradingWindow !== null) {
+        const w = obj.tradingWindow;
+        if (typeof w !== 'object' || Array.isArray(w) || !validHHMM(w.start) || !validHHMM(w.end)) errors.push("settings.tradingWindow must be { start: 'HH:MM', end: 'HH:MM' } (IST, 24-hour)");
+        else if (w.start >= w.end) errors.push('settings.tradingWindow.start must be earlier than end');
+    }
+    if (label === 'settings' && obj.maxTradesPerHour !== undefined && obj.maxTradesPerHour !== null && !(Number.isInteger(obj.maxTradesPerHour) && obj.maxTradesPerHour > 0)) errors.push('settings.maxTradesPerHour must be a positive whole number');
 
     // settings.levelRules: per proficiency level (beginner / advanced) the daily, weekly and per-trade loss limits (percent), the starting capital (rupees) and the profit share (percent).
     if (label === 'settings' && obj.levelRules !== undefined && obj.levelRules !== null) {

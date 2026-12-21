@@ -111,7 +111,7 @@ export async function createEmployee(a: NewEmployee): Promise<User> {
         ...(a.lossLimit !== undefined ? { lossLimit: a.lossLimit } : {}), lotLimit, lotCount: lotLimit, investmentMode: level === 'advanced' ? 'investmentAmount' : 'lotCount',
         accountCapital: defaults.accountCapital, investmentAmount: defaults.accountCapital, useGTT: true, role: EMPLOYEE_ROLE, createdAt: new Date(), enabled: true,
         emailVerified: false, phoneVerified: false, addressVerified: false, dobVerified: false, panVerified: false, aadharVerified: false,
-        profitSplitPercent: defaults.profitSplitPercent, entityType: 'individual', gstVerified: false,
+        entityType: 'individual', gstVerified: false,
         ...(level === 'advanced' ? { proficiencyLevel: 'advanced' as const, advancedSince: new Date() } : {}),
     };
     try {

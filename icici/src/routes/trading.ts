@@ -16,6 +16,7 @@ import { isOpenedToday, openedFilterOf } from '../util/openedToday';
 import { effectiveLimits } from '../levelLimits';
 import { closedTradeRows } from '../util/closedTradeRows';
 import { gateBuy, gateSetTarget } from '../levelGate';
+import { tradingHoursError, tradingHoursFrom } from '../tradingHours';
 import { normalizeLevel } from '../levelRules';
 import { NOT_PLACED_TAG, ORDER_MAY_BE_LIVE_TAG } from '../ipc/orderProtocol';
 import { wasFlashContractShown } from './priceFeed';
@@ -57,7 +58,7 @@ function validateBuyQuery(q: Record<string, unknown>): string | null {
 // old name, none of these ever called prismExecutor.ts; the "prism" prefix
 // was actively misleading now that Prism is a real third broker with its own
 // distinct routes elsewhere.
-// Trades a user may start in a day: their own maxTrades (admin screen), else settings.levelRules.<level>.maxTradesPerDay (default 3). Admins are exempt.
+// Trades a user may start in a day: their own maxTrades (admin screen), else settings.levelRules.<level>.maxTradesPerDay (default 5). Admins are exempt.
 const maxTradesFor = (buyer: any): number => effectiveLimits(buyer ?? {}, buyer?.proficiencyLevel, buyer?.accountCapital ?? buyer?.investmentAmount, configService.getConfig().settings as any).maxTrades;
 
 // A buy waits up to 5 minutes for its fill (BUY_FILL_WAIT), longer than the page's request can live (Cloudflare ends one after about 100 s). A buy
@@ -101,6 +102,8 @@ router.post('/order/buy', requireAuth, async function (req: express.Request, res
                 if (t.user === user && isOpenedToday(t.entryTime)) started.add(`${t.broker}|${t.token}|${new Date(t.entryTime).getTime()}`);
             }
             const waiting = buysWaiting.get(user)?.size ?? 0;
+            const hoursError = tradingHoursError({ now: Date.now(), hours: tradingHoursFrom(settings), startedMs: [...started].map((k) => Number(k.split('|').pop())), waiting });
+            if (hoursError) { res.status(403).json({ error: hoursError }); return; }
             if (started.size + waiting >= maxTradesFor(buyer)) {
                 res.status(403).json({ error: `Trade limit reached: at most ${maxTradesFor(buyer)} trades a day (${started.size} today${waiting ? `, ${waiting} waiting to fill` : ''})` });
                 return;
@@ -244,6 +247,8 @@ router.post('/order/buy-locked', requireAuth, requireCsrfHeader, async function 
                     if (o.userId === user && o.action === 'Buy' && !openContracts.has(`${o.broker}|${o.token}`)) resting.add(`${o.broker}|${o.token}`);
                 }
                 const waiting = resting.size + (buysWaiting.get(user)?.size ?? 0); // resting limit buys and market buys still waiting for their fill
+                const hoursError = tradingHoursError({ now: Date.now(), hours: tradingHoursFrom(settings), startedMs: [...started].map((k) => Number(k.split('|').pop())), waiting });
+                if (hoursError) { res.status(403).json({ error: hoursError }); return; }
                 if (started.size + waiting >= maxTradesFor(buyer)) {
                     res.status(403).json({ error: `Trade limit reached: at most ${maxTradesFor(buyer)} trades a day (${started.size} today${waiting ? `, ${waiting} waiting to fill` : ''})` });
                     return;

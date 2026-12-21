@@ -63,7 +63,7 @@ export async function applyAdvanced(email: string, a: { capital?: number } = {})
     if (!user) throw new Error('User not found');
     if (normalizeLevel(user.proficiencyLevel) === 'advanced') return user;
     const defaults = levelDefaultsFor('advanced');
-    await markAdvanced(email, { accountCapital: a.capital ?? defaults.accountCapital, profitSplitPercent: defaults.profitSplitPercent });
+    await markAdvanced(email, { accountCapital: a.capital ?? defaults.accountCapital });
     return getUser(email);
 }
 
