@@ -30,6 +30,8 @@ export class Settings {
     logQuotes = false
     /** false stops the option tick history (Mongo `tickHistory`, 36 h TTL, written by the data process); absent or true = on */
     storeTicks?: boolean
+    /** Which source feeds ticks to the `data` process, read at its start: 'prism' (default; the Prism capture socket) or 'ant' (AliceBlue websocket). */
+    tickFeed?: 'prism' | 'ant'
     /** 'HH:mm': the one end-of-day close time for every strategy (never a per-strategy key) */
     eodCloseTime?: string
     /** 'HH:mm': earliest time ScaledHedgedStrategy (default 10:00) and HighLowStrategy (default no limit) may open a new position */

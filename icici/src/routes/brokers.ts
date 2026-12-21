@@ -41,6 +41,9 @@ const BROKER_ROUTES: Record<BrokerName, BrokerRoute> = {
     },
     ant: {
         callbackParams: (req) => ({ authCode: req.query.authCode as string, userId: req.query.userId as string }),
+        // With settings.tickFeed 'ant' the `data` process streams from ANT and may have started before this login; with 'prism' the command only
+        // makes it retry its capture connection (harmless).
+        reconnectCmd: { cmd: 'reconnect' },
     },
     kite: {
         callbackParams: (req) => ({ requestToken: req.query.request_token as string }),

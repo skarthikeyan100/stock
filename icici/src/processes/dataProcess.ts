@@ -10,6 +10,9 @@ installIpv4OnlyHostOverride();
 import Log from '../util/Log';
 import Mongo from '../tools/mongo';
 import PrismDataStream from './data/PrismDataStream';
+import AntDataStream from './data/AntDataStream';
+import ANT from '../ant/ANT';
+import configService from '../prism/ConfigService';
 import { DataStream } from './data/DataStream';
 import { DataServer } from './data/DataServer';
 import { getTickStore } from './data/TickStore';
@@ -26,8 +29,18 @@ async function main() {
 
     // Ticks are broadcast to every connected client (the server is created below, before any stream connects).
     let server: DataServer;
+    // settings.tickFeed in config.yml picks the one tick source, read once at start (a change needs a `data` restart): 'prism' (default) = the
+    // Prism capture's tick socket, 'ant' = AliceBlue's own websocket. Either way it serves the 'ant' FeedSource (every broker's tokens).
+    const tickFeed = String(configService.getConfig().settings?.tickFeed ?? 'prism').toLowerCase();
+    if (tickFeed !== 'prism' && tickFeed !== 'ant') Log.log(`[data] settings.tickFeed '${tickFeed}' is not 'prism' or 'ant'; using 'prism'`);
+    const useAnt = tickFeed === 'ant';
+    Log.log(`[data] Tick feed: ${useAnt ? 'ANT websocket' : 'Prism capture'} (settings.tickFeed)`);
     const streams: Partial<Record<FeedSource, DataStream>> = {
-        ant: PrismDataStream.getInstance((tick) => server.broadcast(tick)),
+        ant: useAnt ? AntDataStream.getInstance((tick) => server.broadcast(tick)) : PrismDataStream.getInstance((tick) => server.broadcast(tick)),
+    };
+    const reloadSessionFns: Partial<Record<FeedSource, () => void>> = {
+        // A fresh OAuth login writes the session file from the frontend process, so re-read it before reconnecting the ANT feed.
+        ant: () => { if (useAnt) ANT.getInstance().reloadSession(); },
     };
 
     const withStream = (source: string | undefined, op: (stream: DataStream, source: FeedSource) => void): void => {
@@ -56,6 +69,7 @@ async function main() {
         other: (cmd) => {
             if (cmd.cmd === 'reconnect') {
                 withStream(cmd.source, (stream, feed) => {
+                    reloadSessionFns[feed]?.();
                     stream.reconnect().catch((e) => Log.log(`[data] Manual reconnect (${feed}) failed:`, e));
                 });
             } else {
@@ -81,7 +95,7 @@ async function main() {
             .then(() => Log.log(`[data] ${source} stream ready`))
             .catch((e) => Log.log(`[data] Initial ${source} connect failed (retrying with backoff):`, e?.message ?? e));
     }
-    Log.log('[data] Ready - NIFTY/SENSEX always subscribed (Prism capture), streaming on the data socket.');
+    Log.log(`[data] Ready - NIFTY/SENSEX always subscribed (${useAnt ? 'ANT' : 'Prism capture'}), streaming on the data socket.`);
 }
 
 main().catch((e) => {
