@@ -1,15 +1,18 @@
 /**
  * CaptureFeed + PrismDataStream over a fake capture socket: the stream subscribes the always-on instruments and the future, replays its
  * option/depth requests after a reconnect, passes one tick per update (no tf+df duplicates), ignores contracts nobody asked for and a
- * token of another exchange, keeps retrying when the capture is down, and alerts when NIFTY is silent in market hours.
+ * token of another exchange, does not retry a failed connect (the reconnect command does it), and alerts when NIFTY is silent in market hours.
  * Run: npx tsc, then TICK_SOCKET=/tmp/prism-ds-test.sock node ./dist/test/prismDataStream.test.js
  */
 import net from 'net';
 import fs from 'fs';
+import path from 'path';
+import { isLoggedInToday } from '../util/loginState';
 import PrismDataStream from '../processes/data/PrismDataStream';
 
 const PATH = '/tmp/prism-ds-test.sock';
 process.env.TICK_SOCKET = PATH;
+process.env.LOGIN_STATE_DIR = fs.mkdtempSync(path.join(require('os').tmpdir(), 'login-state-'));
 function assert(c: boolean, m: string) { console.log(`  ${c ? 'PASS' : 'FAIL'}: ${m}`); if (!c) process.exitCode = 1; }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -31,8 +34,12 @@ async function main() {
         c.on('error', () => undefined);
     });
     await new Promise<void>((r) => server.listen(PATH, r));
-    await sleep(300); // the backoff retry finds the capture on its own
-    assert((stream as any).connected, 'retries on its own until the capture is up');
+    await sleep(300);
+    assert(!(stream as any).connected, 'a failed connect is not retried on its own, even once the capture is up');
+    await stream.reconnect();
+    assert((stream as any).connected, "the 'reconnect' command connects once the capture is up");
+    assert(isLoggedInToday('prism'), 'a connect that worked marks the capture logged in for today');
+    await sleep(100);
     assert(received.some((m) => m.cmd === 'subscribe' && m.exchange === 'NSE' && m.token === '26000'), 'NIFTY index subscribed');
     assert(received.some((m) => m.cmd === 'subscribe' && m.exchange === 'BSE' && m.token === '1'), 'SENSEX index subscribed');
 

@@ -127,7 +127,7 @@ class BreezeContractMaster {
 
     // Cached under data/breeze/ (downloaded zip + its extracted .txt files) -
     // matches the data/ant/, data/kite/ convention for broker contract
-    // masters. Re-downloaded whenever stale (see STALE_THRESHOLD_MS below),
+    // masters. Re-downloaded by the end-of-day job when it is from an earlier day,
     // so nothing here needs to be committed/backed up.
     private readonly DATA_DIR = path.join(__dirname, '../../data/breeze');
     private readonly ZIP_PATH = path.join(this.DATA_DIR, 'SecurityMaster.zip');
@@ -138,12 +138,6 @@ class BreezeContractMaster {
     // BSE derivatives (SENSEX/BANKEX options) - extracted from the same zip as FNO_FILE.
     private readonly BFO_FILE = path.join(this.DATA_DIR, 'FOBSEScripMaster.txt');
     private readonly NSE_FILE = path.join(this.DATA_DIR, 'NSEScripMaster.txt');
-
-    // ICICI regenerates the Security Master daily at 8am (per their own docs) -
-    // re-download once the cached copy is older than a day, rather than Ant's
-    // 14-day warn-only threshold (that file is refreshed manually; this one
-    // changes daily with new expiries/strikes, so it's worth auto-refreshing).
-    private readonly STALE_THRESHOLD_MS = 24 * 60 * 60 * 1000;
 
     private fnoCache: FnoRecord[] | null = null;
     private bfoCache: FnoRecord[] | null = null;
@@ -160,23 +154,7 @@ class BreezeContractMaster {
         return BreezeContractMaster.instance;
     }
 
-    // Staleness is judged by the downloaded zip's own mtime (stamped at download time), NOT the
-    // extracted .txt: `unzip -o` restores the archive entries' original (old) mtimes, which made
-    // the extracted file look stale on every lookup and re-download each time.
-    private isStale(filePath: string): boolean {
-        try {
-            if (!fs.existsSync(filePath)) return true;
-            const stampPath = fs.existsSync(this.ZIP_PATH) ? this.ZIP_PATH : filePath;
-            return Date.now() - fs.statSync(stampPath).mtimeMs > this.STALE_THRESHOLD_MS;
-        } catch {
-            return true; // doesn't exist yet
-        }
-    }
-
     private downloading: Promise<void> | null = null;
-    // Throttle retries after a failed refresh so a down server isn't hammered on every lookup.
-    private lastFailedRefreshAt = 0;
-    private readonly RETRY_BACKOFF_MS = 60 * 1000;
 
     // Downloads to a temp zip, extracts into a temp dir, then renames into place, so a failure at
     // any step leaves the previous (working) files untouched.
@@ -216,28 +194,37 @@ class BreezeContractMaster {
         Log.log('[BreezeContractMaster] Security Master downloaded and extracted');
     }
 
+    // Lookups and startup never refresh a file that is already there (a download is 17s): only a missing Security Master is fetched here.
+    // The refresh of an older one is an end-of-day job, see refreshIfOlderThanToday.
     async ensureLoaded(): Promise<void> {
-        if (!this.isStale(this.FNO_FILE)) return;
+        if (fs.existsSync(this.FNO_FILE)) return;
         // In-flight dedupe: concurrent lookups share one download.
         if (!this.downloading) {
-            const haveOld = fs.existsSync(this.FNO_FILE);
-            if (haveOld && Date.now() - this.lastFailedRefreshAt < this.RETRY_BACKOFF_MS) return;
-            this.downloading = this.downloadAndExtract()
-                .catch((e) => {
-                    this.lastFailedRefreshAt = Date.now();
-                    // Fall back to the previous file if there is one; only fail when there is nothing to use.
-                    if (!haveOld) throw e;
-                    Log.log(`[BreezeContractMaster] ALERT: refresh failed, using stale cached Security Master: ${e?.message ?? e}`);
-                })
-                .finally(() => {
-                    this.downloading = null;
-                });
+            this.downloading = this.downloadAndExtract().finally(() => { this.downloading = null; });
         }
         await this.downloading;
     }
 
-    // Warms the FNO, BFO and NSE caches at startup. Runs the daily stale-refresh first, same as
-    // the lazy path would. Fail-soft: a failed download or parse is logged and lookups stay lazy.
+    // End-of-day refresh (orderProcess eodMasterTick): downloads when the cached copy was not downloaded today. ICICI regenerates the file daily at
+    // 8am, so a copy fetched on an earlier day is the one to replace. Fail-soft: a failed download keeps the previous files and returns false.
+    async refreshIfOlderThanToday(): Promise<boolean> {
+        if (this.downloading) { await this.downloading.catch(() => undefined); return true; }
+        if (fs.existsSync(this.FNO_FILE) && fs.existsSync(this.ZIP_PATH)) {
+            const downloaded = fs.statSync(this.ZIP_PATH).mtime;
+            if (downloaded.toDateString() === new Date().toDateString()) return true;
+        }
+        this.downloading = this.downloadAndExtract().finally(() => { this.downloading = null; });
+        try {
+            await this.downloading;
+            return true;
+        } catch (e: any) {
+            Log.log(`[BreezeContractMaster] ALERT: end-of-day refresh failed, keeping the previous Security Master: ${e?.message ?? e}`);
+            return false;
+        }
+    }
+
+    // Warms the FNO, BFO and NSE caches at startup. Downloads only when the files are missing
+    // (the refresh is an end-of-day job). Fail-soft: a failed download or parse is logged and lookups stay lazy.
     async preload(): Promise<void> {
         const t0 = Date.now();
         try {

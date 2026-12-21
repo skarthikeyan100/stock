@@ -8,6 +8,7 @@ import { localDayKey } from '../../strategy/dayKey';
 import { FutQuote, NiftyQuote, OptionQuote, SensexQuote } from '../../model/model';
 import { DataStream } from './DataStream';
 import { getTickStore, fromPrismTick } from './TickStore';
+import { isLoggedInToday, markLoggedIn } from '../../util/loginState';
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, nextReconnectDelayMs, describeConnectError } from './connectRetry';
 
 // data process's only tick source: every tick (index, NIFTY future, options of every broker) comes from the Prism capture's local tick
@@ -166,6 +167,7 @@ class PrismDataStream implements DataStream {
         this.connected = true;
         this.connectedAt = Date.now(); // the backoff resets only once the socket has stayed up (see scheduleReconnect), so connect-then-drop flapping backs off
         this.connectFailures = 0;
+        markLoggedIn('prism');
         Log.log('[PrismDataStream] Connected and streaming');
     }
 
@@ -180,12 +182,16 @@ class PrismDataStream implements DataStream {
         }
     }
 
-    // Every failed connect (initial, scheduled or manual) lands here: the next attempt is scheduled unless the feed was stopped on purpose
-    // (never stopped by the clock). The delay doubles up to a minute; once at the cap, only every 10th failure is logged (no log storm
-    // while the capture is down overnight).
+    // Every failed connect (initial, scheduled or manual) lands here. Before the capture has connected today (the first start of a day: it is not running
+    // or not logged in yet) a failure is not retried, as retrying cannot fix it; the 'reconnect' command (POST /ant/connect) connects once it is up.
+    // Once a connect has worked today (state in data/login-state/prism.json) a failure is retried with a doubling backoff, up to a minute.
     private onConnectFailed(e: unknown): void {
         if (this.manualDisconnect) return;
         this.connectFailures++;
+        if (!isLoggedInToday('prism')) {
+            Log.log(`[PrismDataStream] Connect failed: ${describeConnectError(e)} - not retrying, the capture has not been up today; start it and send 'reconnect' (POST /ant/connect)`);
+            return;
+        }
         if (this.reconnectTimer) return; // an attempt is already scheduled
         const delay = this.reconnectDelayMs;
         if (delay < RECONNECT_MAX_MS || this.connectFailures % 10 === 0) {

@@ -9,6 +9,7 @@ import path from 'path';
 import { sleep } from '../util/sleep';
 import { runOrderWrite } from '../util/brokerOrderQueue';
 import { SessionValidityCache } from '../util/SessionValidityCache';
+import { isLoggedInToday, markLoggedIn } from '../util/loginState';
 import { NFO_TICK_SIZE, roundToTick } from '../util/tick';
 import { classifyRefusal, ownerSellCap } from '../processes/order/neverShortClass';
 
@@ -140,7 +141,12 @@ class Kite {
             const file = fs.existsSync(this.sessionFile) ? this.sessionFile : fs.existsSync(this.legacySessionFile) ? this.legacySessionFile : null;
             if (file) {
                 const data = JSON.parse(fs.readFileSync(file, 'utf-8'));
-                if (data.access_token) {
+                if (data.access_token && !isLoggedInToday('kite', file)) {
+                    // First start of a day: yesterday's token is dead, so it is not used or checked (no broker call) until the next login.
+                    Log.log('Kite session is from an earlier day - not used until the next login');
+                    this.accessToken = null;
+                    try { this.kc.setAccessToken(''); } catch { /* ignore */ }
+                } else if (data.access_token) {
                     this.accessToken = data.access_token;
                     this.kc.setAccessToken(this.accessToken);
                     Log.log('Kite session loaded from file');
@@ -162,6 +168,7 @@ class Kite {
         try {
             if (this.accessToken) {
                 fs.writeFileSync(this.sessionFile, JSON.stringify({ access_token: this.accessToken }), { mode: 0o600 });
+                markLoggedIn('kite');
                 Log.log('Kite session saved');
             }
         } catch (e) {

@@ -90,3 +90,4 @@ trades-*.html
 backtest-*.html
 ContinuousStrategies.html
 FourStrategiesComparison.html
+data/login-state/
