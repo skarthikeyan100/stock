@@ -25,6 +25,18 @@ const to = new Date(from.getTime() + 24 * 3600 * 1000);
     write('closed.json', await db.collection('closedTrades').find({ exitTime: { $gte: from, $lt: to } }).sort({ exitTime: 1 }).toArray());
     write('trade.json', await db.collection('Trade').find({ entryTime: { $gte: from, $lt: to } }).sort({ entryTime: 1 }).toArray());
     write('lineage.json', await db.collection('legLineage').find({ createdAt: { $gte: from, $lt: to } }).sort({ createdAt: 1 }).toArray());
+    // The strategies' leg state files (repo root, .<Type>.<userId>.json) of that day: the parent of every hedge, for the "Hedge Of / New Entry" column.
+    // A state file of another day (the next morning's rollover) is skipped, so run this on the day.
+    const legs = {};
+    for (const f of fs.readdirSync(path.join(__dirname, '..'))) {
+        const m = /^\.[A-Za-z]+\.(.+)\.json$/.exec(f);
+        if (!m) continue;
+        try {
+            const d = JSON.parse(fs.readFileSync(path.join(__dirname, '..', f), 'utf8'));
+            if (d && d.day === date && d.legs && typeof d.legs === 'object') legs[m[1]] = d.legs;
+        } catch (e) { /* not a state file */ }
+    }
+    write('legs.json', legs);
     // Option tick history (when the data process stored it): last price per second of every contract the day's fills traded, keyed by the
     // fill's own tsym, for the unrealized mark in trades-summary.py. No tickHistory for the day = no file = the old fill-based approximation.
     try {

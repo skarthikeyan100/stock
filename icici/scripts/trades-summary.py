@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Per-day trades report (HTML): one row per trade (each buy fill with its sell; a blended double-up/average-add exit is split per buy fill), with buy/sell reasons, the cumulative realized
-and unrealized P&L at each exit. One table per strategy per broker (and per round when --reset is used).
+and unrealized P&L at each exit. One table per strategy (all its brokers and rounds together) with a "Hedge Of / New Entry" column.
 
 Usage:
   node scripts/trades-summary-dump.js 2026-10-28 <dir>
@@ -8,8 +8,8 @@ Usage:
   python3 scripts/trades-summary.py 2026-10-28 <dir> [--out FILE] [--reset "Strategy=HH:MM:SS"]... [--note "text"]...
       [--max-investment <dir>/max-investment.txt] [--eod <markdown file>]
 
---reset splits a strategy's rows into rounds at that clock time (rows entered before it are Round 1, the rest
-"Retest"). --note adds a bullet under Notes. Reasons come from the fills, leg lineage and, when orchestrator.log is
+--reset marks a reset time of a strategy: a new entry (root) bought at or after it is shown as "New entry (after reset HH:MM:SS)" in the
+"Hedge Of / New Entry" column (the rounds are no longer separate tables). --note adds a bullet under Notes. Reasons come from the fills, leg lineage and, when orchestrator.log is
 from the same day, its MAX LOSS / MAX PROFIT TRIPPED lines.
 --max-investment embeds the output of scripts/max-investment.js verbatim as a "Maximum investment" section.
 --eod renders the end-of-day markdown (headings, tables, bullets, paragraphs) as an "End of day" section, so the
@@ -41,6 +41,7 @@ def load(n): return json.load(open(os.path.join(args.dir, n)))
 
 
 closed, fills, lineage = load('closed.json'), load('trade.json'), load('lineage.json')
+LEGS = load('legs.json') if os.path.exists(os.path.join(args.dir, 'legs.json')) else {}  # strategy user -> its state file's legs of this day (trades-summary-dump.js)
 
 
 def P(s):  # ISO (UTC) -> naive IST datetime
@@ -265,24 +266,65 @@ for r in rows:
     r['unreal'] = unrealized_at(r)
 
 
+# --- "Hedge Of / New Entry": which state-file leg each row is, then its parent (hedge), the contract it adds to (add-on) or none (new entry). ---
+def legs_of(strat, broker):  # the day's legs of this strategy+broker that were bought and sold, in creation order (L1, L2, ...)
+    legs = [l for l in (LEGS.get(strat) or {}).values() if l.get('broker', broker) == broker and l.get('qty', 0) > 0 and (l.get('soldQty', 0) > 0 or l.get('status') == 'closed')]  # a leg sold by the platform's own lock order can show soldQty 0
+    return sorted(legs, key=lambda l: int(re.sub(r'\D', '', l['id']) or 0))
+
+
+STRAT_ROWS = {}  # strategy -> its rows in table order (buy time), numbered from 1 across all its brokers and rounds
+for strat in sorted({r['strategy'] for r in rows}):
+    STRAT_ROWS[strat] = sorted([r for r in rows if r['strategy'] == strat], key=lambda x: (x['buy_t'], x['entry'], x['exit']))
+    for i, r in enumerate(STRAT_ROWS[strat], 1): r['no'] = i
+
+for (strat, broker) in sorted({(r['strategy'], r['broker']) for r in rows}):
+    grp = [r for r in STRAT_ROWS[strat] if r['broker'] == broker]
+    legs = legs_of(strat, broker)
+    pair = {}  # id(row) -> leg
+    if legs and len(legs) == len(grp): pair = {id(r): l for r, l in zip(grp, legs)}  # same count: the n-th buy is the n-th leg
+    else:  # legs still open at the close, or rows left out: match on contract and entry price
+        free = list(legs)
+        for r in grp:
+            m = next((l for l in free if l['tsym'] == r['tsym'] and abs(l['entry'] - r['first_px']) < 0.011), None)
+            if m: pair[id(r)] = m; free.remove(m)
+    row_of_leg = {l['id']: r for r in grp for l in [pair.get(id(r))] if l}
+    for r in grp:
+        l = pair.get(id(r))
+        if not LEGS: r['hedge_of'] = 'n/a (no legs.json: run trades-summary-dump.js on the day)'; continue
+        if strat not in LEGS: r['hedge_of'] = 'New entry'; continue  # a strategy with no hedge legs (no leg state file)
+        if not l: r['hedge_of'] = 'n/a (leg not found in the state file)'; continue
+        par = l.get('parentId')
+        if par:
+            pr = row_of_leg.get(par)
+            pl = LEGS[strat].get(par)
+            r['hedge_of'] = f"Hedge of #{pr['no']}" if pr else f"Hedge of {pl['tsym'] if pl else par} (not in this table)"
+        elif l.get('added'):
+            base = [x for x in legs if x['tsym'] == l['tsym'] and not x.get('added') and x['id'] != l['id']]
+            br = row_of_leg.get(base[0]['id']) if base else None
+            r['hedge_of'] = f"Add-on to #{br['no']} (extra lot, not a hedge)" if br else 'Add-on (extra lot, not a hedge)'
+        else:
+            cuts = [c for c in RESETS.get(strat, []) if c <= r['buy_t']]
+            r['hedge_of'] = f"New entry (after reset {hms(max(cuts))})" if cuts else 'New entry'
+
+
 def fmt(x): return f'{x:,.2f}'
 def cls(x): return 'pos' if x > 0 else ('neg' if x < 0 else '')
 def num(x): return f"<td class='n {cls(x)}'>{fmt(x)}</td>"
 
 
 def table(rs):
-    out = ['<div class="scroll"><table><thead><tr><th>#</th><th>Strategy</th><th>Broker</th><th>Contract</th><th class="n">Qty</th>'
+    out = ['<div class="scroll"><table><thead><tr><th>#</th><th>Strategy</th><th>Broker</th><th>Hedge Of / New Entry</th><th>Contract</th><th class="n">Qty</th>'
            '<th>Buy time</th><th class="n">Buy price</th><th>Reason for buy</th><th>Sell time</th><th class="n">Sell price</th>'
            '<th>Reason for sell</th><th class="n">P&amp;L</th><th class="n">Realized (cumulative)</th>'
            '<th class="n">Unrealized</th></tr></thead><tbody>']
-    for i, r in enumerate(rs, 1):
+    for r in rs:
         out.append(
-            f"<tr><td>{i}</td><td>{html.escape(r['strategy'])}</td><td>{r['broker']}</td><td>{html.escape(r['tsym'])}</td><td class='n'>{r['qty']}</td>"
+            f"<tr><td>{r['no']}</td><td>{html.escape(r['strategy'])}</td><td>{r['broker']}</td><td>{html.escape(r['hedge_of'])}</td><td>{html.escape(r['tsym'])}</td><td class='n'>{r['qty']}</td>"
             f"<td>{hms(r['buy_t'])}</td><td class='n'>{r['ein']:.2f}</td><td>{html.escape(r['buy_reason'])}</td>"
             f"<td>{hms(r['exit'])}</td><td class='n'>{r['eout']:.2f}</td><td>{html.escape(r['sell_reason'])}</td>"
             f"{num(r['pnl'])}{num(r['run_s'])}{num(r['unreal'])}</tr>")
     sub = round(sum(x['pnl'] for x in rs), 2)
-    out.append(f"<tr class='sub'><td colspan='11'>Subtotal ({len(rs)} trades)</td>{num(sub)}<td colspan='2'></td></tr>")
+    out.append(f"<tr class='sub'><td colspan='12'>Subtotal ({len(rs)} trades)</td>{num(sub)}<td colspan='2'></td></tr>")
     out.append('</tbody></table></div>')
     return '\n'.join(out), sub
 
@@ -296,13 +338,11 @@ def rounds(strat, srows):
 
 sections, summary = [], []
 for strat in sorted({r['strategy'] for r in rows}):
-    sections.append(f'<h2>{html.escape(strat)}</h2>')
-    for broker in sorted({r['broker'] for r in rows if r['strategy'] == strat}):
+    t, _ = table(STRAT_ROWS[strat])  # one table per strategy: every broker and round, in buy-time order
+    sections.append(f'<h2>{html.escape(strat)}</h2>\n{t}')
+    for broker in sorted({r['broker'] for r in rows if r['strategy'] == strat}):  # the totals table still splits by broker and round
         for title, rs in rounds(strat, [r for r in rows if r['strategy'] == strat and r['broker'] == broker]):
-            label = f'{broker} · {title}'
-            t, sub = table(sorted(rs, key=lambda x: (x['buy_t'], x['entry'], x['exit'])))
-            sections.append(f'<h3>{html.escape(label)}</h3>\n{t}')
-            summary.append((strat, label, len(rs), sub))
+            summary.append((strat, f'{broker} · {title}', len(rs), round(sum(x['pnl'] for x in rs), 2)))
 
 grand = round(sum(s[3] for s in summary), 2)
 assert abs(grand - round(sum(r['pnl'] for r in rows), 2)) < 0.01
@@ -387,7 +427,7 @@ pre{{background:var(--sub);border:1px solid var(--line);border-radius:8px;paddin
 code{{font:13px ui-monospace,Menlo,Consolas,monospace}}
 </style></head><body>
 <h1>Trades, {args.date}</h1>
-<p class="meta">One row per closed buy+sell pair ({len(rows)} trades). P&amp;L is gross of brokerage and taxes. Rows are in buy-time order. Realized is the cumulative realized P&amp;L of that table's strategy and broker after that exit (computed in exit-time order).</p>
+<p class="meta">One row per closed buy+sell pair ({len(rows)} trades). P&amp;L is gross of brokerage and taxes. Rows are in buy-time order. Realized is the cumulative realized P&amp;L of that row's strategy and broker after that exit (computed in exit-time order).</p>
 {''.join(sections)}
 <h2>Totals (sum of P&amp;L)</h2>
 <table class="sum"><thead><tr><th>Strategy</th><th>Broker · round</th><th class="n">Trades</th><th class="n">P&amp;L</th></tr></thead><tbody>
