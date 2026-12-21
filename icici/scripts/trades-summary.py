@@ -182,11 +182,47 @@ def exact_fills(row, used):  # unused buy fills (newest first, any age) summing 
     return sorted(got, key=lambda b: b['t']) if tot == row['qty'] else None
 
 
-# A closed-trades row can blend several buys (double-up / average adds) into one exit. The report lists EACH buy fill as its
-# own trade (own buy time, price and quantity; the same sell), when the unused buy fills add up exactly to the row's quantity.
-# Otherwise the row stays whole, as before.
-used, split_rows = set(), []
+# A closed-trades row carries the broker's AVERAGE buy price of the position (Kite keeps the blended average after a partial sell), so a contract bought
+# several times and sold leg by leg shows blended prices (e.g. 113.525 = the average of 111.5 and 115.55) and the wrong P&L per row. The report lists each
+# LEG's own trade instead: when the strategy's leg state (legs.json) has a leg of that contract that was sold at this row's exit price, the row becomes that
+# leg's own buy (the fill at the leg's entry price: its time, price, quantity) with the shared sell. Legs are taken in creation order until their quantity
+# is the row's. Otherwise (no legs.json, a strategy without legs, no leg found) the buy fills that add up exactly to the row's quantity are split out
+# (a double-up / average add), else the row stays whole, as before.
+used, split_rows, used_legs = set(), [], set()
+
+
+def leg_lots(r):  # [(leg, buy fill dict)] of the legs behind this closed row, or None
+    legs = [l for l in sorted((LEGS.get(r['strategy']) or {}).values(), key=lambda l: int(re.sub(r'\D', '', l['id']) or 0))
+            if (r['strategy'], l['id']) not in used_legs and l.get('broker', r['broker']) == r['broker'] and l['tsym'] == r['tsym'] and l.get('qty', 0) > 0
+            and ((l.get('soldQty', 0) > 0 and abs(l['soldValue'] / l['soldQty'] - r['eout']) < 0.011)
+                 or (l.get('soldQty', 0) == 0 and l.get('status') == 'closed'))]  # sold by the platform's own lock order: soldQty can be 0
+    got, tot = [], 0
+    for l in legs:
+        if tot >= r['qty']: break
+        got.append(l); tot += l['qty']
+    if not got or tot != r['qty']: return None
+    out = []
+    for l in got:
+        cand = sorted([b for b in buys if id(b) not in used and b['user'] == r['strategy'] and b['broker'] == r['broker'] and b['tsym'] == r['tsym']
+                       and abs(b['px'] - l['entry']) < 0.011 and b['t'] <= r['exit']], key=lambda b: b['t'])
+        fl, q = [], 0
+        for b in cand:
+            if q >= l['qty']: break
+            fl.append(b); q += b['qty']
+        if q == l['qty']: out.append((l, dict(qty=l['qty'], px=l['entry'], t=fl[0]['t']), fl))
+        else: out.append((l, dict(qty=l['qty'], px=l['entry'], t=r['entry']), []))  # the fill was not found: the leg's own entry price, the row's time
+    return out
+
+
 for r in rows:
+    ll = leg_lots(r)
+    if ll:
+        for i, (l, b, fl) in enumerate(ll):
+            used_legs.add((r['strategy'], l['id']))
+            for f in fl: used.add(id(f))
+            split_rows.append(dict(r, qty=b['qty'], ein=b['px'], entry=b['t'], pnl=round((r['eout'] - b['px']) * b['qty'], 2),
+                                   split=i, split_of=len(ll), split_fills=[x[1] for x in ll], split_fill=b, leg_id=l['id']))
+        continue
     ef = exact_fills(r, used)
     if ef and len(ef) > 1:
         for i, b in enumerate(ef):
@@ -207,7 +243,7 @@ for r in rows:
         b = r['split_fill']
         fl = [b]
         r['buy_t'], r['first_px'] = b['t'], b['px']
-        r['buy_reason'] = buy_reason(r, prev[key], fl) if r['split'] == 0 else \
+        r['buy_reason'] = buy_reason(r, prev[key], fl) if (r['split'] == 0 or r.get('leg_id')) else \
             f"Add to the still-open position ({r['qty']} @ {b['px']:.2f}; double-up / average add): fill {r['split'] + 1} of {r['split_of']} of the blended exit"
     else:
         fl = buy_fills(r)
@@ -280,15 +316,17 @@ for strat in sorted({r['strategy'] for r in rows}):
 for (strat, broker) in sorted({(r['strategy'], r['broker']) for r in rows}):
     grp = [r for r in STRAT_ROWS[strat] if r['broker'] == broker]
     legs = legs_of(strat, broker)
-    pair = {}  # id(row) -> leg
-    if legs and len(legs) == len(grp): pair = {id(r): l for r, l in zip(grp, legs)}  # same count: the n-th buy is the n-th leg
+    pair = {id(r): LEGS[strat][r['leg_id']] for r in grp if r.get('leg_id')}  # rows built from a leg (above) know it
+    left = [r for r in grp if id(r) not in pair]
+    free = [l for l in legs if l['id'] not in {x['id'] for x in pair.values()}]
+    if free and len(free) == len(left): pair.update({id(r): l for r, l in zip(left, free)})  # same count: the n-th buy is the n-th leg
     else:  # legs still open at the close, or rows left out: match on contract and entry price
-        free = list(legs)
-        for r in grp:
+        for r in left:
             m = next((l for l in free if l['tsym'] == r['tsym'] and abs(l['entry'] - r['first_px']) < 0.011), None)
             if m: pair[id(r)] = m; free.remove(m)
-    row_of_leg = {l['id']: r for r in grp for l in [pair.get(id(r))] if l}
-    for r in grp:
+    row_of_leg = {l['id']: r for r in STRAT_ROWS[strat] if r['broker'] == broker for l in [pair.get(id(r))] if l}
+    for r in STRAT_ROWS[strat]:
+        if r['broker'] != broker: continue
         l = pair.get(id(r))
         if not LEGS: r['hedge_of'] = 'n/a (no legs.json: run trades-summary-dump.js on the day)'; continue
         if strat not in LEGS: r['hedge_of'] = 'New entry'; continue  # a strategy with no hedge legs (no leg state file)
