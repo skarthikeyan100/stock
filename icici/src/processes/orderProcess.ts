@@ -1680,18 +1680,6 @@ async function eodReconcileTick(): Promise<void> {
     await runEodRepair('scheduled, after the close', pending);
 }
 
-// End-of-day refresh of the Breeze Security Master (a 17s download, so never at startup): once past the same time as the broker sync, until 23:30,
-// when the cached copy was not downloaded today. A no-op call otherwise; a failure keeps the old files and is retried on the next try.
-let lastEodMasterAttemptAt = 0;
-async function eodMasterTick(): Promise<void> {
-    const weekday = new Date().getDay();
-    if (weekday === 0 || weekday === 6) return;
-    if (!isPastTime(effectiveEodReconcileTime(), '15:45') || isPastTime('23:30')) return;
-    if (Date.now() - lastEodMasterAttemptAt < 5 * 60_000) return;
-    lastEodMasterAttemptAt = Date.now();
-    await BreezeContractMaster.getInstance().refreshIfOlderThanToday();
-}
-
 // Explicit reconcile, reached via the 'reconcileBrokerPositions' IPC case.
 // Refused before 09:10: pre-market broker responses are incomplete/stale (see
 // marketHours.isPastReconcileTime). Resolves only once the run - including any
@@ -1727,13 +1715,13 @@ let positionSubscriptionTimer: NodeJS.Timeout | undefined;
 
 export async function startOrderProcess() {
     // Warm every broker's contract master before the IPC socket accepts requests, so the first
-    // order inside a trading window doesn't pay the file parse. Breeze's Security Master is only
-    // downloaded here when missing; its refresh is the end-of-day job (eodMasterTick).
+    // order inside a trading window doesn't pay the file parse. Breeze's Security Master is
+    // downloaded by scripts/download-all-masters.sh (after-close), never by the platform.
     verifyMasterFiles(); // a missing required master stops the start here, naming every missing file
     AntContractMaster.getInstance().preload({ bfo: true });
     KiteContractMaster.getInstance().preload();
     PrismContractMaster.getInstance().preload();
-    void BreezeContractMaster.getInstance().preload();
+    BreezeContractMaster.getInstance().preload();
 
     await Mongo.init().catch((e) => Log.log('[order] Mongo.init failed (continuing without persistence):', e));
     // Bounded wait: normally done in well under a second, but a slow build on a large collection must not hold the order process back.
@@ -1866,7 +1854,6 @@ export async function startOrderProcess() {
     // The broker -> Mongo sync is an END-OF-DAY job (user's design, 2026-11-11), not a periodic one: it runs once after the close (eodReconcileTick) and
     // on demand (`npm run sync` -> POST /sync). No broker is read intraday for it.
     guardedInterval('eodReconcile', eodReconcileTick, 60_000);
-    guardedInterval('eodMasterTick', eodMasterTick, 60_000);
     guardedInterval('unresolvedFillsTick', async () => unresolvedFillsTick(), 5 * 60_000);
     guardedInterval('sweepUserExits', () => sweepUserExits(), 4_000); // puts a position's GTT back once its square-off sell is gone
     guardedInterval('sweepPartialBuys', () => sweepPartialBuys(), 5_000); // a partly filled locked-price buy is cut so its fill is booked and protected

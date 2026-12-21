@@ -1,15 +1,8 @@
 import fs from 'fs';
 import { effectiveExpiryOffset, calendarDayUtc } from '../util/expirySkip';
 import path from 'path';
-import axios from 'axios';
-import { execFileSync } from 'child_process';
 import Log from '../util/Log';
-import { BREEZE_CASH_COLUMNS, BREEZE_DERIVATIVE_COLUMNS, BREEZE_FILES, readBreezeRows, trimBreezeFile } from '../util/trimMaster';
-
-// Isolated instance - NOT the bare `axios` default export - see
-// src/prism/RestAPI.ts's header comment on why any new code making HTTP
-// calls needs its own axios.create() rather than the global one.
-const httpClient = axios.create();
+import { BREEZE_CASH_COLUMNS, BREEZE_DERIVATIVE_COLUMNS, readBreezeRows } from '../util/trimMaster';
 
 export type BreezeExchange = 'NFO' | 'BFO';
 
@@ -105,7 +98,7 @@ export function strikeStepFor(shortName: string): number {
     return shortName === SENSEX_BREEZE_SHORT_NAME ? 100 : 50;
 }
 
-// Wraps ICICI's officially documented Security Master download
+// Reads ICICI's officially documented Security Master (downloaded by scripts/download-all-masters.sh)
 // (https://api.icicidirect.com/breezeapi/documents/index.html, "instruments"
 // section) - deliberately NOT breezeconnect's own getStockScriptList(),
 // which downloads a different file from traderweb.icicidirect.com that
@@ -125,15 +118,11 @@ function expiryMs(expiryDate: string): number {
 class BreezeContractMaster {
     private static instance: BreezeContractMaster;
 
-    // Cached under data/breeze/ (downloaded zip + its extracted .txt files) -
+    // Cached under data/breeze/ (the extracted .txt files) -
     // matches the data/ant/, data/kite/ convention for broker contract
-    // masters. Re-downloaded by the end-of-day job when it is from an earlier day,
-    // so nothing here needs to be committed/backed up.
+    // masters. Downloaded by scripts/download-all-masters.sh (run by the after-close skill);
+    // the platform itself never downloads it.
     private readonly DATA_DIR = path.join(__dirname, '../../data/breeze');
-    private readonly ZIP_PATH = path.join(this.DATA_DIR, 'SecurityMaster.zip');
-    // Documented at https://api.icicidirect.com/breezeapi/documents/index.html
-    // ("instruments" section) as "Security Master file for token mapping".
-    private readonly ZIP_URL = 'https://directlink.icicidirect.com/NewSecurityMaster/SecurityMaster.zip';
     private readonly FNO_FILE = path.join(this.DATA_DIR, 'FONSEScripMaster.txt');
     // BSE derivatives (SENSEX/BANKEX options) - extracted from the same zip as FNO_FILE.
     private readonly BFO_FILE = path.join(this.DATA_DIR, 'FOBSEScripMaster.txt');
@@ -154,81 +143,10 @@ class BreezeContractMaster {
         return BreezeContractMaster.instance;
     }
 
-    private downloading: Promise<void> | null = null;
-
-    // Downloads to a temp zip, extracts into a temp dir, then renames into place, so a failure at
-    // any step leaves the previous (working) files untouched.
-    private async downloadAndExtract(): Promise<void> {
-        Log.log('[BreezeContractMaster] Downloading Security Master...');
-        const response = await httpClient.get(this.ZIP_URL, { responseType: 'arraybuffer', timeout: 60000 });
-        const buf = Buffer.from(response.data);
-        if (buf.length < 1024) throw new Error(`Security Master download too small (${buf.length} bytes)`);
-        const tmpZip = this.ZIP_PATH + '.tmp';
-        const tmpDir = path.join(this.DATA_DIR, '.extract_tmp');
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-        fs.mkdirSync(tmpDir, { recursive: true });
-        try {
-            fs.writeFileSync(tmpZip, buf);
-            // Shells out to the system `unzip` rather than pulling in a new npm
-            // dependency for a one-off extraction - matches this codebase's
-            // existing child_process usage elsewhere (candle.ts, decision.ts).
-            execFileSync('unzip', ['-o', tmpZip, '-d', tmpDir], { timeout: 60000 });
-            for (const f of [this.FNO_FILE, this.BFO_FILE, this.NSE_FILE]) {
-                const extracted = path.join(tmpDir, path.basename(f));
-                if (!fs.existsSync(extracted) || fs.statSync(extracted).size === 0) {
-                    throw new Error(`Security Master zip is missing ${path.basename(f)}`);
-                }
-            }
-            for (const [name, columns] of Object.entries(BREEZE_FILES)) trimBreezeFile(path.join(tmpDir, name), columns);
-            for (const name of fs.readdirSync(tmpDir)) {
-                fs.renameSync(path.join(tmpDir, name), path.join(this.DATA_DIR, name));
-            }
-            fs.renameSync(tmpZip, this.ZIP_PATH); // stamps the refresh time last
-        } finally {
-            fs.rmSync(tmpDir, { recursive: true, force: true });
-            fs.rmSync(tmpZip, { force: true });
-        }
-        this.fnoCache = null;
-        this.bfoCache = null;
-        this.nseCache = null;
-        Log.log('[BreezeContractMaster] Security Master downloaded and extracted');
-    }
-
-    // Lookups and startup never refresh a file that is already there (a download is 17s): only a missing Security Master is fetched here.
-    // The refresh of an older one is an end-of-day job, see refreshIfOlderThanToday.
-    async ensureLoaded(): Promise<void> {
-        if (fs.existsSync(this.FNO_FILE)) return;
-        // In-flight dedupe: concurrent lookups share one download.
-        if (!this.downloading) {
-            this.downloading = this.downloadAndExtract().finally(() => { this.downloading = null; });
-        }
-        await this.downloading;
-    }
-
-    // End-of-day refresh (orderProcess eodMasterTick): downloads when the cached copy was not downloaded today. ICICI regenerates the file daily at
-    // 8am, so a copy fetched on an earlier day is the one to replace. Fail-soft: a failed download keeps the previous files and returns false.
-    async refreshIfOlderThanToday(): Promise<boolean> {
-        if (this.downloading) { await this.downloading.catch(() => undefined); return true; }
-        if (fs.existsSync(this.FNO_FILE) && fs.existsSync(this.ZIP_PATH)) {
-            const downloaded = fs.statSync(this.ZIP_PATH).mtime;
-            if (downloaded.toDateString() === new Date().toDateString()) return true;
-        }
-        this.downloading = this.downloadAndExtract().finally(() => { this.downloading = null; });
-        try {
-            await this.downloading;
-            return true;
-        } catch (e: any) {
-            Log.log(`[BreezeContractMaster] ALERT: end-of-day refresh failed, keeping the previous Security Master: ${e?.message ?? e}`);
-            return false;
-        }
-    }
-
-    // Warms the FNO, BFO and NSE caches at startup. Downloads only when the files are missing
-    // (the refresh is an end-of-day job). Fail-soft: a failed download or parse is logged and lookups stay lazy.
+    // Warms the FNO, BFO and NSE caches at startup. Fail-soft: a failed parse is logged and lookups stay lazy.
     async preload(): Promise<void> {
         const t0 = Date.now();
         try {
-            await this.ensureLoaded();
             const fno = this.loadDerivatives('NFO').length;
             const bfo = this.loadDerivatives('BFO').length;
             const nse = this.loadNse().length;
@@ -279,7 +197,6 @@ class BreezeContractMaster {
 
     // ICICI's stockCode (ShortName) of an NSE cash equity by its NSE trading symbol, e.g. 'VEDL' -> 'VEDLIM'; undefined when not listed.
     async findCashShortName(symbol: string): Promise<string | undefined> {
-        await this.ensureLoaded();
         return this.loadNse().find((r) => r.symbol === symbol && r.series === 'EQ')?.shortName;
     }
 
@@ -295,7 +212,6 @@ class BreezeContractMaster {
     // mainly matters for individual stocks, where ICICI's ShortName often
     // differs from the NSE trading symbol (e.g. "VEDLIM" for NSE "VEDL").
     async findOption(underlyingShortName: string, expiryDate: string, strikePrice: number, optionType: 'CE' | 'PE'): Promise<FnoRecord | undefined> {
-        await this.ensureLoaded();
         const shortName = breezeShortNameFor(underlyingShortName);
         return this.optionsFor(shortName).find(
             (r) =>
@@ -309,7 +225,6 @@ class BreezeContractMaster {
 
     // NSE trading symbol -> ICICI stockCode, for cash-equity orders.
     async getEquityStockCode(nseSymbol: string): Promise<string | undefined> {
-        await this.ensureLoaded();
         return this.loadNse().find((r) => r.symbol === nseSymbol)?.shortName;
     }
 
@@ -321,7 +236,6 @@ class BreezeContractMaster {
     // NFO and BFO token numbering is disjoint (checked 2026-10-21 - no shared
     // token between the two masters), so searching both is unambiguous.
     async findByToken(token: string): Promise<FnoRecord | undefined> {
-        await this.ensureLoaded();
         return this.loadDerivatives('NFO').find((r) => r.token === token) ?? this.loadDerivatives('BFO').find((r) => r.token === token);
     }
 
@@ -331,7 +245,6 @@ class BreezeContractMaster {
     // (server.ts's /demo/resolve), just resolving against Breeze's own
     // stockCode/expiryDate/strikePrice shape instead of a numeric token.
     async findATMOption(underlyingLtp: number, optionType: 'CE' | 'PE', underlyingShortName: string = 'NIFTY'): Promise<FnoRecord> {
-        await this.ensureLoaded();
         const shortName = breezeShortNameFor(underlyingShortName);
         const step = strikeStepFor(shortName);
         const atmStrike = Math.round(underlyingLtp / step) * step;
@@ -363,7 +276,6 @@ class BreezeContractMaster {
     // re-resolved from just strike+optionType - safe since both LegManager-driven
     // strategies only ever trade the nearest expiry of their underlying.
     async findNearestExpiryOption(strike: number, optionType: 'CE' | 'PE', underlyingShortName: string = 'NIFTY', skipNearestExpiryDay?: boolean, exactExpiryDayUtc?: number): Promise<FnoRecord> {
-        await this.ensureLoaded();
         const shortName = breezeShortNameFor(underlyingShortName);
         const todayStartMs = new Date().setHours(0, 0, 0, 0);
         const candidates = this.optionsFor(shortName).filter(
@@ -391,7 +303,6 @@ class BreezeContractMaster {
     // underlying's spot price off a Breeze option quote (its spot_price field), since SENSEX
     // has no Breeze cash quote (BSE cash for BSESEN returns no data, checked 2026-10-21).
     async findNearestExpiryAnyStrike(underlyingShortName: string = 'NIFTY'): Promise<FnoRecord> {
-        await this.ensureLoaded();
         const shortName = breezeShortNameFor(underlyingShortName);
         const todayStartMs = new Date().setHours(0, 0, 0, 0);
         const candidates = this.optionsFor(shortName).filter(

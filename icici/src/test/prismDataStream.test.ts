@@ -1,13 +1,13 @@
 /**
  * CaptureFeed + PrismDataStream over a fake capture socket: the stream subscribes the always-on instruments and the future, replays its
  * option/depth requests after a reconnect, passes one tick per update (no tf+df duplicates), ignores contracts nobody asked for and a
- * token of another exchange, does not retry a failed connect (the reconnect command does it), and alerts when NIFTY is silent in market hours.
+ * token of another exchange, waits for a login before retrying a failed connect, then connects on its own, and alerts when NIFTY is silent in market hours.
  * Run: npx tsc, then TICK_SOCKET=/tmp/prism-ds-test.sock node ./dist/test/prismDataStream.test.js
  */
 import net from 'net';
 import fs from 'fs';
 import path from 'path';
-import { isLoggedInToday } from '../util/loginState';
+import { isLoggedInToday, markLoggedIn } from '../util/loginState';
 import PrismDataStream from '../processes/data/PrismDataStream';
 
 const PATH = '/tmp/prism-ds-test.sock';
@@ -21,6 +21,7 @@ async function main() {
     const ticks: any[] = [];
     const stream = PrismDataStream.getInstance((t) => ticks.push(t));
     (stream as any).reconnectDelayMs = 20;
+    (stream as any).loginWaitMs = 20;
     let rejected = false;
     await stream.connectWithRetry().catch(() => { rejected = true; });
     assert(rejected, 'capture down: the first attempt fails and is reported');
@@ -35,9 +36,10 @@ async function main() {
     });
     await new Promise<void>((r) => server.listen(PATH, r));
     await sleep(300);
-    assert(!(stream as any).connected, 'a failed connect is not retried on its own, even once the capture is up');
-    await stream.reconnect();
-    assert((stream as any).connected, "the 'reconnect' command connects once the capture is up");
+    assert(!(stream as any).connected, 'nothing logged in today: no connect is attempted, even though the capture is up');
+    markLoggedIn('kite');
+    await sleep(300);
+    assert((stream as any).connected, 'once a broker is logged in the feed connects on its own, no reconnect command');
     assert(isLoggedInToday('prism'), 'a connect that worked marks the capture logged in for today');
     await sleep(100);
     assert(received.some((m) => m.cmd === 'subscribe' && m.exchange === 'NSE' && m.token === '26000'), 'NIFTY index subscribed');

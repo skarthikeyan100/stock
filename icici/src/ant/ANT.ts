@@ -11,6 +11,7 @@ import { sleep } from '../util/sleep';
 import { antOrderAveragePrices } from './tradeBook';
 import AntContractMaster from './AntContractMaster';
 import { SessionValidityCache } from '../util/SessionValidityCache';
+import { markLoggedIn } from '../util/loginState';
 import { buyPollMs, FillWaitBuy } from '../util/fillWait';
 
 // One contract's figures for the Search & Buy panel (see ANT.getContractSnapshot). null = ANT returned no usable value.
@@ -236,6 +237,7 @@ class ANT {
             this.userId = userId;
 
             this.saveSession();
+            markLoggedIn('ant');
 
             Log.log('✓ Step 2 Success: userSession obtained');
             Log.log('\n=== ANT Token Exchange Successful! ===\n');

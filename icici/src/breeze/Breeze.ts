@@ -8,6 +8,7 @@ import { runOrderWrite } from '../util/brokerOrderQueue';
 import { markNotPlaced } from '../util/notPlaced';
 import { brokerOrderAccepted } from '../util/brokerRetry';
 import { SessionValidityCache } from '../util/SessionValidityCache';
+import { markLoggedIn } from '../util/loginState';
 
 // breezeconnect ships no TypeScript types and is a plain CommonJS export
 // (exports.BreezeConnect = ...), so it's required untyped here rather than
@@ -162,7 +163,7 @@ class Breeze {
                     // every other public method can await this exact in-flight
                     // restore instead of racing ahead of it - see the field
                     // comment above.
-                    this.sessionLoadPromise = this.generateSession(data.apiSession).catch((e: any) =>
+                    this.sessionLoadPromise = this.generateSession(data.apiSession, true).catch((e: any) =>
                         Log.log('[Breeze] Failed to restore session from file:', e)
                     );
                     Log.log('[Breeze] Session loaded from file');
@@ -395,7 +396,7 @@ class Breeze {
     // fine. So this replicates just the apiUtil() half directly instead of
     // letting the CSV download's failure abort session generation entirely -
     // safe since nothing here uses the SDK's stock-code lookup tables.
-    async generateSession(apiSession: string): Promise<void> {
+    async generateSession(apiSession: string, restoredFromFile = false): Promise<void> {
         Log.log('[Breeze] Generating session...');
         const prevSessionKey = this.breeze.sessionKey;
         const prevSecretKey = this.breeze.secretKey;
@@ -412,6 +413,7 @@ class Breeze {
         this.apiSession = apiSession;
         this.sessionVersion++;
         this.saveSession();
+        if (!restoredFromFile) markLoggedIn('breeze'); // a login, not the restore of the file's (possibly old) session at startup
         Log.log('[Breeze] Session generated and saved');
     }
 

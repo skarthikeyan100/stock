@@ -8,7 +8,7 @@ import { localDayKey } from '../../strategy/dayKey';
 import { FutQuote, NiftyQuote, OptionQuote, SensexQuote } from '../../model/model';
 import { DataStream } from './DataStream';
 import { getTickStore, fromPrismTick } from './TickStore';
-import { isLoggedInToday, markLoggedIn } from '../../util/loginState';
+import { platformLoggedIn, markLoggedIn } from '../../util/loginState';
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, nextReconnectDelayMs, describeConnectError } from './connectRetry';
 
 // data process's only tick source: every tick (index, NIFTY future, options of every broker) comes from the Prism capture's local tick
@@ -20,6 +20,7 @@ class PrismDataStream implements DataStream {
     private connected = false;
     private reconnectTimer: NodeJS.Timeout | null = null;
     private reconnectDelayMs = RECONNECT_INITIAL_MS;
+    private loginWaitMs = 5000; // how often the login state is looked at while nothing is logged in
     private connectedAt = 0;
     private connectFailures = 0;
     private manualDisconnect = false;
@@ -182,17 +183,19 @@ class PrismDataStream implements DataStream {
         }
     }
 
-    // Every failed connect (initial, scheduled or manual) lands here. Before the capture has connected today (the first start of a day: it is not running
-    // or not logged in yet) a failure is not retried, as retrying cannot fix it; the 'reconnect' command (POST /ant/connect) connects once it is up.
-    // Once a connect has worked today (state in data/login-state/prism.json) a failure is retried with a doubling backoff, up to a minute.
+    // Every failed connect (initial, scheduled or manual) lands here, and the connect is always tried again, never needing a 'reconnect' command:
+    // while the platform is logged in (any broker, or this feed, marked logged in today in data/login-state) with a doubling backoff up to a minute;
+    // before any login (the first start of a day) it only waits, one cheap state-file check every few seconds and no connect attempt, as an attempt
+    // cannot succeed before the login.
     private onConnectFailed(e: unknown): void {
         if (this.manualDisconnect) return;
         this.connectFailures++;
-        if (!isLoggedInToday('prism')) {
-            Log.log(`[PrismDataStream] Connect failed: ${describeConnectError(e)} - not retrying, the capture has not been up today; start it and send 'reconnect' (POST /ant/connect)`);
+        if (this.reconnectTimer) return; // an attempt is already scheduled
+        if (!platformLoggedIn()) {
+            if (this.connectFailures === 1) Log.log(`[PrismDataStream] Connect failed: ${describeConnectError(e)} - no login today yet, connecting again once a broker is logged in`);
+            this.armReconnectTimer(this.loginWaitMs);
             return;
         }
-        if (this.reconnectTimer) return; // an attempt is already scheduled
         const delay = this.reconnectDelayMs;
         if (delay < RECONNECT_MAX_MS || this.connectFailures % 10 === 0) {
             Log.log(`[PrismDataStream] Connect failed (attempt ${this.connectFailures}): ${describeConnectError(e)} - retrying in ${Math.round(delay / 1000)}s`);
@@ -215,6 +218,7 @@ class PrismDataStream implements DataStream {
     private armReconnectTimer(delayMs: number): void {
         this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
+            if (!platformLoggedIn()) { this.armReconnectTimer(this.loginWaitMs); return; } // still no login: wait, no attempt
             this.connect().catch((e) => this.onConnectFailed(e));
         }, delayMs);
     }

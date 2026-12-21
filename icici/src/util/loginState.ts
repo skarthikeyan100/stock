@@ -43,3 +43,8 @@ export function isLoggedInToday(name: string, existingSessionFile?: string): boo
     }
     return false;
 }
+
+// Any broker or the tick feed logged in today: the platform is in the "logged in" state, in which dropped links are retried.
+export function platformLoggedIn(): boolean {
+    return ['prism', 'kite', 'ant', 'breeze'].some((n) => isLoggedInToday(n));
+}

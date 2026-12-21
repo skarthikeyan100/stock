@@ -24,6 +24,10 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 fail=0
 
+# Optional arguments pick the brokers to refresh (ant kite breeze prism); none = all four. The after-close skill runs `breeze`.
+SELECT=("$@")
+want_broker() { [ ${#SELECT[@]} -eq 0 ] && return 0; local b; for b in "${SELECT[@]}"; do [ "$b" = "$1" ] && return 0; done; return 1; }
+
 backup() {
     # $1 = file to back up, if it exists
     local f="$1"
@@ -33,6 +37,7 @@ backup() {
     cp "$f" "$f.bak-$STAMP"
 }
 
+if want_broker ant; then
 echo "=== ANT (AliceBlue) ==="
 ANT_DIR="$REPO_ROOT/data/ant"
 mkdir -p "$ANT_DIR"
@@ -60,7 +65,9 @@ else
     fail=$((fail + 1))
 fi
 rm -rf "$TMP_ANT"
+fi
 
+if want_broker kite; then
 echo "=== Kite (Kite) ==="
 KITE_DIR="$REPO_ROOT/data/kite"
 mkdir -p "$KITE_DIR"
@@ -77,7 +84,9 @@ for SEGMENT in NFO BFO; do
         fail=$((fail + 1))
     fi
 done
+fi
 
+if want_broker breeze; then
 echo "=== Breeze (ICICI Direct) ==="
 BREEZE_DIR="$REPO_ROOT/data/breeze"
 mkdir -p "$BREEZE_DIR"
@@ -106,7 +115,9 @@ else
     rm -f "$TMP_ZIP"
     fail=$((fail + 1))
 fi
+fi
 
+if want_broker prism; then
 echo "=== Prism (Shoonya) ==="
 PRISM_DIR="$REPO_ROOT/data/prism"
 mkdir -p "$PRISM_DIR"
@@ -130,9 +141,10 @@ for SEGMENT in NFO BFO; do
     fi
     rm -rf "$TMP_ZIP" "$TMP_DIR"
 done
+fi
 
 echo "=== Done (failures: $fail) ==="
 
-# Reload behaviour of the caches above: ANT hot-reloads its JSON when the file's mtime changes, and Kite and Breeze refresh themselves daily.
+# Reload behaviour of the caches above: ANT hot-reloads its JSON when the file's mtime changes, and Kite refreshes itself at startup. Breeze is read at startup only (the platform never downloads it).
 # Only the Prism cache (PrismContractMaster / Prism.lines) is loaded once per process: restart the trading process to pick up a new Prism file.
 exit $fail
