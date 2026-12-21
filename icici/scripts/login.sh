@@ -6,7 +6,7 @@
 #   --dry-run       fill user id and password only (login.js); nothing submitted, nothing started
 #   --no-data       do not start the data project after the logins
 #   --data-dir DIR  the data project to start (default: ../data, next to this repo)
-#   brokers         optional subset of the four (default: all four)
+#   brokers         optional subset of the four (default: all four; on the remote server (hostname "stock") prism is not offered, default is ant kite breeze)
 #
 # After a login run that succeeds (exit 0, not a dry run) the data project starts in the background: `npm run server` in DIR, its output in
 # DIR/server.out. It uses these logins and contract masters and does not trade.

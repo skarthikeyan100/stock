@@ -6,7 +6,7 @@
 //
 // Usage: node scripts/login.js [--dry-run] [prism] [ant] [kite] [breeze]
 //   --dry-run  fill user/password only; never submits, so no OTP is triggered
-//   brokers    optional subset (default: all four)
+//   brokers    optional subset (default: all four; on the remote server (hostname "stock") prism is not available, default is ant kite breeze)
 // Env: CHROME_PATH (default /usr/bin/google-chrome), LOGIN_BASE_URL (default http://localhost:3000),
 //      BROKER_CREDENTIALS (default <repo>/broker-credentials.json), LOGIN_HEADLESS=1 (testing only).
 
@@ -21,7 +21,10 @@ const CREDS_FILE = process.env.BROKER_CREDENTIALS || path.join(ROOT, 'broker-cre
 const BASE = (process.env.LOGIN_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
 const CHROME = process.env.CHROME_PATH || '/usr/bin/google-chrome';
 const HEADLESS = process.env.LOGIN_HEADLESS === '1';
-const ALL = ['prism', 'ant', 'kite', 'breeze'];
+const ALL_BROKERS = ['prism', 'ant', 'kite', 'breeze'];
+// On the remote server (hostname "stock") Prism login is not offered: it is dropped from the default set and refused if named.
+const ON_REMOTE_SERVER = require('os').hostname() === 'stock';
+const ALL = ON_REMOTE_SERVER ? ALL_BROKERS.filter((b) => b !== 'prism') : ALL_BROKERS;
 const LABEL = { prism: 'Prism (Shoonya)', ant: 'ANT (AliceBlue)', kite: 'Kite', breeze: 'Breeze (ICICI Direct)' };
 
 // Field selectors, read from the live login pages (see the plan file). OTP fields on later steps are found by
