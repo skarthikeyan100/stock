@@ -55,6 +55,7 @@ combination the builder does not compute, stops the whole block from trading (AL
 |---|---|---|
 | `RSI_p_ob_os` | `RSI_5_80_20` | Above overbought → DOWN; below oversold → UP |
 | `RSI_p_ob_os_REV` | `RSI_5_80_20_REV` | Contrarian RSI (same parameters): trend inverted, so overbought → UP, oversold → DOWN |
+| `RSI_p_hi_lo_MOM` | `RSI_14_60_40_MOM` | Momentum RSI: above hi → UP, below lo → DOWN. Same RSI value as `RSI_p_ob_os`; the period must be a live one, the levels are free |
 | `MACD_f_s_sig` | `MACD_12_26_9` | MACD above signal → UP; below → DOWN |
 | `EMA_s_l` | `EMA_5_13` | Short EMA crossover above long → UP; below → DOWN |
 | `Bollinger_p_dev` | `Bollinger_20_2` | Close above upper band → UP; below lower → DOWN |

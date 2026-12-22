@@ -5,7 +5,7 @@
 import { RSI_PARAMS, MACD_PARAMS, EMA_PARAMS, BOLLINGER_PARAMS, ADX_PARAMS, STOCHASTIC_PARAMS } from '../lib/indicator-config';
 
 export type RuleIndicator =
-    | { family: 'RSI'; reversed: boolean; period: number; overbought: number; oversold: number }
+    | { family: 'RSI'; reversed: boolean; momentum?: boolean; period: number; overbought: number; oversold: number }
     | { family: 'MACD'; shortPeriod: number; longPeriod: number; signalPeriod: number }
     | { family: 'EMA'; shortPeriod: number; longPeriod: number }
     | { family: 'Bollinger'; period: number; numDeviations: number }
@@ -31,6 +31,14 @@ export function parseRuleIndicator(name: string): RuleIndicator {
     const raw = String(name ?? '').trim();
     const parts = raw.split('_');
     const head = parts[0];
+
+    // Momentum RSI: above the upper level -> UP, below the lower -> DOWN. It reads the builder's RSI value, so the levels are free.
+    if (head === 'RSI' && parts.length === 5 && parts[4] === 'MOM') {
+        const [period, overbought, oversold] = numbersOf(parts, 1, 4, raw);
+        if (!RSI_PARAMS.some((p) => p.period === period)) throw notComputed(raw, 'RSI_<period>_<upper>_<lower>_MOM with a period from RSI_PARAMS');
+        if (!(oversold <= overbought && overbought <= 100)) throw new Error(`indicator '${raw}': levels must be lower <= upper <= 100`);
+        return { family: 'RSI', reversed: false, momentum: true, period, overbought, oversold };
+    }
 
     if (head === 'RSI' && (parts.length === 4 || (parts.length === 5 && parts[4] === 'REV'))) {
         const [period, overbought, oversold] = numbersOf(parts, 1, 4, raw);
@@ -80,7 +88,7 @@ export function parseRuleIndicator(name: string): RuleIndicator {
         return { family: 'Stoch', kPeriod, dPeriod };
     }
 
-    throw new Error(`unknown indicator '${raw}' (expected RSI_p_ob_os[_REV], MACD_f_s_sig, EMA_s_l, Bollinger_p_dev, ADX_p or Stochastic_k_d)`);
+    throw new Error(`unknown indicator '${raw}' (expected RSI_p_ob_os[_REV|_MOM], MACD_f_s_sig, EMA_s_l, Bollinger_p_dev, ADX_p or Stochastic_k_d)`);
 }
 
 // The trend one parsed indicator reports for a stats snapshot's `results` ('UP' | 'DOWN' | 'NEUTRAL'), or null when the snapshot has
@@ -89,6 +97,11 @@ export function ruleSignal(ind: RuleIndicator, results: any): string | null {
     if (!results) return null;
     switch (ind.family) {
         case 'RSI': {
+            if (ind.momentum) {
+                const value = (results.rsi || []).find((x: any) => x.period === ind.period)?.value;
+                if (!Number.isFinite(value)) return null;
+                return value > ind.overbought ? 'UP' : value < ind.oversold ? 'DOWN' : 'NEUTRAL';
+            }
             const list = ind.reversed ? results.rsiReversed : results.rsi;
             const match = (list || []).find((x: any) =>
                 x.period === ind.period && x.overbought === ind.overbought && x.oversold === ind.oversold);

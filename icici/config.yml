@@ -107,11 +107,10 @@ strategies:
     brokers:
       - kite
     indicators:
-      - Bollinger_5_1
-      - MACD_4_8_3
+      - RSI_14_60_40_MOM
     quantity: 65
     target: 10
-    completeStop: none
+    completeStop: 20
     maxHoldTimeMinutes: 60
     logEnabled: true
   - type: GoodMorningStrategy
