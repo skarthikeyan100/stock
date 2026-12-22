@@ -16,20 +16,21 @@ async function main() {
     const b = new StrategyBroker(dir, [], 100000, 'U');
     b.latestPrice.set('25000_CE', 120);
     b.currentTime = 1;
-    let rested = 0;
-    b.onBuyRest = () => { rested++; };
+    const fills: number[] = [];
+    b.onFill = (t) => { fills.push(Number(t.price)); };
     const buy = () => b.buyContractBare('U', 'X', 'OPT_25000_CE', 65, 'NFO', 120, undefined, { limitPrice: 110 });
 
     let filled: any;
     const first = buy().then((t) => { filled = t; });
     await new Promise((r) => setImmediate(r));
-    assert(rested === 1 && !filled, 'a limit below the market rests');
+    assert(!filled && fills.length === 0, 'a limit below the market rests');
     b.latestPrice.set('25000_CE', 115);
     assert(!b.fillRestingBuys('OPT_25000_CE', 115), 'a tick above the limit does not fill it');
     b.latestPrice.set('25000_CE', 108);
     assert(b.fillRestingBuys('OPT_25000_CE', 108), 'a tick at or below the limit fills it');
     await first;
     assert(Number(filled.price) === 110 && b.openTrades.get('OPT_25000_CE')?.entryPrice === 110, 'filled at the limit');
+    assert(fills.length === 1 && fills[0] === 110, 'the fill is pushed to the strategy, as the order process does');
     assert(b.latestPrice.get('25000_CE') === 108, 'the market price is left as the tick set it');
 
     b.latestPrice.set('25000_CE', 120);

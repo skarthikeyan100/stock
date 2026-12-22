@@ -141,6 +141,12 @@ async function onOrderCancelled(userId: string, notification: OrderCancelledNoti
     }
 }
 
+// A fill of one strategy, after every earlier fill of that strategy. Exported with onTick / startEodClock for the backtest, which delivers its
+// recorded ticks and simulated fills through this same code.
+export function deliverFill(userId: string, trade: any, openQuantity?: number): void {
+    void enqueueFifo(`fill:${userId}`, () => onFill(userId, trade, openQuantity));
+}
+
 // A strategy's reconcile() restores its own state from the order process's open trades. It runs once at startup (startupReconcile, after the
 // order process restored them from Mongo) and on request (POST /reconcile); always inside OrderClient.withNoOrders, so it places no order.
 // Concurrent requests share the run that is in flight; once it finishes a later request runs again.
@@ -328,7 +334,7 @@ function dispatchNifty(quote: NiftyQuote, statsUpdate?: any): void {
 // stopped at the closing second (2026-11-18: 15:30 close, no tick after 15:29:59). While the EOD event window is open and no real tick
 // arrived for 2s, the last Nifty quote is re-delivered (stats are not replayed). The strategies' EOD close is idempotent and retried
 // from ticks anyway; a disabled strategy is skipped by receivesEvents().
-function startEodClock(): void {
+export function startEodClock(): void {
     setInterval(() => {
         try {
             if (lastNiftyQuote && shouldPokeEod(lastNiftyTickMs)) dispatchNifty(lastNiftyQuote);
@@ -338,7 +344,7 @@ function startEodClock(): void {
 
 let feedDown = false;
 
-async function onTick(tick: any) {
+export async function onTick(tick: any) {
     if (feedDown && tick.type) {
         feedDown = false;
         Log.log('[strategies] the data feed is delivering ticks again');
@@ -471,9 +477,7 @@ export async function startStrategiesProcess() {
 
     await Mongo.init().catch((e) => Log.log('[strategies] Mongo.init failed (continuing without persistence):', e));
 
-    OrderClient.getInstance().onFill((userId, trade, openQuantity) => {
-        enqueueFifo(`fill:${userId}`, () => onFill(userId, trade, openQuantity));
-    });
+    OrderClient.getInstance().onFill(deliverFill);
     OrderClient.getInstance().onCancelled((userId, notification) => {
         // Own queue: a cancel handler can wait seconds (BulkPcr sleeps, then re-places an exit over a long IPC call) and must not
         // hold up every fill for that user (updateTrade/stop/trail bookkeeping).

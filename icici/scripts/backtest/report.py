@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Backtest trades report (HTML), in the style of trades-summary.py: one row per trade (a buy fill with its sell), reasons, P&L,
-cumulative realized and the unrealized P&L of the strategy's other open legs at each exit.
+cumulative realized and the unrealized P&L of the strategy's other open legs at each exit. Variants are ranked by number of profitable days;
+P&L is shown day by day and never added up across days.
 Input: the --trades JSON of src/tools/backtest/run.ts.   Usage: python3 scripts/backtest/report.py <trades.json> <out.html>"""
 import html, json, sys, datetime as dt
 
 src, out = sys.argv[1], sys.argv[2]
 data = json.load(open(src))
-days = sorted({d['day'] for d in data})
-title = f"Backtest trades, {', '.join(days)}: {', '.join(sorted({d['userId'] for d in data}))}"
+days = list(dict.fromkeys(d['day'] for d in data))  # the runner's order: by date
+title = f"Backtest, {days[0]} to {days[-1]}: {', '.join(sorted({d['userId'] for d in data}))}"
 
 def hms(ms): return (dt.datetime.utcfromtimestamp(ms / 1000) + dt.timedelta(hours=5, minutes=30)).strftime('%H:%M:%S')
 def fmt(x): return f'{x:,.2f}'
@@ -15,7 +16,7 @@ def cls(x): return 'pos' if x > 0 else ('neg' if x < 0 else '')
 def num(x): return f"<td class='n {cls(x)}'>{fmt(x)}</td>"
 e = html.escape
 
-sections, sumrows, grand, ntrades = [], '', 0.0, 0
+sections, result, ntrades = [], {}, 0
 for d in data:
     rows = sorted(d['rows'], key=lambda r: (r['buyAt'], r['sellAt']))
     cum, realized_at = 0.0, {}
@@ -40,8 +41,17 @@ for d in data:
         "<div class='scroll'><table><thead><tr><th class='n'>#</th><th>Contract</th><th class='n'>Qty</th><th>Buy time</th><th class='n'>Buy price</th><th>Buy reason</th>"
         "<th>Sell time</th><th class='n'>Sell price</th><th>Sell reason</th><th class='n'>P&amp;L</th><th class='n'>Realized</th><th class='n'>Unrealized</th></tr></thead>"
         f"<tbody>{body}{opens}<tr class='sub'><td colspan='9'>Closed trades: {len(rows)}</td>{num(closed)}<td></td><td></td></tr></tbody></table></div>")
-    net = closed + d['unrealized']; grand += net; ntrades += len(rows)
-    sumrows += f"<tr><td>{e(d['userId'])}</td><td>{e(d['day'])}</td><td class='n'>{len(rows)}</td>{num(closed)}{num(d['unrealized'])}{num(net)}</tr>"
+    ntrades += len(rows)
+    result.setdefault(d['userId'], {})[d['day']] = (round(closed + d['unrealized'], 2), len(rows) + len(d['open']))
+
+# Day-wise only: variants ranked by profitable days, then fewest losing days.
+def counts(u):
+    r = result[u].values()
+    return sum(n > 0 for n, _ in r), sum(n < 0 for n, _ in r), sum(t == 0 for _, t in r)
+ranked = sorted(result, key=lambda u: (-counts(u)[0], counts(u)[1]))
+ranking = ''.join(f"<tr><td>{e(u)}</td>" + ''.join(f"<td class='n'>{c}</td>" for c in counts(u)) + "</tr>" for u in ranked)
+byday = ''.join(f"<tr><td>{e(day)}</td>" + ''.join(num(result[u][day][0]) if result[u].get(day, (0, 0))[1] else "<td class='n'>-</td>" for u in ranked) + "</tr>" for day in days)
+byhead = ''.join(f"<th class='n'>{e(u)}</th>" for u in ranked)
 
 page = f"""<!doctype html><html><head><meta charset="utf-8"><title>{e(title)}</title>
 <style>
@@ -57,17 +67,18 @@ th{{background:var(--head);position:sticky;top:0;font-weight:600;white-space:now
 td.n,th.n{{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}}
 .pos{{color:var(--pos)}} .neg{{color:var(--neg)}}
 tr.sub td{{background:var(--sub);font-weight:600}}
-table.sum{{min-width:0;max-width:760px}} .grand td{{font-size:16px;font-weight:700;background:var(--head)}}
+table.sum{{min-width:0}}
 ul.notes{{color:var(--muted);max-width:900px}}
 </style></head><body>
 <h1>{e(title)}</h1>
-<p class="meta">Replay of recorded ticks against a mock broker: buys fill at the last tick price, a resting sell fills at its limit on the first tick at or above it, no slippage, no fees. One row per buy fill with its sell. Rows are in buy-time order; Realized is the cumulative realized P&amp;L after that exit (exit-time order); Unrealized is the strategy's other open legs marked at their last tick at that exit. Buy and market-exit reasons are the strategy's own latest log line at that moment.</p>
+<p class="meta">Replay of recorded ticks through the live strategy code against a mock broker, trading-time limits on: buys fill at the last tick price, a resting sell fills at its limit on the first tick at or above it, no slippage, no fees. One row per buy fill with its sell. Rows are in buy-time order; Realized is the cumulative realized P&amp;L after that exit (exit-time order); Unrealized is the strategy's other open legs marked at their last tick at that exit. Buy and market-exit reasons are the strategy's own latest log line at that moment.</p>
+<h2>Ranking by profitable days</h2>
+<div class="scroll"><table class="sum"><thead><tr><th>Variant</th><th class="n">Profitable days</th><th class="n">Losing days</th><th class="n">No-trade days</th></tr></thead><tbody>{ranking}</tbody></table></div>
+<h2>P&amp;L by day (realized + unrealized at the end; - = no trade)</h2>
+<div class="scroll"><table class="sum"><thead><tr><th>Day</th>{byhead}</tr></thead><tbody>{byday}</tbody></table></div>
 {''.join(sections)}
-<h2>Totals</h2>
-<table class="sum"><thead><tr><th>Strategy</th><th>Day</th><th class="n">Trades</th><th class="n">Realized</th><th class="n">Unrealized</th><th class="n">Net</th></tr></thead><tbody>
-{sumrows}<tr class="grand"><td colspan="2">Grand total</td><td class="n">{ntrades}</td><td></td><td></td>{num(grand)}</tr></tbody></table>
 <h3 style="color:var(--muted)">Notes</h3>
-<ul class="notes"><li>Nothing closes at the end of the day in replay: open legs are marked at their last tick, and an expired contract shows near zero.</li><li>An add that the investment cap cuts is bought for the smaller quantity (the buy rows show the filled quantity).</li></ul>
+<ul class="notes"><li>Nothing is closed when the recorded ticks end: open legs are marked at their last tick, and an expired contract shows near zero.</li><li>The order process's own gates (user limits, settings.maxProfit and combined latches) are not modelled.</li><li>An add that the investment cap cuts is bought for the smaller quantity (the buy rows show the filled quantity).</li></ul>
 </body></html>"""
 open(out, 'w').write(page)
-print(out, ntrades, 'trades, net', fmt(grand))
+print(out, ntrades, 'trades')
