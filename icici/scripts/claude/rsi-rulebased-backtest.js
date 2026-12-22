@@ -24,7 +24,6 @@ const VARIANTS = [];
 for (const exit of EXITS) for (const mode of MODES) for (const period of PERIODS) for (const minutes of [1, 2, 3, 5]) VARIANTS.push({ exit, mode, period, minutes, name: `${indicator(period, mode)}, ${minutes} min` });
 const skipped = {}; // day -> signals with no recorded contract near the money
 let today = '';
-for (const exit of EXITS) for (const period of [14, 28]) for (const minutes of [1, 2, 3, 5]) VARIANTS.push({ exit, period, minutes, name: `RSI ${period}, ${minutes} min` });
 
 const RUNS = VARIANTS.map((v, k) => ({
     userId: `RuleBased-V${k + 1}`,
