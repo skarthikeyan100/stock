@@ -639,12 +639,11 @@ export default function AdminPage() {
 
     'goodMorningStrategy.enabled': { description: 'Turn this strategy on/off.', values: 'On/Off.' },
     'goodMorningStrategy.snapshotTime': { description: 'The minute at which each index is compared with its previous close and bought. Once per index per day.', values: "'HH:mm' 24h format, e.g. '10:00'." },
+    'goodMorningStrategy.maxInvestment': { description: 'Rupees spent on each index: the NIFTY and the SENSEX option are each bought for up to this much.', values: 'Rupees.' },
     'goodMorningStrategy.logEnabled': { description: "Write this strategy's own decision/trade log lines.", values: 'On/Off.' },
-    'goodMorningStrategy.nifty.quantity': { description: 'NIFTY quantity bought.', values: 'Integer, a multiple of the lot size.' },
     'goodMorningStrategy.nifty.target': { description: 'NIFTY option profit target, in points above entry.', values: 'Integer points.' },
     'goodMorningStrategy.nifty.completeStop': { description: 'NIFTY option stop, in points below entry.', values: 'Integer points.' },
     'goodMorningStrategy.nifty.minMovementPoints': { description: 'NIFTY must be at least this far from its previous close to trade.', values: 'Integer points.' },
-    'goodMorningStrategy.sensex.quantity': { description: 'SENSEX quantity bought.', values: 'Integer, a multiple of the lot size.' },
     'goodMorningStrategy.sensex.target': { description: 'SENSEX option profit target, in points above entry.', values: 'Integer points.' },
     'goodMorningStrategy.sensex.completeStop': { description: 'SENSEX option stop, in points below entry.', values: 'Integer points.' },
     'goodMorningStrategy.sensex.minMovementPoints': { description: 'SENSEX must be at least this far from its previous close to trade.', values: 'Integer points.' },
@@ -1280,16 +1279,15 @@ export default function AdminPage() {
                       renderFields: () => (
                         <>
                           {renderConfigField('Time', ['goodMorningStrategy', 'snapshotTime'], config.goodMorningStrategy?.snapshotTime, 'text')}
+                          {renderConfigField('Max Investment (per index)', ['goodMorningStrategy', 'maxInvestment'], config.goodMorningStrategy?.maxInvestment)}
                           <h6>NIFTY</h6>
                           <Row>
-                            <Col md={6}>{renderConfigField('Quantity', ['goodMorningStrategy', 'nifty', 'quantity'], config.goodMorningStrategy?.nifty?.quantity)}</Col>
                             <Col md={6}>{renderConfigField('Target', ['goodMorningStrategy', 'nifty', 'target'], config.goodMorningStrategy?.nifty?.target)}</Col>
                             <Col md={6}>{renderConfigField('Complete Stop', ['goodMorningStrategy', 'nifty', 'completeStop'], config.goodMorningStrategy?.nifty?.completeStop)}</Col>
                             <Col md={6}>{renderConfigField('Min Movement Points', ['goodMorningStrategy', 'nifty', 'minMovementPoints'], config.goodMorningStrategy?.nifty?.minMovementPoints)}</Col>
                           </Row>
                           <h6>SENSEX</h6>
                           <Row>
-                            <Col md={6}>{renderConfigField('Quantity', ['goodMorningStrategy', 'sensex', 'quantity'], config.goodMorningStrategy?.sensex?.quantity)}</Col>
                             <Col md={6}>{renderConfigField('Target', ['goodMorningStrategy', 'sensex', 'target'], config.goodMorningStrategy?.sensex?.target)}</Col>
                             <Col md={6}>{renderConfigField('Complete Stop', ['goodMorningStrategy', 'sensex', 'completeStop'], config.goodMorningStrategy?.sensex?.completeStop)}</Col>
                             <Col md={6}>{renderConfigField('Min Movement Points', ['goodMorningStrategy', 'sensex', 'minMovementPoints'], config.goodMorningStrategy?.sensex?.minMovementPoints)}</Col>

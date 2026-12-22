@@ -836,6 +836,8 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
                 return await placeOrderWithPendingGuard(req, undefined, () => {
                     const broker = bookkeeping.getUserBroker(req.userId);
                     if (broker === 'ant') return antExecutor.buyIndexOnAnt({ userId: req.userId, ...req.payload });
+                    // Only the ANT path sizes a buy from maxInvestment.
+                    if (req.payload.maxInvestment !== undefined) throw Object.assign(new Error(`buyIndex by maxInvestment is supported on ant only, not ${broker}`), { orderNotPlaced: true });
                     if (broker === 'breeze') return buyIndexOnBreeze({ userId: req.userId, ...req.payload });
                     return buyIndexOnKite({ userId: req.userId, ...req.payload });
                 });

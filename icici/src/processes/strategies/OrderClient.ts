@@ -231,7 +231,7 @@ class OrderClient {
         return res.result as T;
     }
 
-    async buyIndex(userId: string, payload: { niftyLtp: number; right: string; quantity: number; index?: 'NIFTY' | 'SENSEX'; target?: number; completeStop?: number; strike?: number; expiry?: string; skipIfOpenPositionType?: 'CE' | 'PE' }): Promise<any> {
+    async buyIndex(userId: string, payload: { niftyLtp: number; right: string; quantity: number; maxInvestment?: number; index?: 'NIFTY' | 'SENSEX'; target?: number; completeStop?: number; strike?: number; expiry?: string; skipIfOpenPositionType?: 'CE' | 'PE' }): Promise<any> {
         return this.call('buyIndex', userId, payload, buyRequestTimeoutMs(payload.quantity));
     }
 

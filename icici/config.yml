@@ -120,13 +120,12 @@ strategies:
       - ant
     logEnabled: true
     snapshotTime: '10:00'
+    maxInvestment: 50000
     nifty:
-      quantity: 65
       target: 10
       completeStop: 10
       minMovementPoints: 10
     sensex:
-      quantity: 200
       target: 30
       completeStop: 30
       minMovementPoints: 30

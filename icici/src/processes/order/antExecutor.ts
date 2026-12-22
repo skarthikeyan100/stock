@@ -12,7 +12,7 @@ import AntOrderNotifyStream from '../../ant/AntOrderNotifyStream';
 import AntContractMaster from '../../ant/AntContractMaster';
 import configService from '../../prism/ConfigService';
 import { Trade } from '../../model/model';
-import { CALL } from '../../constants';
+import { CALL, NIFTY_FREEZE_QUANTITY, SENSEX_FREEZE_QUANTITY } from '../../constants';
 import { parseCanonicalSymbol } from '../../model/CanonicalSymbol';
 import bookkeeping from './bookkeeping';
 import * as exitMonitor from './exitMonitor';
@@ -315,6 +315,7 @@ export async function enterPosition(
         // slightly above the current LTP (a marketable limit) so it fills
         // immediately like a market buy would.
         const limitPrice = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: instrumentId, exchange, broker: 'ant' });
+        quantity = fitToBudget(tradingSymbol, quantity, limitPrice, maxCost);
         Log.log(`[order] Buying ${tradingSymbol} qty=${quantity} for ${userId} via ANT bracket order (limit=${limitPrice} at the best bid, target=${targetPoints} sl=${stopLossPoints})`);
         ({ orderNo } = await ant.placeBracketOrder({
             exchange,
@@ -629,6 +630,7 @@ export interface BuyIndexRequest {
     niftyLtp: number;
     right: string; // CALL | PUT
     quantity: number;
+    maxInvestment?: number; // size from this many rupees instead of `quantity`
     target?: number;
     completeStop?: number;
     strike?: number;
@@ -646,16 +648,26 @@ export async function buyIndexOnAnt(req: BuyIndexRequest): Promise<Trade> {
         ? AntContractMaster.getInstance().findExactOption({ symbol: index, strike: req.strike, expiry: req.expiry, optionType })
         : AntContractMaster.getInstance().findATMOption(AntContractMaster.getInstance().entryStrike(req.niftyLtp, optionType, index), optionType, index);
 
-    req.mirror?.({ userId: req.userId, broker: 'ant', tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exch as 'NFO' | 'BFO', quantity: req.quantity,
+    // maxInvestment: ask for the largest single order (one freeze quantity); enterPosition cuts it to the whole lots that fit at the order price.
+    let quantity = req.quantity;
+    if (req.maxInvestment !== undefined) {
+        const lot = Number(contract.lotSize);
+        const freeze = index === 'SENSEX' ? SENSEX_FREEZE_QUANTITY : NIFTY_FREEZE_QUANTITY;
+        if (!(req.maxInvestment > 0) || !(lot > 0)) throw markNotPlaced(new Error(`buyIndexOnAnt ${contract.tradingSymbol}: cannot size from maxInvestment ${req.maxInvestment} with lot ${contract.lotSize}`));
+        quantity = Math.floor(freeze / lot) * lot;
+    }
+
+    req.mirror?.({ userId: req.userId, broker: 'ant', tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exch as 'NFO' | 'BFO', quantity,
         place: (adminId, qty) => enterPosition(adminId, contract.tradingSymbol, contract.token, qty, contract.exch as 'NFO' | 'BFO', targetPoints, stopLossPoints) });
     return enterPosition(
         req.userId,
         contract.tradingSymbol,
         contract.token,
-        req.quantity,
+        quantity,
         contract.exch as 'NFO' | 'BFO',
         targetPoints,
-        stopLossPoints
+        stopLossPoints,
+        'bracket', undefined, undefined, false, req.maxInvestment
     );
 }
 

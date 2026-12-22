@@ -13,8 +13,9 @@ type GoodMorningIndex = 'NIFTY' | 'SENSEX';
 // Morning momentum on NIFTY and SENSEX, one instance per index (util/strategyInstances.ts, expandIndexConfig), one decision per day: on the first tick of the `snapshotTime` minute (10:00) the index is
 // compared with its previous close (quote.prevClose, from the feed). Up by at least minMovementPoints buys a CE, down buys a PE, otherwise
 // nothing. The decision is claimed in Mongo BEFORE any order, so a restart, a reset or a re-enable never trades a second time that day.
-// Config: snapshotTime, brokers, and a `nifty` / `sensex` sub-block each with quantity, target, completeStop, minMovementPoints. An instance
-// sees its own `index` and that sub-block's values at the top level.
+// Config: snapshotTime, maxInvestment (rupees spent on EACH index), brokers (ant only), and a `nifty` / `sensex` sub-block each with target,
+// completeStop, minMovementPoints. An instance sees its own `index` and that sub-block's values at the top level. The order process sizes the
+// buy: the whole lots that fit in maxInvestment at the order price. No max-profit limit applies (NO_MAX_PROFIT_TYPES).
 export default class GoodMorningStrategy extends Strategy {
     // Only keeps the ticks of the decision minute from re-entering while the Mongo claim is awaited; the once-a-day rule itself is in Mongo.
     private decidedDay = '';
@@ -54,6 +55,11 @@ export default class GoodMorningStrategy extends Strategy {
         this.decidedDay = today;
         if (!(await this.claimDay(index, today))) return;
 
+        if (!(config.maxInvestment > 0)) {
+            Log.log(`[GoodMorning] ALERT: maxInvestment is not set - no ${index} trade today`);
+            return;
+        }
+
         const diff = ltp - prevClose;
         const seen = `${index}=${ltp.toFixed(2)} prevClose=${prevClose.toFixed(2)} diff=${diff.toFixed(2)}`;
         if (Math.abs(diff) < config.minMovementPoints) {
@@ -68,11 +74,12 @@ export default class GoodMorningStrategy extends Strategy {
                 index,
                 niftyLtp: ltp,
                 right,
-                quantity: config.quantity,
+                quantity: 0,
+                maxInvestment: config.maxInvestment,
                 target: config.target,
                 completeStop: config.completeStop,
             });
-            if (config.logEnabled) Log.log(`[GoodMorning] Bought ${trade.tsym} qty=${config.quantity} at ${trade.price}`);
+            if (config.logEnabled) Log.log(`[GoodMorning] Bought ${trade.tsym} qty=${trade.quantity} at ${trade.price}`);
         } catch (e) {
             Log.log(`[GoodMorning] ${index} buy failed (not retried today):`, e);
         }

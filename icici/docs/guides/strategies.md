@@ -558,12 +558,14 @@ gotcha).
 **Entry**: NIFTY and SENSEX, one decision per index per day. On the first tick of the `snapshotTime` minute (10:00) the
 index is compared with `quote.prevClose`; a move of at least `minMovementPoints` buys a CE (up) or PE (down). No confirm
 step, no retry. A tick outside that minute never trades.
-**Instances**: the block runs as `GoodMorningStrategy` (NIFTY) and `GoodMorningStrategy-SENSEX`, each with its own trades,
-max-profit latch and limits.
+**Instances**: the block runs as `GoodMorningStrategy-ANT` (NIFTY) and `GoodMorningStrategy-SENSEX-ANT`, each with its own trades
+and limits.
 **Once a day**: claimed in Mongo `goodMorningState` before the order, so restart, reset and re-enable do not repeat it.
 A failed buy is not retried. No trade if Mongo cannot record the claim.
 **Exit**: `OrderClient.buyIndex()` with `target` / `completeStop` (Kite GTT, ANT bracket, or in-app `exitMonitor`).
-**Config keys**: `enabled`, `brokers`, `logEnabled`, `snapshotTime`, and `nifty` / `sensex` blocks each with `quantity`,
+**Sizing**: `maxInvestment` rupees per index: whole lots that fit at the order price, at most one freeze order. ANT only.
+**Max profit**: no max-profit latch applies; `settings.combinedMaxProfit` still counts its trades.
+**Config keys**: `enabled`, `brokers`, `logEnabled`, `snapshotTime`, `maxInvestment`, and `nifty` / `sensex` blocks each with
 `target`, `completeStop`, `minMovementPoints`.
 
 ### TargetReachStrategy (`TargetReachStrategy.ts`)

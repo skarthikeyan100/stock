@@ -18,13 +18,13 @@ function assert(condition: boolean, message: string) {
 
     const claimed = new Set<string>(); // stands in for the Mongo collection, shared across "restarts"
     const block = (time: string) => ({
-        type: 'GoodMorningStrategy', enabled: true, brokers: ['kite'], snapshotTime: time,
-        nifty: { quantity: 65, target: 10, completeStop: 10, minMovementPoints: 10 },
-        sensex: { quantity: 200, target: 30, completeStop: 30, minMovementPoints: 30 },
+        type: 'GoodMorningStrategy', enabled: true, brokers: ['ant'], snapshotTime: time, maxInvestment: 50000,
+        nifty: { target: 10, completeStop: 10, minMovementPoints: 10 },
+        sensex: { target: 30, completeStop: 30, minMovementPoints: 30 },
     });
     const instances = expandStrategyInstances([block('10:00')] as any[]) as any[];
-    assert(instances.map((c) => c.userId).join() === 'GoodMorningStrategy,GoodMorningStrategy-SENSEX', 'one block gives one userId per index');
-    assert(instances[1].quantity === 200 && instances[1].index === 'SENSEX', 'each instance carries its own index values');
+    assert(instances.map((c) => c.userId).join() === 'GoodMorningStrategy-ANT,GoodMorningStrategy-SENSEX-ANT', 'one block gives one userId per index');
+    assert(instances[1].target === 30 && instances[1].index === 'SENSEX', 'each instance carries its own index values');
 
     const make = (index = 'NIFTY', time = moment().format('HH:mm')) => {
         const cfg = expandStrategyInstances([block(time)] as any[]).find((c: any) => c.index === index) as any;
@@ -43,12 +43,12 @@ function assert(condition: boolean, message: string) {
     assert(buys.length === 0 && claimed.size === 0, 'a tick without prevClose decides nothing');
 
     await Promise.all([s.processNiftyQuote({ ltp: 24300, prevClose: 24200 }), s.processNiftyQuote({ ltp: 24301, prevClose: 24200 })]);
-    assert(buys.length === 1 && buys[0].index === 'NIFTY' && buys[0].quantity === 65, 'one NIFTY buy for concurrent ticks');
+    assert(buys.length === 1 && buys[0].index === 'NIFTY' && buys[0].maxInvestment === 50000, 'one NIFTY buy for concurrent ticks');
 
     await s.processSensexQuote({ ltp: 79900, prevClose: 80000 });
     assert(buys.length === 1, 'the NIFTY instance ignores SENSEX ticks');
     await make('SENSEX').processSensexQuote({ ltp: 79900, prevClose: 80000 });
-    assert(buys.length === 2 && buys[1].index === 'SENSEX' && buys[1].right !== buys[0].right && buys[1].quantity === 200, 'SENSEX down buys the other right');
+    assert(buys.length === 2 && buys[1].index === 'SENSEX' && buys[1].right !== buys[0].right && buys[1].maxInvestment === 50000, 'SENSEX down buys the other right');
 
     await make().processNiftyQuote({ ltp: 24100, prevClose: 24200 });
     assert(buys.length === 2, 'a restarted instance does not trade again the same day');
