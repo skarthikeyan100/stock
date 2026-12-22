@@ -26,7 +26,7 @@ Without asking:
 - Run monitor and status scripts; re-arm the alerts monitor.
 - `npm run sync` (broker -> Mongo, places nothing) on any broker/status mismatch; `POST /reconcile` (sync + strategy reload).
 - Delegate code fixes ("Fixing code"); never edit `src/`.
-- Start `npm run processes` when stopped (user's rule: never ask, never tell the user to). On the remote server (hostname `stock`) start/restart with pm2 instead: `pm2 restart icici || pm2 start ecosystem.config.js`; stop with `pm2 stop icici`. Restart or hot-restart it per "Restart checklist", even with open legs.
+- Start `npm run processes` when stopped (user's rule: never ask, never tell the user to). Restart or hot-restart it per "Restart checklist", even with open legs.
 
 Require explicit user instruction first:
 - `POST /order/lock-profits` (sells every open position at last price).
