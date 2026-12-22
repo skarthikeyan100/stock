@@ -54,6 +54,18 @@ export function expandRuleBasedConfig(config: RuleCfg): RuleCfg[] {
     return [{ ...config, userId: config.userId || 'RuleBased' }];
 }
 
-// Every runnable instance of the configured blocks: RuleBased rules first, then the per-broker split.
+// A GoodMorning block is one instance per index block it carries (`nifty`, `sensex`), so each index has its own userId and therefore its own
+// trades, max-profit latch and limits. That index's values are lifted to the top of the child. NIFTY keeps the base userId.
+export function expandIndexConfig(config: RuleCfg): RuleCfg[] {
+    if (config.type !== 'GoodMorningStrategy') return [config];
+    const { nifty, sensex, ...shared } = config;
+    const baseId = config.userId || config.type;
+    return [
+        ...(nifty ? [{ ...shared, ...nifty, userId: baseId, index: 'NIFTY' }] : []),
+        ...(sensex ? [{ ...shared, ...sensex, userId: `${baseId}-SENSEX`, index: 'SENSEX' }] : []),
+    ] as RuleCfg[];
+}
+
+// Every runnable instance of the configured blocks: RuleBased rules and GoodMorning indices first, then the per-broker split.
 export const expandStrategyInstances = <T extends RuleCfg>(configs: T[]): T[] =>
-    expandAllBrokerInstances(configs.flatMap((c) => expandRuleBasedConfig(c) as T[]));
+    expandAllBrokerInstances(configs.flatMap((c) => expandRuleBasedConfig(c).flatMap(expandIndexConfig) as T[]));

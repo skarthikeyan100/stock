@@ -117,7 +117,7 @@ strategies:
   - type: GoodMorningStrategy
     enabled: false
     brokers:
-      - kite
+      - ant
     logEnabled: true
     snapshotTime: '10:00'
     nifty:

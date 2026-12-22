@@ -4,6 +4,7 @@
  */
 import GoodMorningStrategy from '../strategy/GoodMorningStrategy';
 import OrderClient from '../processes/strategies/OrderClient';
+import { expandStrategyInstances } from '../util/strategyInstances';
 import moment from 'moment';
 
 function assert(condition: boolean, message: string) {
@@ -16,19 +17,25 @@ function assert(condition: boolean, message: string) {
     (OrderClient.getInstance() as any).buyIndex = async (_user: string, req: any) => { buys.push(req); return { tsym: 'X', price: 1 }; };
 
     const claimed = new Set<string>(); // stands in for the Mongo collection, shared across "restarts"
-    const make = (time = moment().format('HH:mm')) => {
-        const s = new GoodMorningStrategy('GoodMorningStrategy') as any;
+    const block = (time: string) => ({
+        type: 'GoodMorningStrategy', enabled: true, brokers: ['kite'], snapshotTime: time,
+        nifty: { quantity: 65, target: 10, completeStop: 10, minMovementPoints: 10 },
+        sensex: { quantity: 200, target: 30, completeStop: 30, minMovementPoints: 30 },
+    });
+    const instances = expandStrategyInstances([block('10:00')] as any[]) as any[];
+    assert(instances.map((c) => c.userId).join() === 'GoodMorningStrategy,GoodMorningStrategy-SENSEX', 'one block gives one userId per index');
+    assert(instances[1].quantity === 200 && instances[1].index === 'SENSEX', 'each instance carries its own index values');
+
+    const make = (index = 'NIFTY', time = moment().format('HH:mm')) => {
+        const cfg = expandStrategyInstances([block(time)] as any[]).find((c: any) => c.index === index) as any;
+        const s = new GoodMorningStrategy(cfg.userId) as any;
         s.enabled = true;
-        s.instanceConfig = () => ({
-            snapshotTime: time,
-            nifty: { quantity: 65, target: 10, completeStop: 10, minMovementPoints: 10 },
-            sensex: { quantity: 200, target: 30, completeStop: 30, minMovementPoints: 30 },
-        });
-        s.claimDay = async (index: string, day: string) => !claimed.has(index + day) && !!claimed.add(index + day);
+        s.instanceConfig = () => cfg;
+        s.claimDay = async (i: string, day: string) => !claimed.has(i + day) && !!claimed.add(i + day);
         return s;
     };
 
-    await make('00:00').processNiftyQuote({ ltp: 24300, prevClose: 24200 });
+    await make('NIFTY', '00:00').processNiftyQuote({ ltp: 24300, prevClose: 24200 });
     assert(buys.length === 0, 'no buy outside the configured minute');
 
     const s = make();
@@ -39,6 +46,8 @@ function assert(condition: boolean, message: string) {
     assert(buys.length === 1 && buys[0].index === 'NIFTY' && buys[0].quantity === 65, 'one NIFTY buy for concurrent ticks');
 
     await s.processSensexQuote({ ltp: 79900, prevClose: 80000 });
+    assert(buys.length === 1, 'the NIFTY instance ignores SENSEX ticks');
+    await make('SENSEX').processSensexQuote({ ltp: 79900, prevClose: 80000 });
     assert(buys.length === 2 && buys[1].index === 'SENSEX' && buys[1].right !== buys[0].right && buys[1].quantity === 200, 'SENSEX down buys the other right');
 
     await make().processNiftyQuote({ ltp: 24100, prevClose: 24200 });

@@ -10,13 +10,14 @@ import { CALL, PUT } from '../constants';
 const STATE_COLLECTION = 'goodMorningState';
 type GoodMorningIndex = 'NIFTY' | 'SENSEX';
 
-// Morning momentum on NIFTY and SENSEX, one decision per index per day: on the first tick of the `snapshotTime` minute (10:00) the index is
+// Morning momentum on NIFTY and SENSEX, one instance per index (util/strategyInstances.ts, expandIndexConfig), one decision per day: on the first tick of the `snapshotTime` minute (10:00) the index is
 // compared with its previous close (quote.prevClose, from the feed). Up by at least minMovementPoints buys a CE, down buys a PE, otherwise
 // nothing. The decision is claimed in Mongo BEFORE any order, so a restart, a reset or a re-enable never trades a second time that day.
-// Config: snapshotTime, brokers, and a `nifty` / `sensex` sub-block each with quantity, target, completeStop, minMovementPoints.
+// Config: snapshotTime, brokers, and a `nifty` / `sensex` sub-block each with quantity, target, completeStop, minMovementPoints. An instance
+// sees its own `index` and that sub-block's values at the top level.
 export default class GoodMorningStrategy extends Strategy {
     // Only keeps the ticks of the decision minute from re-entering while the Mongo claim is awaited; the once-a-day rule itself is in Mongo.
-    private decided = new Map<GoodMorningIndex, string>();
+    private decidedDay = '';
 
     constructor(userId?: string) {
         super(userId);
@@ -40,25 +41,23 @@ export default class GoodMorningStrategy extends Strategy {
 
     private async decide(index: GoodMorningIndex, quote: { ltp?: any; prevClose?: any }) {
         if (!this.enabled) return;
+        const config = this.instanceConfig() as any;
+        if (config.index !== index) return;
         const ltp = Number(quote?.ltp);
         const prevClose = Number(quote?.prevClose);
         // A tick without a previous close decides nothing: a later tick of the same minute may carry it.
         if (!(ltp > 0) || !(prevClose > 0)) return;
 
-        const config = this.instanceConfig() as any;
         if (moment().format('HH:mm') !== (config.snapshotTime || '10:00')) return;
-        const leg = config[index.toLowerCase()];
-        if (!leg) return;
-
         const today = localDayKey();
-        if (this.decided.get(index) === today) return;
-        this.decided.set(index, today);
+        if (this.decidedDay === today) return;
+        this.decidedDay = today;
         if (!(await this.claimDay(index, today))) return;
 
         const diff = ltp - prevClose;
         const seen = `${index}=${ltp.toFixed(2)} prevClose=${prevClose.toFixed(2)} diff=${diff.toFixed(2)}`;
-        if (Math.abs(diff) < leg.minMovementPoints) {
-            Log.log(`[GoodMorning] ${seen} below ${leg.minMovementPoints}pt threshold - no ${index} trade today`);
+        if (Math.abs(diff) < config.minMovementPoints) {
+            Log.log(`[GoodMorning] ${seen} below ${config.minMovementPoints}pt threshold - no ${index} trade today`);
             return;
         }
 
@@ -69,11 +68,11 @@ export default class GoodMorningStrategy extends Strategy {
                 index,
                 niftyLtp: ltp,
                 right,
-                quantity: leg.quantity,
-                target: leg.target,
-                completeStop: leg.completeStop,
+                quantity: config.quantity,
+                target: config.target,
+                completeStop: config.completeStop,
             });
-            if (config.logEnabled) Log.log(`[GoodMorning] Bought ${trade.tsym} qty=${leg.quantity} at ${trade.price}`);
+            if (config.logEnabled) Log.log(`[GoodMorning] Bought ${trade.tsym} qty=${config.quantity} at ${trade.price}`);
         } catch (e) {
             Log.log(`[GoodMorning] ${index} buy failed (not retried today):`, e);
         }
