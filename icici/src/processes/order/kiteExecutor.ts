@@ -4,6 +4,7 @@ import Log from '../../util/Log';
 import { getSpotLtp } from './spotQuote';
 import Kite from '../../kite/Kite';
 import { ceilToTick, roundToTick } from '../../util/tick';
+import { roundDownToTick } from '../../util/orderPriceCore';
 import KiteContractMaster from '../../kite/KiteContractMaster';
 import AntContractMaster from '../../ant/AntContractMaster';
 import { orderPriceOf, marketableBuyPriceOf } from './orderPrice';
@@ -783,7 +784,7 @@ export async function marketBuyBareOnKite(userId: string, tradingSymbol: string,
     // token, not Kite's own instrumentToken), which is what
     // getMarketableKitePrice needs to query ANT for a live quote.
     const priceReq = { tsym: tradingSymbol, token: String(instrumentToken), exchange, broker: 'kite' };
-    const buyPrice = limitPrice ?? (hedge?.atMarket ? await marketableBuyPriceOf(priceReq) : await orderPriceOf({ side: 'BUY', ...priceReq }));
+    const buyPrice = (limitPrice != null ? roundDownToTick(limitPrice) : undefined) ?? (hedge?.atMarket ? await marketableBuyPriceOf(priceReq) : await orderPriceOf({ side: 'BUY', ...priceReq }));
     quantity = fitToBudget(tradingSymbol, quantity, buyPrice, maxCost);
     const { orderId } = await kite.placeLimitBuyOption(tradingSymbol, quantity, buyPrice, exchange);
     // awaitKiteBuy: tracked (persisted, owner-ledgered) from placement until its fill is booked: this call waits for the fill in-process, so
@@ -882,6 +883,7 @@ export async function placeLimitBuyBareOnKite(userId: string, tradingSymbol: str
     if (!(await kite.hasValidSession())) {
         throw new Error('Kite session not active - complete /kite/login first.');
     }
+    price = roundDownToTick(price); // a refill at a fill-average entry price is not on the 0.05 tick (Kite 16283)
     Log.log(`[order] Bare limit buy ${tradingSymbol} qty=${quantity} price=${price} for ${userId}`);
     const { orderId } = await kite.placeLimitBuyOption(tradingSymbol, quantity, price, exchange);
     trackPendingLimitOrder({ orderId, userId, tradingSymbol, instrumentToken, quantity, exchange, action: 'Buy', limitPrice: price });

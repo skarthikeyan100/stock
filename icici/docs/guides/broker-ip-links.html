@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Broker static IP registration - links</title>
+<style>
+body{font:15px/1.5 system-ui,sans-serif;max-width:980px;margin:2rem auto;padding:0 1rem;color:#222}
+table{border-collapse:collapse;width:100%}
+th,td{border:1px solid #ccc;padding:.5rem .7rem;vertical-align:top;text-align:left}
+th{background:#f3f3f3}
+li{margin:.3rem 0}
+.note{color:#555}
+</style>
+</head>
+<body>
+<h1>Broker static IP registration - links</h1>
+<p class="note">Collected 2026-12-20 via web search, for adding a remote location's IP. Brokers assumed: Kite, ANT (Alice Blue), Breeze (ICICI Direct), Shoonya. Prism needs no IP registration (tick capture only).</p>
+
+<table>
+<tr><th>Broker</th><th>Where to add the IP</th><th>Sources</th></tr>
+<tr>
+<td>Kite (Zerodha)</td>
+<td>Kite Connect developer account, Profile, then IP Whitelist, then Update. Primary IP required, one optional secondary. Applies to every app under the account.</td>
+<td><a href="https://support.zerodha.com/category/trading-and-markets/general-kite/kite-api/articles/static-ip">Static IP article</a><br>
+<a href="https://support.zerodha.com/category/trading-and-markets/general-kite/kite-api/articles/kite-connect-api-faqs">Kite Connect FAQs</a></td>
+</tr>
+<tr>
+<td>ANT (Alice Blue)</td>
+<td>No official page found. An Alice Blue notice points users to a3.aliceblueonline.com to complete static IP registration. Confirm with Alice Blue support.</td>
+<td><a href="https://community.aliceblueonline.com/t/static-ip-alice-blue/14244">Alice Blue community thread</a></td>
+</tr>
+<tr>
+<td>Breeze (ICICI Direct)</td>
+<td>IP is entered when registering the API app; primary or secondary can be updated once a week. No direct registration link found.</td>
+<td><a href="https://api.icicidirect.com/apiuser/home">Breeze API home</a><br>
+<a href="https://api.icicidirect.com/breezeapi/documents/index.html">Breeze docs</a><br>
+<a href="https://www.icicidirect.com/mailcontent/static%20ip%20from%20google%20cloud.pdf">Google Cloud static IP guide (PDF)</a><br>
+<a href="https://www.icicidirect.com/mailcontent/static%20ip%20from%20microsoft%20azure.pdf">Azure static IP guide (PDF)</a><br>
+Support: breezeapi@icicisecurities.com</td>
+</tr>
+<tr>
+<td>Shoonya (Finvasia)</td>
+<td>No official page found. A Tradetron guide says: Shoonya portal, Profile, API Key, enter IPs in the Primary and Secondary fields. Confirm with Finvasia support.</td>
+<td><a href="https://help.tradetron.tech/en/article/finvasia-v4-23gphx/">Tradetron's Finvasia guide</a></td>
+</tr>
+</table>
+
+<h2>Notes</h2>
+<ul>
+<li>At most two IPs per broker (primary + secondary). If both locations place orders, one IP per location.</li>
+<li>Kite and Breeze limit IP changes to once per week (Kite: once per calendar week) - get the remote IP right the first time.</li>
+<li>Zerodha allows sharing a static IP only within immediate family.</li>
+<li>Phase 1: remote server logs in and runs strategies, so it needs the registered IPs. Phase 2: frontend moves; it places no orders and needs no broker IP.</li>
+<li>Repo: <code>src/processes/order/kiteDns.ts</code> (<code>IPV4_ONLY_HOSTS</code>) forces IPv4 for Kite, ANT and Breeze, so register the remote host's IPv4. <code>scripts/deploy.sh</code> <code>REMOTE_HOST</code> and <code>src/middleware/cloudflareOnly.ts</code> are the other places that depend on host location.</li>
+</ul>
+</body>
+</html>

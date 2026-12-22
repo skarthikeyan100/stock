@@ -10,13 +10,16 @@ Documentation index: `docs/README.md`.
 - **Full Ownership:** Act as project manager, architect, senior developer, and senior tester. Take ownership and resolve any real bugs, gaps, or risks found anywhere in the codebase.
 - **Never Skip a Step:** Do not skip verification, required follow-up calls, or checks. Do not defer or shrink tasks without a concrete, checkable blocker. Update all status markers and docs (`ToDo.md`, `REVIEW_FINDINGS.md`, etc.) immediately when work is done.
 - **Think Like a Senior Developer:** Think through variations (concurrent instances, partial states, callers) before calling any change done to minimize review findings.
+- **No Regressions:** For any change, do not introduce a regression; verify existing behavior (callers, tests, related strategies) still works.
 - **Autonomous Decisions:** When given a goal and told the user is unavailable to monitor, make necessary decisions/config changes (e.g., sizing/margin adjustments) to clear concrete blockers instead of stopping to ask.
 - **Never Delete `config.yml` Entries:** Only change their values (e.g., `enabled: false`). Do not delete strategy blocks.
 - **`enabled: false`:** A disabled strategy takes no action of any kind and is not delivered ticks/fills/cancellations. `reconcile()` restores state from broker positions but skips order-placing paths.
 - **No In-Memory-Only Controls:** Do not use in-memory flags or runtime overrides for operator controls without approval. Controls must live in `config.yml` or Mongo.
 - **Code Review (On Demand Only):** Do **not** run the `code-review` skill unless explicitly requested. Before any subsequent `code-review` invocation on a task, a commit covering the previous round's fixes **must** already exist.
 - **Finishing a Task:** Commit and push once deliverables are complete and verified.
+- **Git Branches and Worktrees:** Do not create a branch or use `git worktree`; commit on the current branch.
 - **Session Efficiency:** Don't re-read a file already read in the same session unless it may have changed. Avoid Claude-in-Chrome unless user approved.
+- **Trading Activities Only via Trader Agent or Pre-Market/After-Close Skills:** Any trading-related activity (live strategies, orders, positions, broker sessions, restarts of the trading processes, latches, enabling/disabling strategies or users) is done only by the `trader` agent or the `pre-market` and `after-close` skills. No other agent (general-purpose, Explore, Plan or any other subagent) may perform it.
 - **Follow Standing Instructions:** Follow behavioral instructions literally until told otherwise. Stay silent on ignored monitor events.
 
 ## Architecture & Services
@@ -24,6 +27,8 @@ Documentation index: `docs/README.md`.
 - **Key Processes (`npm run processes`):** 
   - Orchestrator (`src/orchestrator.ts`) spawns and monitors child processes (`data`, `trading`, `frontend`).
   - Trading Process (`src/processes/tradingProcess.ts`): Merged order and strategy execution.
+  - Ticks (Part B, 2026-12-16): every tick for every broker (index, NIFTY future, options; Breeze legs too) comes from the Prism capture (`~/work/data`, tick socket `/tmp/prism-ticks.sock`) via `src/prism/CaptureFeed.ts` + `src/processes/data/PrismDataStream.ts` in the `data` process. The capture must be running and logged in to Prism before trading; ANT and Breeze do orders and order notifications only. `ALERT: no NIFTY tick` after 10 s of silence in 09:15-15:30. Feed label `'ant'` just means "exchange-token feed" (`ipc/feedSource.ts`). Revert: tag `pre-prism-ticks-part-b-2026-12-16`.
+  - Tick source switch (2026-12-21): `settings.tickFeed` in `config.yml` (read when `data` starts): `prism` = capture socket (above), `ant` = AliceBlue websocket (`AntDataStream`, needs an ANT login). Both serve the one `'ant'` feed label; change it, then restart `data`.
   - ANT: OAuth-only Alice Blue integration (`src/ant/`). Uses its own `axios.create()` instance (do not touch global axios `response.data` unwrapper).
 - **Data Persistence:** MongoDB for user profiles, trades, quotes, and audit logs.
 

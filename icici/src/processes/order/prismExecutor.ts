@@ -291,7 +291,7 @@ export async function buyOnPrism(request: BuyRequest): Promise<Trade> {
     // waitForPrismBuyFill's comment).
     Log.log(`[order] Buying (Prism) ${tradingSymbol} qty=${quantity} for ${userId} via verified limit order`);
     const prism = Prism.getInstance();
-    const limitPrice = request.limitPrice ?? await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: instrumentId, exchange: (exchange as 'NFO' | 'BFO') ?? 'NFO', broker: 'prism' });
+    const limitPrice = (request.limitPrice != null ? roundDownToTick(request.limitPrice) : undefined) ?? await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: instrumentId, exchange: (exchange as 'NFO' | 'BFO') ?? 'NFO', broker: 'prism' });
     quantity = fitToBudget(tradingSymbol, quantity, limitPrice, request.maxCost);
     const { orderId } = await prism.placeLimitBuyBare(tradingSymbol, instrumentId, quantity, limitPrice, userId, (exchange as 'NFO' | 'BFO') ?? 'NFO');
     // On the pending list from placement (awaitPrismBuy): lock-profits and the stop cancels find it, a restart does not orphan it.
@@ -526,6 +526,7 @@ export async function placeLimitSellBareOnPrism(userId: string, tradingSymbol: s
 // (LegManager root refills, Recommendation / NiftyChange entries).
 export async function placeLimitBuyBareOnPrism(userId: string, tradingSymbol: string, instrumentId: string, quantity: number, price: number, exchange: 'NFO' | 'BFO' = 'NFO'): Promise<{ orderId: string }> {
     assertPrismExchange('placeLimitBuyBareOnPrism', exchange);
+    price = roundDownToTick(price); // a fixed (grid / fill-average) buy price is put on the 0.05 tick
     Log.log(`[order] Bare Prism limit buy ${tradingSymbol} qty=${quantity} price=${price} for ${userId}`);
     const { orderId } = await Prism.getInstance().placeLimitBuyBare(tradingSymbol, instrumentId, quantity, price, userId, exchange);
     trackPendingPrismLimitOrder({ orderId, userId, tradingSymbol, instrumentId, quantity, exchange, action: 'Buy', limitPrice: price });

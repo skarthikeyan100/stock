@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Continuous strategies: not changed (WIP)</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 24px; color: #1a1a1a; background: #fff; line-height: 1.4; }
+  .wrap { overflow-x: auto; }
+  table { border-collapse: collapse; min-width: 720px; }
+  th, td { border: 1px solid #bbb; padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #f0f0f0; }
+</style>
+</head>
+<body>
+<h1>Continuous strategies: not changed (WIP)</h1>
+<p>Items the proposed alignment leaves different.</p>
+<div class="wrap">
+<table>
+  <tr><th>#</th><th>Item</th><th>SimpleContinuous</th><th>DoubledSimple</th><th>ScaledHedged</th><th>ExperimentalScaled</th></tr>
+  <tr><td>1</td><td>Hedge quantity</td><td>Same as the leg</td><td>2× (hard-coded), with step-down and <code>maxHedgeQuantity</code> cap</td><td><code>initialQuantity</code> + (fall ÷ <code>priceDiff</code>) × <code>initialQuantity</code></td><td>Same as ScaledHedged</td></tr>
+  <tr><td>2</td><td>Leg closes at target while another is open</td><td colspan="4">Same in all four (2026-12-09): the open leg is protected once a fresh tick shows it at the hedge level</td></tr>
+  <tr><td>3</td><td>Re-buy size after a target</td><td>See item 2</td><td>2×</td><td><code>initialQuantity</code></td><td>From the opposite open leg's fall, at least <code>initialQuantity</code></td></tr>
+  <tr><td>4</td><td>CE / PE contract</td><td colspan="4">Same in all four (2026-12-09): a fresh at-the-money contract at each hedge</td></tr>
+  <tr><td>5</td><td><code>priceDiff</code> / <code>slDistance</code> (config)</td><td>20 / 20</td><td>20 / 20</td><td>15 / 50</td><td>10 / 50</td></tr>
+</table>
+</div>
+<h2>Notes</h2>
+<ul>
+  <li>Item 2, DoubledSimple: taken from the comparison sheet, not re-checked in the current code.</li>
+  <li>Item 5: where <code>slDistance</code> equals <code>priceDiff</code>, the parent leg is sold at the first step, so steps 2 and 3 are rarely reached.</li>
+</ul>
+</body>
+</html>

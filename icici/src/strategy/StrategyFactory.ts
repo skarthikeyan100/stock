@@ -34,7 +34,6 @@ import ExpiryRocStrategy from './ExpiryRocStrategy';
 import HighLowStrategy from './HighLowStrategy';
 import FrontendStrategy from './FrontendStrategy';
 import WeeklyMomentumStrategy from './WeeklyMomentumStrategy';
-import RemoteTradeTestStrategy from './RemoteTradeTestStrategy';
 import { StrategyInstanceConfig } from '../prism/AppConfig';
 import { expandRuleBasedConfig, expandStrategyInstances } from '../util/strategyInstances';
 
@@ -73,7 +72,6 @@ STRATEGY_REGISTRY.set('AveragingStrategy', AveragingStrategy);
 STRATEGY_REGISTRY.set('ScaledHedgedStrategy', ScaledHedgedStrategy);
 STRATEGY_REGISTRY.set('FrontendStrategy', FrontendStrategy);
 STRATEGY_REGISTRY.set('WeeklyMomentumStrategy', WeeklyMomentumStrategy);
-STRATEGY_REGISTRY.set('RemoteTradeTestStrategy', RemoteTradeTestStrategy);
 
 // Backtest only: swaps the class of a strategy type (src/tools/backtest/run.ts).
 export function registerStrategy(type: string, cls: new (userId?: string) => Strategy): void {

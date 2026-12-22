@@ -6,6 +6,7 @@ import { getSpotLtp } from './spotQuote';
 import ANT, { AntProduct } from '../../ant/ANT';
 import { cancelOrderWithFillRecheck, emptyExitTrade } from './BrokerExecutor';
 import { ceilToTick, roundToTick } from '../../util/tick';
+import { roundDownToTick } from '../../util/orderPriceCore';
 import { orderPriceOf } from './orderPrice';
 import AntOrderNotifyStream from '../../ant/AntOrderNotifyStream';
 import AntContractMaster from '../../ant/AntContractMaster';
@@ -337,7 +338,7 @@ export async function enterPosition(
         // already worked around - not just a bracket-specific restriction.
         // Same fix: a marketable LIMIT 1% above LTP, fills immediately like
         // a market order would from the caller's point of view.
-        const limitPrice = fixedLimitPrice ?? await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: instrumentId, exchange, broker: 'ant' });
+        const limitPrice = (fixedLimitPrice != null ? roundDownToTick(fixedLimitPrice) : undefined) ?? await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: instrumentId, exchange, broker: 'ant' });
         quantity = fitToBudget(tradingSymbol, quantity, limitPrice, maxCost);
         Log.log(`[order] Buying ${tradingSymbol} qty=${quantity} for ${userId} via ANT regular order (limit=${limitPrice} at the best bid)`);
         ({ orderNo } = await ant.placeOrder({
@@ -899,6 +900,7 @@ export async function placeLimitSellBareOnAnt(userId: string, tradingSymbol: str
 // refill - re-enter the leg at its original entry price). Returns immediately with {orderId}; the fill arrives later via
 // pollPendingAntLimitOrders, which books it under `userId` (the order id is recorded as that user's in the owner ledger).
 export async function placeLimitBuyBareOnAnt(userId: string, tradingSymbol: string, instrumentId: string, quantity: number, price: number, exchange: 'NFO' | 'BFO' = 'NFO'): Promise<{ orderId: string }> {
+    price = roundDownToTick(price); // a fixed (grid / fill-average) buy price is put on the 0.05 tick
     const ant = ANT.getInstance();
     Log.log(`[order] Bare ANT limit buy ${tradingSymbol} qty=${quantity} price=${price} for ${userId}`);
     const product = antEntryProduct(tradingSymbol);

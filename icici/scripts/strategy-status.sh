@@ -50,7 +50,7 @@ PORT="${ARGS[0]:-3000}"
 if [ "$1" = "reset" ]; then PORT="${2:-3000}" exec node "$(dirname "$0")/claude/status-since-reset.js"; fi
 for a in "$@"; do if [ "$a" = "list" ]; then
   cat <<'LIST'
-status             3 tables (BY STRATEGY, BY BROKER, UNREALIZED BY BROKER AND STRATEGY): trades opened today, enabled strategies and FrontendStrategy (its listed users) only
+status             3 tables (BY STRATEGY, BY BROKER, UNREALIZED BY BROKER AND STRATEGY): trades opened today, ACTIVE strategies (enabled, max-profit/max-loss not latched today) and FrontendStrategy (its listed users) only
 status all         the same 3 tables, also trades opened on an earlier day and closed today or still open; includes disabled strategies
 status traded      the same 3 tables, trades opened today of every strategy that traded, enabled or not (in `npm run status`: key a = this, key d = enabled only)
 status users       the real users (emails) who trade from the frontend: BY USER, BY BROKER, OPEN POSITIONS, closed TRADES (opened today)
@@ -362,8 +362,14 @@ try{
   // enabledNames: every enabled strategy (its REAL trades are listed even when its block is paper-only now). zeroNames: the ones shown with a
   // zero row before they trade; a paper-only block (brokers: [paper], in memory, nothing in Mongo) is not, since `paper` is reported only by "status paper".
   const isPaperOnly=c=>Array.isArray(c.brokers)&&c.brokers.length>0&&c.brokers.every(b=>b==="paper");
-  enabledNames=new Set(expandStrategyInstances(cfgBlocks.filter(c=>c&&c.enabled===true&&c.type!==FRONTEND)).map(c=>c.userId||c.type));
-  zeroNames=new Set(expandStrategyInstances(cfgBlocks.filter(c=>c&&c.enabled===true&&c.type!==FRONTEND&&!isPaperOnly(c))).map(c=>c.userId||c.type));
+  // Plain `status` shows ACTIVE strategies only (user rule 2026-12-21): one whose max-profit / max-loss latch is tripped today (state file
+  // .<type>.<userId>.json: day = today, profitTripped / lossTripped) is left out of every table; `all` and `traded` still list it.
+  const istDay=new Date(Date.now()+19800000).toISOString().slice(0,10);
+  const latched=c=>{try{const st=JSON.parse(require("fs").readFileSync(process.env.ROOT+"/."+c.type+"."+(c.userId||c.type)+".json","utf8"));return st.day===istDay&&(st.profitTripped===true||st.lossTripped===true)}catch(e){return false}};
+  const activeOnly=process.env.OPENED!=="all"&&process.env.TRADED!=="1";
+  const active=i=>!(activeOnly&&latched(i)); // checked per expanded instance: each broker instance has its own state file
+  enabledNames=new Set(expandStrategyInstances(cfgBlocks.filter(c=>c&&c.enabled===true&&c.type!==FRONTEND)).filter(active).map(c=>c.userId||c.type));
+  zeroNames=new Set(expandStrategyInstances(cfgBlocks.filter(c=>c&&c.enabled===true&&c.type!==FRONTEND&&!isPaperOnly(c))).filter(active).map(c=>c.userId||c.type));
   if(listed.size){enabledNames.add(FRONTEND);zeroNames.add(FRONTEND)} // the block has no enabled key: listing users is enough
 }catch(e){
   enabledNames=null;zeroNames=new Set();

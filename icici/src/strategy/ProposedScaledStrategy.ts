@@ -1444,7 +1444,17 @@ export default class ProposedScaledStrategy extends Strategy {
     // Caller holds the leg's busy slot. Idempotent: it runs again every EOD_RETRY_MS from the Nifty ticks; a refused placement backs off (TripGuard).
     // After a cancel that reported a fill (live 14:35:21: all 195 of a leg sold while cancelling) the leg's fill events may not have arrived: nothing
     // is placed until the order side's held quantity agrees with the leg (or the events arrive and close it), bounded by TRIP_FILL_WAIT_MS.
+    // Serialized per strategy: passes from successive ticks each walk the legs, and legs have separate busy slots, so two legs of one contract could be in a
+    // cancel-all / place at once (live 2026-12-22 11:22: leg A's re-price cancelled every resting sell of the contract and zeroed its siblings' books while a
+    // sibling's sell was still being placed -> a sell resting that no leg booked, and a fourth sell attempted for three legs, stopped only by the never-short guard).
+    private tripChain: Promise<void> = Promise.resolve();
     private async lockProfitOnLeg(leg: SimpleLeg, cap: number): Promise<void> {
+        const run = this.tripChain.then(() => this.lockProfitOnLegLocked(leg, cap));
+        this.tripChain = run.catch(() => undefined);
+        return run;
+    }
+
+    private async lockProfitOnLegLocked(leg: SimpleLeg, cap: number): Promise<void> {
         if (leg.pnlRefPending) return; // valued from its next tick; the price that locks the cap is unknown until then
         if (this.remaining(leg) <= 0) return;
         if (!this.tripGuard.due(leg.id)) return; // a refused placement / cancel is retried with a growing delay, not every pass

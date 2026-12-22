@@ -1,16 +1,18 @@
 ---
 name: check-broker-sessions
-description: Use when asked to check ANT/AliceBlue, Kite/Kite, or Breeze/ICICI Direct session/token/login status, whether re-login is needed, or whether the ANT/Breeze market-data WebSocket is connected/streaming.
+description: Use when asked to check ANT/AliceBlue, Kite/Kite, or Breeze/ICICI Direct session/token/login status, whether re-login is needed, or whether the tick feed (Prism capture) is connected/streaming.
 ---
 
 # Check Broker Sessions
 
 ## Overview
 Verifies, against the live running server, whether ANT (AliceBlue), Kite
-(Kite), and Breeze (ICICI Direct) session tokens are valid, and whether
-ANT's and Breeze's market-data WebSockets are currently connected (Kite has no
-live tick stream in this codebase - all NIFTY/SENSEX/option ticks are
-ANT- or Breeze-sourced, per `dataProcess.ts`). Session files existing on disk
+(Kite), and Breeze (ICICI Direct) session tokens are valid, and whether the tick
+feed is streaming. Since Part B (2026-12-16) every tick (NIFTY/SENSEX/future/options,
+for every broker) comes from the Prism capture (`~/work/data`, tick socket
+`/tmp/prism-ticks.sock`) through the `data` process's `PrismDataStream`; ANT and
+Breeze are used for orders and order notifications only, so they have no WS row
+(`N/A`). The capture must be running and logged in to Prism. Session files existing on disk
 is not sufficient proof — Kite tokens expire daily and any broker's token
 can be revoked server-side, so this always makes a live read-only API call
 rather than just inspecting `.ant_session.json` / `.kite_session.json` /
@@ -19,7 +21,7 @@ broker.
 
 ## When to Use
 - "Check if ANT/Kite/Breeze sessions are valid"
-- "Is the ANT/Breeze websocket connected/streaming?"
+- "Is the tick feed (Prism capture) connected/streaming?"
 - Before relying on live trading for the day, or after any server/orchestrator restart
 - Debugging "no ticks arriving" or "order failed - no active session" type issues
 - Before enabling a strategy whose entry point depends on live ticks it doesn't obviously touch (e.g. `BulkPcrStrategy` trades via Breeze but its NIFTY ticks and PCR check are ANT-sourced — both sessions must be live)
@@ -51,7 +53,7 @@ Breeze     | OK (2026-09-21 12:34:23) | OK           | OK (12:21:24)
 It checks, per broker, in order:
 1. `.ant_session.json` / `.kite_session.json` / `.breeze_session.json` exist, reporting last-written time
 2. `GET /broker/<ant|kite|breeze>/<trades|positions>` actually succeeds (live token probe, not just file presence)
-3. `orchestrator.log` for the most recent `[AntDataStream] Connected and streaming` / `[BreezeDataStream] Connected and streaming` line with no disconnect/error after it (Kite has no such stream — always `N/A`)
+3. The Prism row: the capture socket `/tmp/prism-ticks.sock` exists, `orchestrator.log` has a `[PrismDataStream] Connected and streaming` line with no `Capture socket closed` / `Connect failed` after it, and in market hours a recent `[VWAP-FEED]` heartbeat (ANT, Kite and Breeze have no WS row: `N/A`)
 
 ## Interpreting Failures
 
@@ -59,9 +61,9 @@ It checks, per broker, in order:
 |---|---|---|
 | Session file missing/stale | Never logged in, or process restarted and lost in-memory token reference | Re-run `scripts/login.sh` (opens `/prism/login`, `/ant/login`, `/kite/login`, `/breeze/login`) |
 | Token check fails despite a recent session file | Token expired (Kite tokens expire daily, ~6am) or revoked | Re-login via `scripts/login.sh` |
-| WS shows no connect line, or a disconnect after the last connect | `AntDataStream`/`BreezeDataStream` never connected this run, or dropped and hasn't reconnected | Hit `GET /ant/connect` (ANT) or `GET /breeze/connect` (Breeze) to re-trigger, or check `orchestrator.log` around the disconnect for the reason |
+| Prism WS shows FAIL (socket missing, no connect line, or a close after the last connect) | The capture (`~/work/data`, `npm run server`) is not running or not logged in to Prism, or `PrismDataStream` has not reconnected yet (it retries with backoff, up to once a minute) | Start/log in the capture (`scripts/login.sh prism` starts it), then `POST /ant/connect` (admin) to re-trigger, or check `orchestrator.log` for `[PrismDataStream]` / `ALERT: no NIFTY tick` |
 | Script reports server unreachable | `server`/orchestrator process not running | Start it (`npm run server` / `npm run processes`) |
 
-Note: the ANT and Breeze WS connections are in-memory in the `data` process
-and do not survive a restart — always re-check after any orchestrator/process
-restart.
+Note: the tick connection is in-memory in the `data` process and does not
+survive a restart (the capture keeps running; `data` re-sends its subscriptions
+on connect) — always re-check after any orchestrator/process restart.

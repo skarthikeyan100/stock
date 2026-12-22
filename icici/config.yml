@@ -5,6 +5,7 @@ settings:
   cooldownSeconds: 0
   logQuotes: false
   storeTicks: true
+  tickFeed: ant
   maxDailyDrawdownPercent: 25%
   maxWeeklyDrawdownPercent: 50%
   manualTarget: 2
@@ -20,8 +21,12 @@ settings:
   eodCloseTime: '16:00'
   entryStartTime: '10:00'
   maxProfit: 5000
+  tradingWindow:
+    start: '10:00'
+    end: '15:00'
+  maxTradesPerHour: 1
   combinedMaxProfit: 100000
-  combinedMaxLoss: 50000
+  combinedMaxLoss: 100000
   mirrorPercentage: 100%
   levelRules:
     beginner:
@@ -29,7 +34,7 @@ settings:
       maxWeeklyDrawdownPercent: 30%
       maxLossPerTradePercent: 10%
       maxDailyProfitPercent: 15%
-      maxTradesPerDay: 3
+      maxTradesPerDay: 5
       capital: 100000
       profitSplitPercent: 35
     advanced:
@@ -37,7 +42,7 @@ settings:
       maxWeeklyDrawdownPercent: 30%
       maxLossPerTradePercent: 10%
       maxDailyProfitPercent: 15%
-      maxTradesPerDay: 3
+      maxTradesPerDay: 5
       capital: 200000
       profitSplitPercent: 25
   eodEmailTestRecipient: admin@nivedhatech.com
@@ -326,10 +331,10 @@ strategies:
   - type: RecommendationStrategy
     enabled: false
     userId: Recommendation-1
-    contract: 25700 PE
-    entryPrice: 140
-    targetPrice: 160
-    completeStopPrice: 120
+    contract: 25750 PE
+    entryPrice: 170
+    targetPrice: 190
+    completeStopPrice: 150
     entryOffset: 5
     entryTolerance: 10
     maxInvestment: 100000
@@ -337,6 +342,7 @@ strategies:
     brokers:
       - kite
     startTime: '09:20'
+    repeat: true
   - type: NiftyChangeStrategy
     enabled: false
     userId: NiftyChange-NIFTY
@@ -419,17 +425,6 @@ strategies:
     index: NIFTY
     brokers:
       - breeze
-  - type: RemoteTradeTestStrategy
-    enabled: false
-    userId: RemoteTradeTest-NIFTY
-    quantity: 65
-    target: 2
-    completeStop: 2
-    index: NIFTY
-    brokers:
-      - kite
-      - ant
-      - breeze
   - type: NextWeekStrategy
     enabled: false
     userId: NextWeek-NIFTY
@@ -441,6 +436,21 @@ strategies:
     enabled: false
     userId: Breakout-NIFTY
     quantity: 65
+    index: NIFTY
+    brokers:
+      - kite
+  - type: EmaCrossoverStrategy
+    enabled: false
+    userId: EmaCrossover-NIFTY
+    quantity: 65
+    candleMinutes: 5
+    fastEmaPeriod: 5
+    slowEmaPeriod: 13
+    atrPeriod: 14
+    slopeLookback: 3
+    minNormSlope: 0.2
+    decelRatio: 0.5
+    lastEntryTime: '15:00'
     index: NIFTY
     brokers:
       - kite
@@ -532,47 +542,29 @@ strategies:
       - paper
   - type: SimpleContinuousStrategy
     enabled: false
+    startTime: '10:00'
+    trailPoints: 6
     entryUsesPcr: false
     brokers:
       - kite
       - breeze
-    initialQuantity: 65
-    skipNearestExpiryOnExpiryDay: false
-    onePositionPerSide: true
-    grid: true
-    maxInvestment: 100000
-    maxInvestmentByBroker:
-      kite: 100000
-      breeze: 100000
-      ant: 100000
-      prism: 100000
-    maxProfit: 5000
-    target: 10
-    stop: 10
-    maxLegsPerSide: 5
-    stackRecoveryPoints: 20
-    completeStop: 50
-  - type: SimpleContinuousStrategy
-    enabled: false
-    brokers:
-      - ant
-      - prism
     initialQuantity: 0
     skipNearestExpiryOnExpiryDay: false
     onePositionPerSide: true
     grid: true
     maxInvestment: 100000
     maxInvestmentByBroker:
-      ant: 100000
-      prism: 100000
+      kite: 100000
+      breeze: 200000
     maxProfit: 5000
     target: 10
     stop: 10
     maxLegsPerSide: 5
     stackRecoveryPoints: 20
-    completeStop: 60
+    completeStop: 50
   - type: SteppedSimpleContinuousStrategy
     enabled: false
+    startTime: '10:15'
     entryUsesPcr: false
     brokers:
       - kite
@@ -583,13 +575,12 @@ strategies:
     maxInvestment: 100000
     maxInvestmentByBroker:
       kite: 100000
-      breeze: 100000
     maxProfit: 5000
     target: 10
-    stop: 15
+    stop: 10
     maxLegsPerSide: 5
     stackRecoveryPoints: 20
-    completeStop: 75
+    completeStop: 50
     hedgeReduceMinSurplus: 2000
     hedgeReduceSurplusRatio: 0.25
     maxHedgeQuantity: 7020
@@ -613,20 +604,20 @@ strategies:
     stackRecoveryPoints: 20
     completeStop: 60
     maxHedgeQuantity: 7020
-  - type: DoubledSimpleContinuousStrategy
+  - type: DoubledOnceSimpleContinuousStrategy
     enabled: false
+    startTime: '10:20'
+    trailPoints: 6
     entryUsesPcr: false
     brokers:
       - kite
-      - breeze
-    initialQuantity: 65
+    initialQuantity: 130
     skipNearestExpiryOnExpiryDay: false
     onePositionPerSide: true
     grid: true
     maxInvestment: 100000
     maxInvestmentByBroker:
       kite: 100000
-      breeze: 100000
     maxProfit: 5000
     target: 10
     stop: 10
@@ -636,8 +627,10 @@ strategies:
     hedgeReduceMinSurplus: 2000
     hedgeReduceSurplusRatio: 0.25
     maxHedgeQuantity: 7020
-  - type: ModifiedDoubledSimpleContinuousStrategy
+  - type: DoubledAlwaysSimpleContinuousStrategy
     enabled: false
+    startTime: '10:05'
+    trailPoints: 6
     entryUsesPcr: false
     brokers:
       - kite
@@ -648,18 +641,18 @@ strategies:
     maxInvestment: 100000
     maxInvestmentByBroker:
       kite: 100000
-      breeze: 100000
     maxProfit: 5000
     target: 10
-    stop: 15
+    stop: 10
     maxLegsPerSide: 5
     stackRecoveryPoints: 20
-    completeStop: 75
+    completeStop: 50
     hedgeReduceMinSurplus: 2000
     hedgeReduceSurplusRatio: 0.25
     maxHedgeQuantity: 7020
   - type: ScaledHedgedStrategy
     enabled: false
+    startTime: '10:10'
     entryUsesPcr: false
     brokers:
       - kite
@@ -669,28 +662,26 @@ strategies:
     maxInvestment: 100000
     maxInvestmentByBroker:
       kite: 100000
-      breeze: 100000
     maxProfit: 5000
     target: 10
-    stop: 15
-    completeStop: 75
+    stop: 10
+    completeStop: 50
   - type: AddOnStopSimpleContinuousStrategy
     enabled: false
     entryUsesPcr: false
     brokers:
-      - breeze
-    initialQuantity: 65
+      - kite
+    initialQuantity: 130
     skipNearestExpiryOnExpiryDay: false
     onePositionPerSide: true
     grid: true
     maxInvestment: 100000
     maxInvestmentByBroker:
       kite: 100000
-      breeze: 100000
     maxProfit: 5000
-    target: 15
-    stop: 15
-    completeStop: 60
+    target: 10
+    stop: 10
+    completeStop: 50
     trailPoints: 6
   - type: AveragingStrategy
     enabled: false

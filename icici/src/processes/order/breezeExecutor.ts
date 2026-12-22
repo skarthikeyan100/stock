@@ -22,6 +22,7 @@ import { BuyRequest, OptionExchange, cancelOrderWithFillRecheck, cancelRestingSe
 import { estimateOptionPricesBatch } from './antExecutor';
 import { setPendingBreezeLimitOrderPrice, trackPendingBreezeLimitOrder, untrackPendingBreezeLimitOrder, pendingBreezeOrderExchange, findPendingOrdersForSymbol as findPendingBreezeOrdersForSymbol, beginCancelOfBreezePendingLimitOrders, endCancelOfBreezePendingLimitOrders, silenceListenersOfBreezePendingLimitOrders, breezeRestingSells, awaitBreezeBuy } from './breezePendingLimitOrders';
 import { ceilToTick, roundToTick } from '../../util/tick';
+import { roundDownToTick, roundUpToTick } from '../../util/orderPriceCore';
 import { orderPriceOf, marketableBuyPriceOf } from './orderPrice';
 import { PrismBook } from './prismBook';
 import { markNotPlaced } from '../../util/notPlaced';
@@ -283,7 +284,8 @@ async function placeLimitOptionOrder(
         action,
         orderType: 'limit',
         quantity: String(quantity),
-        price: String(price),
+        // On the 0.05 tick (Breeze: "Price should be in multiples of: 0.05"): a buy DOWN, a sell UP, so neither crosses its intended price.
+        price: String(action === 'buy' ? roundDownToTick(price) : roundUpToTick(price)),
         validity: 'day',
         disclosedQuantity: '0',
         expiryDate: expiryToIso(record.expiryDate),
@@ -848,7 +850,7 @@ export async function marketBuyBareOnBreeze(userId: string, tradingSymbol: strin
     await requireBreezeSession();
     const contract = await resolveBreezeContract(tradingSymbol, antToken);
     const priceReq = { tsym: tradingSymbol, token: antToken, exchange: contract.exchange as 'NFO' | 'BFO', broker: 'breeze' };
-    const buyPrice = limitPrice ?? (hedge?.atMarket ? await marketableBuyPriceOf(priceReq) : await orderPriceOf({ side: 'BUY', ...priceReq }));
+    const buyPrice = (limitPrice != null ? roundDownToTick(limitPrice) : undefined) ?? (hedge?.atMarket ? await marketableBuyPriceOf(priceReq) : await orderPriceOf({ side: 'BUY', ...priceReq }));
     quantity = fitToBudget(tradingSymbol, quantity, buyPrice, maxCost);
     Log.log(`[order] Bare Breeze limit buy (at the best ${hedge?.atMarket ? 'offer: hedge at market' : 'bid'}) ${tradingSymbol} qty=${quantity} @ ${buyPrice} for ${userId}`);
     const { orderId } = await placeLimitOptionOrder(contract, 'buy', quantity, buyPrice);
@@ -975,6 +977,7 @@ export async function placeLimitBuyBareOnBreeze(userId: string, tradingSymbol: s
     const breeze = Breeze.getInstance();
     await requireBreezeSession();
     const contract = await resolveBreezeContract(tradingSymbol, antToken);
+    price = roundDownToTick(price); // a fill-average refill price is not on the 0.05 tick
     Log.log(`[order] Bare Breeze limit buy ${tradingSymbol} qty=${quantity} price=${price} for ${userId}`);
     const { orderId } = await placeLimitOptionOrder(contract, 'buy', quantity, price);
     trackPendingBreezeLimitOrder({ orderId, userId, tradingSymbol, antToken, quantity, exchange: contract.exchange, action: 'Buy', limitPrice: price });

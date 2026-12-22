@@ -29,6 +29,7 @@ async function runDay(day, niftyFile, optionFile, pcrFile) {
     const config = configService.getConfig();
     const block = config.strategies.find((s) => s.type === 'EmaCrossoverStrategy');
     const cfg = { ...block, userId: 'EmaCrossover-Backtest', enabled: true };
+    if (process.env.EMA_SET) Object.assign(cfg, JSON.parse(process.env.EMA_SET)); // e.g. EMA_SET='{"fastEmaPeriod":9,"slowEmaPeriod":21}'
     const broker = String((cfg.brokers && cfg.brokers[0]) || 'kite');
     cfg.brokers = [broker];
     Strategy.processStartedAt = require('moment')();

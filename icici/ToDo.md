@@ -45,7 +45,7 @@ This file is a snapshot of pending/in-progress work, kept current by hand (there
 ## 2026-12-17 carry-over
 
 - **Resting target sell at buy fill for web buys** (Kite and Breeze, item 240): user's main concern, awaiting the go-ahead.
-- **Tomorrow:** all strategies are disabled; after login, sync and status enable SimpleContinuous and DoubledSimpleContinuous on kite and breeze if wanted (initialQuantity 65, target 10, stop 10, completeStop 50).
+- **Tomorrow:** all strategies are disabled; after login, sync and status enable SimpleContinuous and DoubledOnceSimpleContinuous on kite and breeze if wanted (initialQuantity 65, target 10, stop 10, completeStop 50).
 - **Uncommitted:** today's fixes (cost basis, overnight carry, SENSEX change, Kite exit speed, scripts, trader.md commands) are in the working tree with earlier uncommitted work; commit by path when the user asks.
 
 ## Live verification still pending (code is committed and `tsc`-clean)

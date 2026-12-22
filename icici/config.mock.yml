@@ -1,8 +1,8 @@
 settings:
   minPrice: 20
   maxPrice: 30000
-  targetPriceDiff: 2
-  stopLossPriceDiff: 11
+  manualTarget: 2
+  manualCompleteStop: 11
   trailingDistance: 4
   cooldownSeconds: 0
   safetyBufferAmount: 5000
@@ -11,15 +11,15 @@ strategies:
   - type: SentimentStrategy
     enabled: false
     averageThreshold: 20
-    targetPrice: 2
+    target: 2
     orderQuantity: 7200
     sentiment: put
     loopCount: 1
   - type: ContinuousStrategy
     enabled: false
     initialQuantity: 75
-    slDistance: 10
-    squareOffDistance: 50
+    stop: 10
+    completeStop: 50
     minPremium: 100
     allottedCapital: 500000
     maxProfit: 2%
@@ -35,8 +35,8 @@ strategies:
     pointsThreshold: 20
     numberOfDatapointsReceived: 50
     quantity: 65
-    targetPrice: 10
-    stopLossPrice: 5
+    target: 10
+    completeStop: 5
     maxHoldTimeMinutes: 600
     gapReversalMode: false
     gapReversalThreshold: 100
@@ -47,7 +47,7 @@ strategies:
       - RSI_5_70_30
     quantity: 65
     target: 10
-    stopLoss: 20
+    completeStop: 20
     maxHoldTimeMinutes: 30
     logEnabled: true
   - type: SimpleContinuousStrategy
@@ -56,4 +56,5 @@ strategies:
       - kite
     initialQuantity: 65
     maxInvestment: 100000       # per broker
-    priceDiff: 5                # resting sell at entry + priceDiff; hedge when a leg falls priceDiff
+    target: 5                # resting sell at entry + target
+    stop: 5                  # hedge when a leg falls by stop (not an exit)

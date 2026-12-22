@@ -39,8 +39,6 @@ rsync -avz --progress \
   --exclude 'node_modules' \
   --exclude '*.log' \
   --exclude '.git' \
-  --exclude '.env' \
-  --exclude 'config.yml' \
   --exclude '.*_session*.json' \
   --exclude 'userToken.txt' \
   --exclude '*.pem' \
