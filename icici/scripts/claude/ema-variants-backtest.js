@@ -44,11 +44,20 @@ for (const [kind, name, periods, sizes, extra] of [
     ['slope', 'normSlope 0.05 (50 EMA)', '50', [1, 2, 3], { slowEmaPeriod: 50, minNormSlope: 0.05 }],
 ]) for (const minutes of sizes) VARIANTS.push({ kind, minutes, extra, name: `${name}, ${minutes} min` });
 
+// EMA_TARGET / EMA_STOP (option points) override settings.target / completeStop; EMA_ONLY ("9/21 EMA cross, 3 min;...") picks variants.
+const TARGET = Number(process.env.EMA_TARGET || settings.target), STOP = Number(process.env.EMA_STOP || settings.completeStop);
+if (process.env.EMA_ONLY) {
+    const want = process.env.EMA_ONLY.split(';');
+    const picked = VARIANTS.filter((v) => want.includes(v.name));
+    if (picked.length !== want.length) throw new Error(`unknown variant in EMA_ONLY: ${process.env.EMA_ONLY}`);
+    VARIANTS.splice(0, VARIANTS.length, ...picked);
+}
+
 // The variants as streaming-backtest.js takes them: each swaps only the strategy's signal function (dispatched on cfg.kind).
 dist('lib/emaCrossover').evaluateNiftyEmaSlope = (candles, series, state, cfg) => SIGNALS[cfg.kind](candles, series, state, cfg);
 const RUNS = VARIANTS.map((variant, k) => ({
     userId: `EmaCrossover-V${k + 1}`,
-    overrides: { ...BASE, ...variant.extra, candleMinutes: variant.minutes },
+    overrides: { ...BASE, ...variant.extra, candleMinutes: variant.minutes, target: TARGET, completeStop: STOP },
     setup: (strategy, { contractOf }) => {
         const onClosed = strategy.onCandleClosed.bind(strategy);
         strategy.onCandleClosed = (candles, start, label, params, ltp) => onClosed(candles, start, label, { ...params, kind: variant.kind }, ltp);
@@ -103,13 +112,13 @@ body{font:14px system-ui,sans-serif;margin:24px;color:#1a1a1a}table{border-colla
 <h1>EMA crossover variants: ${days.length} backup days (${days[0].day} to ${days[days.length - 1].day})</h1>
 <p>Each variant runs alone. P&L is gross rupees for 1 lot (65): <b>no brokerage, taxes or slippage</b>.</p>
 <h2>Summary</h2>${table(['Variant', 'Trades', 'Win %', 'Gross P&L', 'Per trade', 'Green days', 'Best day', 'Worst day', 'Max drawdown', 'Target exits', 'Stop exits', 'Signal exits', 'Other (end of day / data)'], summary)}
-<p><b>Cheap expiry options:</b> when the buy fills below ${settings.completeStop} points, the strategy cannot place its exit (the stop would be below zero). Such a trade has no target or stop and leaves only on the signal or end of day. Affected trades: ${results.map((r, k) => `${VARIANTS[k].name}: ${r.flatMap((d) => d.trades).filter((t) => t.entry <= settings.completeStop).length}`).join('; ')}.</p>
+<p><b>Cheap expiry options:</b> when the buy fills at or below ${STOP} points, the strategy cannot place its exit (the stop would be below zero). Such a trade has no target or stop and leaves only on the signal or end of day. Affected trades: ${results.map((r, k) => `${VARIANTS[k].name}: ${r.flatMap((d) => d.trades).filter((t) => t.entry <= STOP).length}`).join('; ')}.</p>
 <h2>By day (P&L, trades)</h2>${table(['Day', 'NIFTY ticks', ...VARIANTS.flatMap((v) => [v.name, 'n'])], dayRows)}
 <h2>Trades</h2>${details.join('')}
 <h2>Rules used</h2><ul>
 <li><b>9/21 EMA cross:</b> buy ATM CE on a fresh cross up, ATM PE on a cross down, no slope filter; signal exit on the opposite cross. Needs 24 candles of today (first signal 1 min 09:39, 3 min 10:27, 5 min 11:15).</li>
 <li><b>normSlope 0.05:</b> (50 EMA now - 50 EMA 3 candles ago) / ATR(14). Buy CE when it moves up through +0.05, PE when it moves down through -0.05; signal exit when it falls back inside 0.025. Needs 53 candles of today (1 min 10:08, 2 min 11:01, 3 min 11:54).</li>
-<li>Both: target +${settings.target}, stop -${settings.completeStop} option points (settings), no entry before ${START} or from 15:00, one position at a time, today's candles only. No day max profit or max loss.</li>
+<li>Both: target +${TARGET}, stop -${STOP} option points, no entry before ${START} or from 15:00, one position at a time, today's candles only. No day max profit or max loss.</li>
 <li>Fills: limit buy at the last price, filled on a later tick at or below it (5 minute entry timeout); target fills at its limit; other exits at the last price.</li></ul></body></html>`);
     console.log('wrote ' + OUT);
     process.exit(0);
