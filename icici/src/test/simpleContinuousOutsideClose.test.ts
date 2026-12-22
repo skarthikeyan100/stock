@@ -11,6 +11,7 @@ import fs from 'fs';
 import OrderClient from '../processes/strategies/OrderClient';
 import SimpleContinuousStrategy from '../strategy/SimpleContinuousStrategy';
 import ScaledHedgedStrategy from '../strategy/ScaledHedgedStrategy';
+import SteppedSimpleContinuousStrategy from '../strategy/SteppedSimpleContinuousStrategy';
 import { localDayKey } from '../strategy/dayKey';
 
 function assert(condition: boolean, message: string) {
@@ -59,6 +60,13 @@ function make(Cls: any, id: string, legs: any[], realizedPnl = 1234) {
         assert(s.state.realizedPnl === 1234, 'realizedPnl untouched (neutral: the sync booked the real P&L)');
         assert(JSON.parse(fs.readFileSync(s.stateFile(), 'utf8')).legs.L1.status === 'closed', 'closed state persisted to the file');
         assert(!calls.some((c) => c !== 'getOpenTrades' && c !== 'getPendingSells' && c !== 'platformSells'), `reconcile placed no order (calls: ${[...new Set(calls)].join(',')})`);
+        assert(Object.values<any>(s.state.legs).every((l) => l.cancelSell === true), 'their recorded resting sells are flagged for cancelling (a reconcile never trades)');
+        s.enabled = true; calls = [];
+        await s.cancelStrandedSells();
+        assert(calls.filter((c) => c === 'cancelRestingLimitSells').length === 2 && Object.values<any>(s.state.legs).every((l) => l.cancelSell === false), `enabled: both stranded sells cancelled once (calls: ${calls.join(',')})`);
+        calls = [];
+        await s.cancelStrandedSells();
+        assert(!calls.includes('cancelRestingLimitSells'), 'not cancelled again');
 
         console.log(`${name}: CE gone, PE partly held (325 of 650)`);
         open = [{ token: '45395', tsym: 'N25200PE', quantity: 325, price: 249 }];
@@ -80,6 +88,16 @@ function make(Cls: any, id: string, legs: any[], realizedPnl = 1234) {
         await s.placeSell(s.state.legs.L1);
         assert(s.state.legs.L1.status === 'open', 'held + nothing sellable (already rests): leg stays open');
         sellError = null;
+    }
+    for (const [name, Cls] of [['SimpleContinuousStrategy', SimpleContinuousStrategy], ['SteppedSimpleContinuousStrategy', SteppedSimpleContinuousStrategy]] as [string, any][]) {
+        console.log(`${name}: a leg reconcile found not held has its resting sell cancelled from the Nifty ticks, not while another leg holds the contract`);
+        open = [{ token: '45395', tsym: 'N25200PE', quantity: 650, price: 249 }];
+        const s = make(Cls, `T-${name}-5`, [leg('L1', 'N25350CE', '45404', 'CE'), leg('L2', 'N25200PE', '45395', 'PE')]);
+        await s.reconcile(1, 0);
+        assert(s.state.legs.L1.cancelSell === true && !s.state.legs.L2.cancelSell, 'only the gone CE is flagged');
+        s.enabled = true; calls = [];
+        await s.processNiftyQuote({ ltp: 25000 });
+        assert(calls.filter((c) => c === 'cancelRestingLimitSells').length === 1 && s.state.legs.L1.cancelSell === false, `the Nifty tick cancels it (calls: ${[...new Set(calls)].join(',')})`);
     }
     for (const f of fs.readdirSync('/tmp')) if (f.startsWith('outside-close-test-') && f.endsWith(`-${process.pid}.json`)) fs.unlinkSync(`/tmp/${f}`);
     process.exit(process.exitCode ?? 0);

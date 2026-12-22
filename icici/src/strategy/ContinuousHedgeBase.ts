@@ -104,6 +104,7 @@ export interface SimpleLeg {
     ladderQty?: number; // quantity of the next hedge / follow-up bought for this leg (starts at initialQuantity), instead of the size from its own quantity
     levelFrom?: number; // price its hedge level is counted from, instead of its entry
     stepBase?: number; // DoubledOnceSimpleContinuous: child legs of this leg that do not count as used hedge steps (they were bought before the steps restarted)
+    guardId?: string; // Stepped family: the open leg whose hedge step sized this leg when that is not its parent (a closed leg's follow-up); it counts as that leg's child for the steps
     levelReset?: boolean; // a hedge buy of this leg was already in flight / unconfirmed at the restart: the leg it creates is level 1
     ended?: boolean; // closed leg settled by a reset(): no follow-up of any kind (lost follow-up, stale hedged flag, queued hedge) is ever run for it; kept for P&L / sell ownership / fill matching
     avgDone?: number; // AveragingStrategy: adds made to this leg (the index of the next step)
@@ -199,6 +200,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
     protected exits = new LegExits();
  // market exits by a price rule (in-memory throttle only: the fill event closes the leg)
     protected lastEodAttempt = 0;
+    protected lastStrandedCancel = 0;
 
     protected lastWaitingHedgeRetry = 0;
 
@@ -471,7 +473,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
     // flight, last tick, sells) is dropped. The child legs that are not carried are taken off the step counts, so the hedge step stays what it was.
     // A leg that is no add counts as a root (as an adopted position does).
     protected carriedRecord(old: State, leg: SimpleLeg): SimpleLeg {
-        const children = Object.values(old.legs).filter((c) => c.parentId === leg.id);
+        const children = Object.values(old.legs).filter((c) => c.parentId === leg.id || c.guardId === leg.id);
         const goneBought = children.filter((c) => c.status !== 'open' && c.qty > 0).length;
         const goneSold = children.filter((c) => c.status === 'closed' && c.soldQty > 0).length;
         const r: SimpleLeg = { ...leg, carriedFromDay: old.day, role: leg.added ? leg.role : 'root', hadHedge: leg.hadHedge || children.length > 0 };
@@ -687,6 +689,9 @@ export default abstract class ContinuousHedgeBase extends Strategy {
             if (leg.status !== 'open') continue; // closed with the other legs of its contract above
             const t = byKey.get(leg.token) ?? openTrades.find((x) => x.tsym === leg.tsym);
             if (!t || !(Number(t.quantity) > 0)) {
+                // Its recorded resting sell may still rest at the broker and would sell ANOTHER user's lots of the contract on a shared account:
+                // flagged here, cancelled from the Nifty-tick path (cancelStrandedSells; a reconcile never trades).
+                if (leg.sellQty > 0) leg.cancelSell = true;
                 this.closeOutside(leg, 'reconcile');
                 continue;
             }
@@ -702,7 +707,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
                         const cut = Math.min(missing, this.remaining(l));
                         if (cut <= 0) continue;
                         missing -= cut;
-                        if (cut === this.remaining(l)) this.closeOutside(l, 'reconcile');
+                        if (cut === this.remaining(l)) { if (l.sellQty > 0) l.cancelSell = true; this.closeOutside(l, 'reconcile'); } // cancelled once no leg holds the contract
                         else { l.qty = this.remaining(l) - cut; l.soldQty = 0; l.soldValue = 0; }
                     }
                     Log.log(`${this.tag} ALERT: reconcile: ${leg.tsym} holds ${brokerQty} of the ${total} recorded over ${sharing.length} legs - ${total - brokerQty} was sold outside the platform, continuing with the held quantity`);
@@ -871,6 +876,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
         this.ensureLoaded();
         this.lastNiftyLtp = quote.ltp;
         if (!this.enabled) { this.gateLog.log('disabled'); return; }
+        await this.cancelStrandedSells();
         await this.settlePendingHedges(false); // an unconfirmed hedge buy is settled even at EOD / after the max-profit trip / during a manual review
         await this.settlePendingRoot(); // a root buy a restart left in flight, or one whose outcome was unknown
         if (this.isStopped()) {
@@ -1090,6 +1096,27 @@ export default abstract class ContinuousHedgeBase extends Strategy {
 
 
     // ---- resting sell ----
+
+    // Cancels the resting sell of a leg that reconcile closed as "not held" (cancelSell): with no open leg of this strategy on the contract, nothing of this
+    // user's can be sold by it, so it could only sell other users' lots on the same broker account (live 2026-11-18: 65 @188.25 beside SimpleContinuous's 585 long).
+    // The flag is cleared only once the cancel went through; a failure is retried at most once a minute. Never runs while the strategy is disabled.
+    protected async cancelStrandedSells(): Promise<void> {
+        const stranded = Object.values(this.state.legs).filter((l) => l.status === 'closed' && l.cancelSell && !this.openLegs().some((o) => o.tsym === l.tsym));
+        if (stranded.length === 0 || Date.now() - this.lastStrandedCancel < 60_000) return;
+        this.lastStrandedCancel = Date.now();
+        for (const leg of stranded) {
+            try {
+                const res = await OrderClient.getInstance().cancelRestingLimitSells(this.userId, { tradingSymbol: leg.tsym, broker: this.brokerOrKite() });
+                if (res.cancelFailed) { Log.log(`${this.tag} ALERT: could not cancel the stranded resting sell of the closed leg ${leg.id} ${leg.tsym} - retried in a minute`); continue; }
+                leg.cancelSell = false;
+                this.save();
+                Log.log(`${this.tag} cancelled the stranded resting sell of the closed leg ${leg.id} ${leg.tsym} (this strategy holds none of it)${res.filledQty > 0 ? ` - ALERT: ${res.filledQty} had filled meanwhile` : ''}`);
+            } catch (e) {
+                Log.log(`${this.tag} ALERT: stranded resting sell of ${leg.tsym} not cancelled (retried in a minute):`, e);
+            }
+        }
+    }
+
 
     // A leg the order side no longer holds was sold outside the platform (the broker's app, an expiry, a square-off) and booked by the sync or
     // the order process's own reconcile. Marked closed so no tick, hedge or sell retry touches a position that is not there.
@@ -1811,7 +1838,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
 
     // Reset = new start for a live leg's hedge steps: the closed children it already has no longer count as used steps. Overridden where steps are counted from children.
     protected restartLiveLegSteps(leg: SimpleLeg): void {
-        leg.stepBase = Object.values(this.state.legs).filter((c) => c.parentId === leg.id && c.qty > 0).length;
+        leg.stepBase = Object.values(this.state.legs).filter((c) => (c.parentId === leg.id || c.guardId === leg.id) && c.qty > 0).length;
     }
 
 

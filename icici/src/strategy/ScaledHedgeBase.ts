@@ -553,8 +553,6 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
  // legs whose hedge is waiting for maxInvestment room (no log spam on each retry)
     protected pairPx = new Map<string, number>();
 
-    protected lastStrandedCancel = 0;
-
     protected lastDoubleAttempt = new Map<string, number>();
 
 
@@ -573,25 +571,7 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
     }
 
 
-    // Cancels the resting sell of a leg that reconcile closed as "not held": with no open leg of this strategy on the contract, nothing of this user's can
-    // be sold by it, so it could only sell other users' lots on the same broker account (live 2026-11-18: 65 @188.25 beside SimpleContinuous's 585 long).
-    // The flag is cleared only once the cancel went through; a failure is retried at most once a minute. Never runs while the strategy is disabled.
-    protected async cancelStrandedSells(): Promise<void> {
-        const stranded = Object.values(this.state.legs).filter((l) => l.status === 'closed' && l.cancelSell && !this.openLegs().some((o) => o.tsym === l.tsym));
-        if (stranded.length === 0 || Date.now() - this.lastStrandedCancel < 60_000) return;
-        this.lastStrandedCancel = Date.now();
-        for (const leg of stranded) {
-            try {
-                const res = await OrderClient.getInstance().cancelRestingLimitSells(this.userId, { tradingSymbol: leg.tsym, broker: this.brokerOrKite() });
-                if (res.cancelFailed) { Log.log(`${this.tag} ALERT: could not cancel the stranded resting sell of the closed leg ${leg.id} ${leg.tsym} - retried in a minute`); continue; }
-                leg.cancelSell = false;
-                this.save();
-                Log.log(`${this.tag} cancelled the stranded resting sell of the closed leg ${leg.id} ${leg.tsym} (this strategy holds none of it)${res.filledQty > 0 ? ` - ALERT: ${res.filledQty} had filled meanwhile` : ''}`);
-            } catch (e) {
-                Log.log(`${this.tag} ALERT: stranded resting sell of ${leg.tsym} not cancelled (retried in a minute):`, e);
-            }
-        }
-    }
+    // cancelStrandedSells: ContinuousHedgeBase (shared with the SimpleContinuous family since 2026-12-22).
 
 
 

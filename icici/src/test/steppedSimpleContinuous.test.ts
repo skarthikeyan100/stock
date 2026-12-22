@@ -27,11 +27,11 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doubled-test-'));
 
 const closedAt = (price: number, extra: any = {}) => ({ status: 'closed', soldQty: 65, soldValue: 65 * price, sellQty: 0, ...extra });
 
-function make(id: string, maxInvestment: number, extra: any = {}, others: any[] = []) {
+function make(id: string, maxInvestment: number, extra: any = {}, others: any[] = [], Cls: any = SteppedSimpleContinuousStrategy) {
     const leg = { id: 'L1', tsym: 'NCE', token: '1', exchange: 'NFO', strike: 25000, right: 'CE', role: 'root', entry: 100, qty: 65, soldQty: 0, soldValue: 0, hedged: false, status: 'open', sellQty: 65, sellPrice: 120, ...extra };
     const file = path.join(dir, `${id}.json`);
     fs.writeFileSync(file, JSON.stringify({ day: localDayKey(), legs: Object.fromEntries([leg, ...others.map((o) => ({ ...leg, ...o }))].map((l) => [l.id, l])), seq: 1 + others.length, pnlStarted: true, realizedPnl: 0, profitTripped: false }));
-    const s: any = new SteppedSimpleContinuousStrategy(id);
+    const s: any = new Cls(id);
     s.stateFile = () => file;
     s.watch = () => {}; s.unwatch = () => {}; s.placeSell = async () => {};
     s.enabled = true;
@@ -107,6 +107,27 @@ function make(id: string, maxInvestment: number, extra: any = {}, others: any[] 
     s.ticks.set(s.state.legs.L2, { ltp: 79, at: Date.now() });
     await s.afterLegClosed(s.state.legs.L1);
     assert(buys.join() === '260' && s.state.legs.L3?.right === 'CE' && s.state.legs.L3?.parentId === 'L2', `260 CE for L2 (got ${buys})`);
+
+    console.log('leg closed at a loss with an open leg of its right: the follow-up uses up a step of that open leg (header 3c)');
+    s = make('F2', 100_000, closedAt(80, { hedged: true }), [{ id: 'L2', right: 'CE', token: '3', tsym: 'NCE3', role: 'hedge', status: 'open', qty: 65, soldQty: 0, soldValue: 0, hedged: false }]);
+    s.cfg = () => ({ target: 20, stop: 20, maxInvestment: 100_000, maxProfit: 1_000_000, broker: 'paper' });
+    assert(s.hedgeStepOf(s.state.legs.L2) === 1, 'open CE at step 1');
+    s.state.legs.L1.hedged = false;
+    await s.afterLegClosed(s.state.legs.L1);
+    const f2 = s.state.legs.L3;
+    assert(buys.join() === '130' && f2?.right === 'PE' && f2?.parentId === 'L1' && f2?.guardId === 'L2', `130 PE, parent L1, step of L2 (got ${buys} ${f2?.right} ${f2?.parentId} ${f2?.guardId})`);
+    assert(s.hedgeStepOf(s.state.legs.L2) === 2, `the open CE's next hedge is step 2 (got ${s.hedgeStepOf(s.state.legs.L2)})`);
+
+    console.log('DoubledOnce: a follow-up with no open leg is 2 x the closed leg, at most 6 x initialQuantity');
+    const DoubledOnce = require('../strategy/DoubledOnceSimpleContinuousStrategy').default;
+    s = make('F3', 1_000_000, closedAt(80, { qty: 520, soldQty: 520, soldValue: 520 * 80 }), [], DoubledOnce);
+    s.cfg = () => ({ target: 20, stop: 20, maxInvestment: 1_000_000, initialQuantity: 65, maxProfit: 1_000_000, broker: 'paper' });
+    await s.afterLegClosed(s.state.legs.L1);
+    assert(buys.join() === '390', `520 closed at a loss: 390, not 1040 (got ${buys})`);
+    s = make('F4', 1_000_000, closedAt(80, { qty: 130, soldQty: 130, soldValue: 130 * 80 }), [], DoubledOnce);
+    s.cfg = () => ({ target: 20, stop: 20, maxInvestment: 1_000_000, initialQuantity: 65, maxProfit: 1_000_000, broker: 'paper' });
+    await s.afterLegClosed(s.state.legs.L1);
+    assert(buys.join() === '260', `130 closed at a loss: 260, under the cap (got ${buys})`);
 
     console.log('root closed at target before any hedge: no buy');
     s = make('G', 100_000, closedAt(120));

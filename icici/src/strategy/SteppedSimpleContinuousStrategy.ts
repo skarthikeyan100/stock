@@ -132,6 +132,7 @@ export default class SteppedSimpleContinuousStrategy extends ContinuousHedgeBase
         for (const leg of this.openLegs()) {
             const t = byKey.get(leg.token) ?? openTrades.find((x) => x.tsym === leg.tsym);
             if (!t || !(Number(t.quantity) > 0)) {
+                if (leg.sellQty > 0) leg.cancelSell = true; // its resting sell is cancelled from the Nifty-tick path (cancelStrandedSells)
                 this.closeOutside(leg, 'reconcile');
                 continue;
             }
@@ -328,7 +329,9 @@ export default class SteppedSimpleContinuousStrategy extends ContinuousHedgeBase
                 ? (this.restartBuy(guarded) ?? this.steppedHedgeQty(guarded, this.stepMultiple(step) * (unit || guarded.qty), Math.min(maxQty, freeLots * lot)))
                 : (leg.ladderQty ?? leg.qty * HEDGE_MULTIPLIER);
             const peakUnit = unit || guarded?.qty || 0;
-            const wanted = peakUnit > 0 ? Math.min(sized, this.stepMultiple(this.maxHedgeStep()) * peakUnit) : sized;
+            const stepped = peakUnit > 0 ? Math.min(sized, this.stepMultiple(this.maxHedgeStep()) * peakUnit) : sized;
+            const wanted = guarded ? stepped : Math.min(stepped, this.followUpCap());
+            if (wanted < stepped) Log.log(`${this.tag} follow-up of ${leg.tsym} limited to ${wanted} (${HEDGE_MULTIPLIER * MAX_HEDGE_STEP} x initialQuantity): ${stepped} -> ${wanted}`);
             if (wanted > maxQty) Log.log(`${this.tag} hedge of ${leg.tsym} limited by maxHedgeQuantity: ${wanted} -> ${maxQty}`);
             const hedgeQty = Math.min(wanted, maxQty, freeLots * lot);
             if (!(hedgeQty > 0)) {
@@ -421,6 +424,12 @@ export default class SteppedSimpleContinuousStrategy extends ContinuousHedgeBase
     }
 
 
+    // Header 1: the most a follow-up with no open leg to protect may be, besides the step cap above (which needs unitQuantity). Infinity = none.
+    protected followUpCap(): number {
+        return Infinity;
+    }
+
+
     // initialQuantity in whole lots; 0 when not set (the open leg's own quantity is then the unit of a step).
     protected unitQuantity(): number {
         const lot = INDEX_LOT_SIZE.NIFTY;
@@ -438,7 +447,7 @@ export default class SteppedSimpleContinuousStrategy extends ContinuousHedgeBase
 
 
     protected childCount(x: SimpleLeg): number {
-        return Object.values(this.state.legs).filter((l) => l.parentId === x.id && l.qty > 0).length;
+        return Object.values(this.state.legs).filter((l) => (l.parentId === x.id || l.guardId === x.id) && l.qty > 0).length;
     }
 
 
@@ -466,17 +475,24 @@ export default class SteppedSimpleContinuousStrategy extends ContinuousHedgeBase
 
 
     protected addLeg(...args: Parameters<ContinuousHedgeBase['addLeg']>): SimpleLeg {
+        const right = args[2];
         const parentId = args[5];
         const parent = parentId ? this.state.legs[parentId] : undefined;
+        // Header 3c: the open leg whose step sized this buy (runHedge's `guarded`): the parent itself on an adverse move, else the open leg of the other
+        // right. A closed leg's follow-up is sized from that leg's step, so it uses up that leg's step (guardId), not one of the closed parent's.
+        const guard = parent ? (parent.status === 'open' && right !== parent.right ? parent : this.openLegs().find((l) => l.right === opposite(right))) : undefined;
         // A hedge that was already in flight at the restart (levelReset) does not use up the ladder.
-        const ladder = parent && !parent.levelReset ? parent.ladderQty : undefined;
-        const restart = parent ? this.restartBuy(parent) !== undefined : false;
-        const step = parent && ladder !== undefined && !restart ? this.hedgeStepOf(parent) : 0;
-        const leg = super.addLeg(...args);
-        if (parent && ladder !== undefined && leg.qty > 0) {
-            parent.stepBase = this.childCount(parent) - step; // the restart buy: the next one is step 1; an old ladder: the next one is step + 1
-            this.save();
+        const ladder = guard && !guard.levelReset ? guard.ladderQty : undefined;
+        const restart = guard ? this.restartBuy(guard) !== undefined : false;
+        const step = guard && ladder !== undefined && !restart ? this.hedgeStepOf(guard) : 0;
+        const leg = super.addLeg(...args); // the parent's own ladder / levelReset are handled there
+        if (guard && guard !== parent && leg.qty > 0) {
+            leg.guardId = guard.id;
+            if (guard.levelReset) guard.levelReset = undefined;
+            else if (guard.ladderQty !== undefined) guard.ladderQty = this.ladderAfter(leg.qty);
         }
+        if (guard && ladder !== undefined && leg.qty > 0) guard.stepBase = this.childCount(guard) - step; // the restart buy: the next one is step 1; an old ladder: the next one is step + 1
+        this.save();
         return leg;
     }
 
