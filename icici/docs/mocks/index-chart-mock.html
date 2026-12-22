@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Index chart mock</title>
+<style>
+ body{margin:0;font-family:system-ui,sans-serif;background:#f4f5f7;color:#212529}
+ .hdr{background:#e9f7ef;border-bottom:1px solid #dee2e6;padding:8px 16px;display:flex;justify-content:space-between}
+ .ticker{background:#f8f9fa;border-bottom:1px solid #dee2e6;padding:6px 16px;font-size:13px}
+ .wrap{padding:12px 12px 0}
+ .chart{position:relative;height:220px;background:#fff;border:1px solid #dee2e6;border-radius:8px;overflow:hidden}
+ canvas{width:100%;height:100%;display:block}
+ .ov{position:absolute;top:8px;font-weight:600;background:rgba(255,255,255,.75);padding:4px 8px;border-radius:6px}
+ .ov.l{left:8px}.ov.r{right:64px;display:flex;gap:8px;align-items:center}
+ .lbl{font-size:11px;color:#6c757d;letter-spacing:.5px}.ltp{font-size:20px;margin:0 6px}
+ .up{color:#198754}.dn{color:#dc3545}.sm{font-size:13px}
+ .tg button{border:1px solid #adb5bd;background:#fff;font-size:11px;padding:2px 8px;cursor:pointer}
+ .tg button.on{background:#0d6efd;color:#fff;border-color:#0d6efd}
+ .tg button:first-child{border-radius:4px 0 0 4px}.tg button:last-child{border-radius:0 4px 4px 0}
+ .flash{max-width:700px;margin:16px auto;padding:0 12px}
+ .card{background:#fff;border:1px solid #dee2e6;border-radius:8px;padding:16px;display:flex;gap:12px}
+ .card button{flex:1;padding:14px;border:0;border-radius:6px;color:#fff;font-weight:700;font-size:16px}
+ @media (max-width:576px){.chart{height:180px}}
+ @media (orientation:landscape) and (max-height:500px){.chart{height:calc(100vh - 90px)}.flash{display:none}}
+</style></head><body>
+<div class="hdr"><b>Trader</b><span>Current P&amp;L <b class="up">+₹1,240.00</b></span><span>Total <b class="up">+₹3,410.00</b></span></div>
+<div class="ticker"><b>NIFTY</b> SENSEX &nbsp; live ticker (unchanged)</div>
+<div class="wrap"><div class="chart">
+ <canvas id="c"></canvas>
+ <div class="ov l"><span class="lbl">NIFTY 50</span><span class="ltp" id="ltp">—</span><span class="sm" id="day"></span></div>
+ <div class="ov r"><span class="sm" id="win"></span><span class="tg" id="tg"><button data-w="60">1m</button><button data-w="300" class="on">5m</button><button data-w="600">10m</button></span></div>
+</div></div>
+<div class="flash"><div style="color:#6c757d;font-size:13px;margin-bottom:6px">Place Order</div>
+ <div class="card"><button style="background:#198754">Up</button><button style="background:#dc3545">Down</button></div></div>
+<script>
+const prevClose=25980;let p=26012,pts=[],now=Date.now(),win=300;
+for(let i=600;i>0;i--){p+=(Math.random()-.5)*3;pts.push({t:now-i*1000,v:p});} // server backfill (10 min)
+document.querySelectorAll('#tg button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#tg button').forEach(x=>x.classList.remove('on'));b.classList.add('on');win=+b.dataset.w;draw();});
+const c=document.getElementById('c'),x=c.getContext('2d');
+const f=n=>n.toFixed(2),sg=n=>(n>=0?'▲ +':'▼ ')+f(n);
+function draw(){
+ const d=devicePixelRatio,W=c.clientWidth,H=c.clientHeight;c.width=W*d;c.height=H*d;x.setTransform(d,0,0,d,0,0);x.clearRect(0,0,W,H);
+ const t1=pts.at(-1).t,t0=t1-win*1000,s=pts.filter(q=>q.t>=t0);
+ let lo=Math.min(...s.map(q=>q.v)),hi=Math.max(...s.map(q=>q.v)),pad=(hi-lo)*.15||1;lo-=pad;hi+=pad;
+ const R=60,T=44,B=20,X=t=>(t-t0)/(t1-t0)*(W-R),Y=v=>T+(hi-v)/(hi-lo)*(H-T-B);
+ const mv=s.at(-1).v-s[0].v,col=mv>=0?'#198754':'#dc3545';
+ x.font='10px system-ui';x.fillStyle='#6c757d';x.strokeStyle='#eee';
+ for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4,y=Y(v);x.beginPath();x.moveTo(0,y);x.lineTo(W-R,y);x.stroke();x.fillText(f(v),W-R+4,y+3);}
+ for(let i=0;i<=4;i++){const t=t0+(t1-t0)*i/4;x.fillText(new Date(t).toLocaleTimeString('en-IN',{hour12:false,timeZone:'Asia/Kolkata'}),Math.min(X(t),W-R-50),H-5);}
+ const g=x.createLinearGradient(0,T,0,H-B);g.addColorStop(0,col+'40');g.addColorStop(1,col+'00');
+ x.beginPath();s.forEach((q,i)=>i?x.lineTo(X(q.t),Y(q.v)):x.moveTo(X(q.t),Y(q.v)));
+ x.lineTo(X(t1),H-B);x.lineTo(X(s[0].t),H-B);x.fillStyle=g;x.fill();
+ x.beginPath();s.forEach((q,i)=>i?x.lineTo(X(q.t),Y(q.v)):x.moveTo(X(q.t),Y(q.v)));x.strokeStyle=col;x.lineWidth=1.6;x.stroke();
+ const ly=Y(s.at(-1).v);x.setLineDash([4,3]);x.beginPath();x.moveTo(0,ly);x.lineTo(W-R,ly);x.strokeStyle=col;x.lineWidth=1;x.stroke();x.setLineDash([]);
+ x.fillStyle=col;x.fillRect(W-R,ly-8,R,16);x.fillStyle='#fff';x.fillText(f(s.at(-1).v),W-R+4,ly+3);
+ const ltp=s.at(-1).v,ch=ltp-prevClose;
+ const el=document.getElementById('ltp');el.textContent=f(ltp);el.className='ltp '+(ch>=0?'up':'dn');
+ document.getElementById('day').innerHTML=`<span class="${ch>=0?'up':'dn'}">${sg(ch)} (${f(ch/prevClose*100)}%)</span>`;
+ document.getElementById('win').innerHTML=`<span class="lbl">${win/60}m</span> <span class="${mv>=0?'up':'dn'}">${sg(mv)}</span>`;
+}
+setInterval(()=>{p+=(Math.random()-.5)*3;pts.push({t:Date.now(),v:p});if(pts.length>600)pts.shift();draw();},1000);
+addEventListener('resize',draw);draw();
+</script></body></html>

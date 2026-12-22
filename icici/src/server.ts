@@ -41,6 +41,7 @@ import usersRoutes from './routes/users';
 import salaryRoutes from './routes/salaries';
 import brokersRoutes from './routes/brokers';
 import tradingRoutes from './routes/trading';
+import { recordIndexTick } from './routes/indexHistory';
 import streamsRoutes, { antStreamClients, niftyStreamClients, optionStreamClients, setLastNiftyQuote, sensexStreamClients, setLastSensexQuote } from './routes/streams';
 import { onPriceTick } from './routes/priceFeed';
 import adminRoutes from './routes/admin';
@@ -181,10 +182,12 @@ async function main() {
         onPriceTick(tick);
         if (tick.type === 'sensex') {
             setLastSensexQuote(tick.quote);
+            recordIndexTick('SENSEX', tick.quote);
             const payload = `data: ${JSON.stringify({ sensex: tick.quote })}\n\n`;
             for (const res of sensexStreamClients) res.write(payload);
         } else if (tick.type === 'nifty') {
             setLastNiftyQuote(tick.quote);
+            recordIndexTick('NIFTY', tick.quote);
             const payload = `data: ${JSON.stringify({ nifty: tick.quote })}\n\n`;
             for (const res of niftyStreamClients) res.write(payload);
         } else if (tick.type === 'option') {

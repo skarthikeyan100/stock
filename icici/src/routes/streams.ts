@@ -11,6 +11,7 @@ import { DataLink } from '../ipc/DataLink';
 import { isLoopback } from '../middleware/cloudflareOnly';
 import { demoLeaseHeld, addSubscriberIp, removeSubscriberIp, ipHoldsToken, mergeRestoredHold } from './demoLease';
 import { asyncRouter } from './asyncRouter';
+import { indexHistory } from './indexHistory';
 import { addPriceClient, removePriceClient, priceStreamResponses } from './priceFeed';
 import { formatCanonicalSymbol, parseCanonicalSymbol } from '../model/CanonicalSymbol';
 import { resolveUser, requireAuth, requireAdmin, requireSelfOrAdmin } from './session';
@@ -90,6 +91,13 @@ let lastSensexQuote: any = null;
 export function setLastSensexQuote(q: any): void { lastSensexQuote = q; }
 router.get('/niftystream/sensex', requireAuth, async function (req, res) {
     openMarketStream(req, res, sensexStreamClients, () => (lastSensexQuote ? `data: ${JSON.stringify({ sensex: lastSensexQuote })}\n\n` : null));
+});
+
+// The last 10 minutes of the index, one point per second, for the trading page's chart (live points then come from the streams above).
+router.get('/niftystream/history', requireAuth, function (req, res) {
+    const index = String(req.query.index ?? 'NIFTY');
+    if (index !== 'NIFTY' && index !== 'SENSEX') { res.status(400).json({ error: 'index must be NIFTY or SENSEX' }); return; }
+    res.json({ index, points: indexHistory(index) });
 });
 
 // Live prices of what the trading page can buy or sell at a click, and the viewer's resting orders (see priceFeed.ts).

@@ -3,25 +3,18 @@ import { Button, ButtonGroup } from 'react-bootstrap';
 import type { PageIndex } from '../context/useLockedOrders';
 import { useEventSource } from '../hooks/useEventSource';
 import { demoFeed } from '../demo/demoFeed';
-
-interface NiftyQuote {
-  ltp: number;
-  ltt: string;
-  open: number;
-  high: number;
-  low: number;
-  change: number;
-  changePercent: number;
-}
+import { parseIndexMessage, type NiftyQuote } from '../hooks/useIndexQuote';
 
 // `url` defaults to the authenticated stream; the logged-out demo page passes its anonymous copy. `feed` makes the demo page take the
 // recorded day replayed in the browser instead (no stream at all); `enabled` = false opens nothing (demo still choosing its source).
 // `index` / `onSelect`: the trading page shows NIFTY or SENSEX and switches between them here.
-export default function NiftyTicker({ url, feed = false, enabled = true, index = 'NIFTY', onSelect }: { url?: string; feed?: boolean; enabled?: boolean; index?: PageIndex; onSelect?: (index: PageIndex) => void }) {
+// `quote`: given (the trading page's useIndexQuote, shared with its chart), the ticker shows it and opens no stream of its own.
+export default function NiftyTicker({ url, feed = false, enabled = true, index = 'NIFTY', onSelect, quote: sharedQuote }: { url?: string; feed?: boolean; enabled?: boolean; index?: PageIndex; onSelect?: (index: PageIndex) => void; quote?: NiftyQuote | null }) {
+  const shared = sharedQuote !== undefined;
   const streamUrl = url ?? (index === 'SENSEX' ? '/niftystream/sensex' : '/niftystream');
   // The quote carries its index: after a switch the old index's value is never shown under the new label.
   const [state, setState] = useState<{ index: PageIndex; quote: NiftyQuote } | null>(null);
-  const quote = state && state.index === index ? state.quote : null;
+  const quote = shared ? sharedQuote : state && state.index === index ? state.quote : null;
 
   useEffect(() => {
     if (!feed) return;
@@ -34,23 +27,13 @@ export default function NiftyTicker({ url, feed = false, enabled = true, index =
   }, [feed]);
 
   useEventSource(streamUrl, {
-    enabled: enabled && !feed,
+    enabled: enabled && !feed && !shared,
     // The anonymous demo copy has no session to probe.
     authProbeUrl: streamUrl.startsWith('/demo/') ? null : '/auth/me',
     onMessage: (e) => {
       try {
-        const data = JSON.parse(e.data);
-        if (index === 'SENSEX') {
-          const s = data.sensex;
-          if (!s) return;
-          const ltp = Number(s.ltp);
-          // The SENSEX feed carries the day's change in percent only.
-          const pct = Number(s.changePercent);
-          const change = Number.isFinite(pct) ? ltp - ltp / (1 + pct / 100) : NaN;
-          setState({ index: 'SENSEX', quote: { ltp, ltt: s.ltt, open: 0, high: 0, low: 0, change, changePercent: pct } });
-          return;
-        }
-        setState({ index: 'NIFTY', quote: data.nifty ?? data });
+        const q = parseIndexMessage(index, e.data);
+        if (q) setState({ index, quote: q });
       } catch (err) {
         console.error('[NiftyTicker] bad stream message:', err);
       }

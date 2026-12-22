@@ -128,6 +128,7 @@ Notes: `lockedPnl` is `(limitPrice - entryAvg)` over the filled and resting quan
 |---|---|---|
 | `GET /niftystream`, `/optionstream` | auth | Live NIFTY and option ticks (the latest NIFTY quote is replayed on connect). |
 | `GET /niftystream/sensex` | auth | Live SENSEX ticks `{ sensex: { ltp, ltt, changePercent } }` (latest replayed on connect). |
+| `GET /niftystream/history?index=NIFTY\|SENSEX` | auth | The trading page chart's backfill: `{ index, points: [{ t, ltp }] }`, one point per second for the last 10 min (server memory, `src/routes/indexHistory.ts`; empty after a restart). |
 | `GET /positionstream` | auth | The user's open positions and P&L, re-pushed on every change. An open row's `buyOrderIds` lists the buy orders booked into it since the last restart (the page drops their "Pending" card). |
 | `GET /notificationstream`, `GET /users/:email/notifications`, `PATCH /users/:email/notifications/:id/read` | auth, self/admin | Notifications: live stream, history, mark read. |
 | `GET /demo/niftystream`, `/demo/optionstream`, `/demo/subscribe`, `/demo/resolve`, `/demo/symbols` | none (rate limited per IP) | The logged-out demo page: ANT-token market data for a small allow-listed set of contracts. |

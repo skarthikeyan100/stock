@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Container, Alert, Tab, Tabs, Badge, Button } from 'react-bootstrap';
 import { useNavigate } from 'react-router-dom';
 import { useTrading } from '../context/TradingContext';
@@ -6,6 +6,8 @@ import { useAuth } from '../context/AuthContext';
 import OrderEntry from '../components/OrderEntry';
 import TradingFaq from '../components/TradingFaq';
 import NiftyTicker from '../components/NiftyTicker';
+import IndexChart from '../components/IndexChart';
+import { useIndexQuote } from '../hooks/useIndexQuote';
 import PositionCard from '../components/PositionCard';
 import NotificationBell from '../components/NotificationBell';
 import ThemeToggle from '../components/ThemeToggle';
@@ -26,6 +28,18 @@ export default function TradingPage() {
   const investmentAmount = user?.accountCapital ?? user?.investmentAmount ?? 100000;
   const availableAmount = investmentAmount - usedAmount;
   const [activeTab, setActiveTab] = useState('active');
+  // One index stream for the header ticker and the chart above Flash Trade.
+  const { quote: indexQuote, points: indexPoints } = useIndexQuote(index ?? 'NIFTY');
+  // The sticky header's height, so a phone held in landscape fits the chart in the screen below it.
+  const headerRef = useRef<HTMLDivElement>(null);
+  const [headerHeight, setHeaderHeight] = useState(0);
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setHeaderHeight(el.offsetHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   // Search & Buy is an Advanced feature (the server refuses a Beginner's contract order too); admins see everything.
   const canSearch = isAdmin || user?.proficiencyLevel === 'advanced';
   // Buys still waiting to fill are listed with the active positions (a pending sell is shown on its position's card).
@@ -40,7 +54,7 @@ export default function TradingPage() {
 
   return (
     <div className="trading-bg min-vh-100">
-      <div className="trading-header-sticky">
+      <div className="trading-header-sticky" ref={headerRef}>
         {/* P&L Header */}
         <div className={`pnl-bar bg-${totalColor} bg-opacity-10 border-bottom`}>
           <Container className="py-2 d-flex justify-content-between align-items-center" style={{ position: 'relative' }}>
@@ -94,7 +108,7 @@ export default function TradingPage() {
         </div>
 
         {/* Index live price, with the NIFTY / SENSEX switch (needs the server's SENSEX stream) */}
-        <NiftyTicker index={index} onSelect={orderMode === 'locked' ? setIndex : undefined} />
+        <NiftyTicker index={index} quote={indexQuote} onSelect={orderMode === 'locked' ? setIndex : undefined} />
       </div>
 
       {nearLimit && (
@@ -102,6 +116,11 @@ export default function TradingPage() {
           Warning: Approaching maximum loss limit of &#8377;{maxLoss.toLocaleString()}
         </Alert>
       )}
+
+      {/* Live index chart above Flash Trade: the full page width */}
+      <div className="index-chart-wrap" style={{ ['--sticky-header-h' as string]: `${headerHeight}px` }}>
+        <IndexChart index={index ?? 'NIFTY'} quote={indexQuote} points={indexPoints} />
+      </div>
 
       <Container className="py-4" style={{ maxWidth: 700 }}>
         {/* Order Entry */}
