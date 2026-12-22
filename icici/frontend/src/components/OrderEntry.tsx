@@ -190,7 +190,7 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
   // Hourly trade limit (settings.maxTradesPerHour, enforced by the server on every buy): while this hour's trades have reached it, Flash Trade is
   // covered by a panel and its Up / Down buttons are disabled. Re-read every 15 s, after each order finishes, and right when the next hour starts.
   // Admins are exempt (the server answers "not reached" for them); the demo has no limit.
-  const [hourLimit, setHourLimit] = useState<{ message: string; nextHour: string } | null>(null);
+  const [hourLimit, setHourLimit] = useState<{ title: string; text: string } | null>(null);
   // A chime when the server reports the limit lifted (reached -> free): not when the page opens free, nor when the panel goes for another reason (end of "use as").
   const wasLimited = useRef(false);
   useEffect(() => {
@@ -203,10 +203,13 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
         if (!res.ok || cancelled) return; // unknown: leave the panel as it was (the server still refuses an over-limit buy)
         const body = await res.json();
         if (cancelled) return;
-        const reached = !!body?.hourlyLimitReached;
+        const outside = !!body?.outsideWindow;
+        const reached = outside || !!body?.hourlyLimitReached;
         if (wasLimited.current && !reached) playNotifySound();
         wasLimited.current = reached;
-        setHourLimit(reached ? { message: String(body.message ?? 'Hourly trade limit reached'), nextHour: String(body.nextHour ?? '') } : null);
+        // Outside the trading window wins over the hourly limit (one panel, one message).
+        setHourLimit(outside ? { title: 'Trading is closed', text: String(body.windowMessage ?? 'Outside the trading window') }
+          : reached ? { title: 'Hourly trade limit reached', text: body.nextHour ? `Your next trade can start at ${body.nextHour} IST.` : String(body.message ?? 'Hourly trade limit reached') } : null);
         if (hourTimer) clearTimeout(hourTimer);
         const wait = Number(body?.nextHourAt) - Date.now();
         if (wait > 0 && wait < 3_700_000) hourTimer = setTimeout(load, wait + 1000);
@@ -285,8 +288,8 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
             className="d-flex flex-column align-items-center justify-content-center text-center"
             style={{ position: 'absolute', inset: 0, zIndex: 2, borderRadius: 8, padding: '8px 12px', background: 'rgba(var(--bs-body-bg-rgb), 0.92)', border: '1px solid var(--bs-warning)', cursor: 'not-allowed' }}
           >
-            <div className="fw-bold text-warning-emphasis">Hourly trade limit reached</div>
-            <div className="small text-muted">{hourLimit.nextHour ? `Your next trade can start at ${hourLimit.nextHour} IST.` : hourLimit.message}</div>
+            <div className="fw-bold text-warning-emphasis">{hourLimit.title}</div>
+            <div className="small text-muted">{hourLimit.text}</div>
           </div>
         )}
         <div className="d-flex align-items-center gap-2 flex-wrap">

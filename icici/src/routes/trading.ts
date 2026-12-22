@@ -16,7 +16,7 @@ import { isOpenedToday, openedFilterOf } from '../util/openedToday';
 import { effectiveLimits } from '../levelLimits';
 import { closedTradeRows } from '../util/closedTradeRows';
 import { gateBuy, gateSetTarget } from '../levelGate';
-import { tradingHoursError, tradingHoursFrom, hourlyLimit } from '../tradingHours';
+import { tradingHoursError, tradingHoursFrom, hourlyLimit, windowError } from '../tradingHours';
 import { normalizeLevel } from '../levelRules';
 import { NOT_PLACED_TAG, ORDER_MAY_BE_LIVE_TAG } from '../ipc/orderProtocol';
 import { wasFlashContractShown } from './priceFeed';
@@ -223,10 +223,11 @@ router.get('/order/trade-limit-status', requireAuth, async function (req: expres
         const buyer = await getUser(user ?? '');
         const hours = tradingHoursFrom(configService.getConfig().settings as any);
         const now = Date.now();
-        if (!user || !buyer || buyer.role === 'admin') { res.json({ hourlyLimitReached: false, maxTradesPerHour: hours.maxTradesPerHour }); return; }
+        if (!user || !buyer || buyer.role === 'admin') { res.json({ hourlyLimitReached: false, outsideWindow: false, maxTradesPerHour: hours.maxTradesPerHour }); return; }
         const { startedMs, waiting } = await tradesStartedToday(user);
         const h = hourlyLimit({ now, hours, startedMs, waiting });
-        res.json({ hourlyLimitReached: h.reached, maxTradesPerHour: hours.maxTradesPerHour, tradesThisHour: h.inHour, nextHourAt: h.nextHourAt, nextHour: h.nextHour, ...(h.error ? { message: h.error } : {}) });
+        const outside = windowError(now, hours);
+        res.json({ outsideWindow: !!outside, ...(outside ? { windowMessage: outside } : {}), hourlyLimitReached: h.reached, maxTradesPerHour: hours.maxTradesPerHour, tradesThisHour: h.inHour, nextHourAt: h.nextHourAt, nextHour: h.nextHour, ...(h.error ? { message: h.error } : {}) });
     } catch (e: any) {
         Log.log('[trade-limit-status]', e?.message ?? e);
         res.status(503).json({ error: 'The order service is not reachable' });

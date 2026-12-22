@@ -31,6 +31,15 @@ export default function TradingPage() {
   const [activeTab, setActiveTab] = useState('active');
   // One index stream for the header ticker and the chart above Flash Trade.
   const { quote: indexQuote, points: indexPoints } = useIndexQuote(index ?? 'NIFTY');
+  // Chart show/hide, remembered (storage can throw on some mobile browsers: then it lasts for this page only).
+  const [showChart, setShowChart] = useState(() => {
+    try { return localStorage.getItem('showChart') !== '0'; } catch { return true; }
+  });
+  const toggleChart = () => {
+    const next = !showChart;
+    setShowChart(next);
+    try { localStorage.setItem('showChart', next ? '1' : '0'); } catch { /* storage blocked */ }
+  };
   // The sticky header's height, so a phone held in landscape fits the chart in the screen below it.
   const headerRef = useRef<HTMLDivElement>(null);
   const [headerHeight, setHeaderHeight] = useState(0);
@@ -111,8 +120,17 @@ export default function TradingPage() {
           </Container>
         </div>
 
-        {/* Index live price (the NIFTY / SENSEX switch is overlaid on the chart) */}
-        <NiftyTicker index={index} quote={indexQuote} />
+        {/* NIFTY / SENSEX switch, chart show/hide and the live index price */}
+        <NiftyTicker
+          index={index}
+          quote={indexQuote}
+          onSelect={orderMode === 'locked' ? setIndex : undefined}
+          extra={
+            <Button size="sm" variant={showChart ? 'primary' : 'outline-secondary'} aria-pressed={showChart} className="ticker-switch" onClick={toggleChart}>
+              Chart
+            </Button>
+          }
+        />
       </div>
 
       {nearLimit && (
@@ -122,11 +140,13 @@ export default function TradingPage() {
       )}
 
       {/* Live index chart above Flash Trade: the full page width */}
-      <div className="index-chart-wrap" style={{ ['--sticky-header-h' as string]: `${headerHeight}px` }}>
-        <ChartBoundary>
-          <IndexChart index={index ?? 'NIFTY'} points={indexPoints} onSelect={orderMode === 'locked' ? setIndex : undefined} />
-        </ChartBoundary>
-      </div>
+      {showChart && (
+        <div className="index-chart-wrap" style={{ ['--sticky-header-h' as string]: `${headerHeight}px` }}>
+          <ChartBoundary>
+            <IndexChart index={index ?? 'NIFTY'} points={indexPoints} />
+          </ChartBoundary>
+        </div>
+      )}
 
       <Container className="py-4" style={{ maxWidth: 700 }}>
         {/* Order Entry */}

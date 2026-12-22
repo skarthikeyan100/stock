@@ -32,9 +32,14 @@ const istHourKey = (ms: number): number => Math.floor((ms + IST_OFFSET_MS) / 3_6
  */
 export function tradingHoursError(a: { now: number; hours: TradingHours; startedMs: number[]; waiting: number }): string | undefined {
     const { now, hours } = a;
+    return windowError(now, hours) ?? hourlyLimit(a).error;
+}
+
+/** The trading-window part of tradingHoursError alone: the refusal text when `now` is outside start-end, else undefined. */
+export function windowError(now: number, hours: TradingHours): string | undefined {
     const minute = istMinuteOfDay(now);
     if (minute < minutesOf(hours.start) || minute >= minutesOf(hours.end)) return `Trading is open from ${hours.start} to ${hours.end} IST only`;
-    return hourlyLimit(a).error;
+    return undefined;
 }
 
 /**

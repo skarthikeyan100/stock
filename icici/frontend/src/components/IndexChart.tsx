@@ -20,12 +20,11 @@ const signed = (n: number) => `${n >= 0 ? '▲ +' : '▼ '}${fmt(n)}`;
 const timeLabel = (t: number) => new Date(t).toLocaleTimeString('en-IN', { hour12: false, timeZone: 'Asia/Kolkata' });
 
 /**
- * The index's last 1 / 5 / 10 minutes as a tick line above Flash Trade, with the NIFTY / SENSEX switch, the window buttons and the move within the window
+ * The index's last 1 / 5 / 10 minutes as a tick line above Flash Trade, with the window buttons and the move within the window
  * overlaid. The window ends at the newest point (after the close: the session's last minutes). Plain canvas, redrawn on every point,
  * resize and theme switch.
  */
-// `onSelect`: given, the NIFTY / SENSEX switch is overlaid top-left on the chart (the top bar shows the live price and change).
-export default function IndexChart({ index, points, onSelect }: { index: PageIndex; points: IndexPoint[]; onSelect?: (index: PageIndex) => void }) {
+export default function IndexChart({ index, points }: { index: PageIndex; points: IndexPoint[] }) {
   const [win, setWin] = useState<ChartWindow>(savedWindow);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -129,17 +128,6 @@ export default function IndexChart({ index, points, onSelect }: { index: PageInd
   return (
     <div className="index-chart">
       <canvas ref={canvasRef} aria-label={`${label} price, last ${win / 60} minutes`} role="img" />
-      {onSelect && (
-        <div className="index-chart-ov index-chart-ov-left">
-          <ButtonGroup size="sm" aria-label="Index to trade">
-            {(['NIFTY', 'SENSEX'] as const).map((i) => (
-              <Button key={i} variant={i === index ? 'primary' : 'outline-secondary'} aria-pressed={i === index} className="ticker-switch" onClick={() => onSelect(i)}>
-                {i}
-              </Button>
-            ))}
-          </ButtonGroup>
-        </div>
-      )}
       <div className="index-chart-ov index-chart-ov-right">
         {move !== null && (
           <span className="index-chart-small index-chart-move">

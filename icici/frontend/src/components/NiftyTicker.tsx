@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Button, ButtonGroup } from 'react-bootstrap';
 import type { PageIndex } from '../context/useLockedOrders';
 import { useEventSource } from '../hooks/useEventSource';
@@ -8,8 +8,9 @@ import { parseIndexMessage, type NiftyQuote } from '../hooks/useIndexQuote';
 // `url` defaults to the authenticated stream; the logged-out demo page passes its anonymous copy. `feed` makes the demo page take the
 // recorded day replayed in the browser instead (no stream at all); `enabled` = false opens nothing (demo still choosing its source).
 // `index` / `onSelect`: the trading page shows NIFTY or SENSEX and switches between them here.
+// `extra`: more controls (the chart show/hide button) shown after the index switch.
 // `quote`: given (the trading page's useIndexQuote, shared with its chart), the ticker shows it and opens no stream of its own.
-export default function NiftyTicker({ url, feed = false, enabled = true, index = 'NIFTY', onSelect, quote: sharedQuote }: { url?: string; feed?: boolean; enabled?: boolean; index?: PageIndex; onSelect?: (index: PageIndex) => void; quote?: NiftyQuote | null }) {
+export default function NiftyTicker({ url, feed = false, enabled = true, index = 'NIFTY', onSelect, quote: sharedQuote, extra }: { url?: string; feed?: boolean; enabled?: boolean; index?: PageIndex; onSelect?: (index: PageIndex) => void; quote?: NiftyQuote | null; extra?: ReactNode }) {
   const shared = sharedQuote !== undefined;
   const streamUrl = url ?? (index === 'SENSEX' ? '/niftystream/sensex' : '/niftystream');
   // The quote carries its index: after a switch the old index's value is never shown under the new label.
@@ -54,8 +55,8 @@ export default function NiftyTicker({ url, feed = false, enabled = true, index =
   if (!quote) {
     return (
       <div className="nifty-ticker">
-        {switcher}
-        <span className="ticker-loading">{label} —</span>
+        {switcher}{extra}
+        <span className="ticker-loading">{switcher ? '' : `${label} `}—</span>
       </div>
     );
   }
@@ -80,7 +81,7 @@ export default function NiftyTicker({ url, feed = false, enabled = true, index =
 
   return (
     <div className="nifty-ticker">
-      {switcher || <span className="ticker-label">{label}</span>}
+      {switcher || <span className="ticker-label">{label}</span>}{extra}
       <span className={`ticker-ltp ${colorClass}`}>{ltp.toFixed(2)}</span>
       {hasChange && <span className={`ticker-change ${colorClass}`}>{arrow} {isUp ? '+' : ''}{change.toFixed(2)}</span>}
       {hasChange && <span className={`ticker-pct ${colorClass}`}>({isUp ? '+' : ''}{changePct}%)</span>}
