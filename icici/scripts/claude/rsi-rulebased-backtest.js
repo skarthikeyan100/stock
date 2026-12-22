@@ -10,12 +10,18 @@ const RealDate = Date;
 const { runDay } = require('./streaming-backtest');
 const settings = dist('prism/ConfigService').default.getConfig().settings;
 const minPremium = Number(settings.minPrice) || 1;
-const QTY = 65, UPPER = 60, LOWER = 40;
-const EXITS = [
-    { name: 'target 10, no stop, 60 min (RuleBased block)', target: 10, completeStop: 'none' },
-    { name: 'target 10, stop 20, 60 min (settings)', target: 10, completeStop: 20 },
-];
+// RSI_LEVELS "90/10", RSI_PERIODS "14", RSI_MODES "plain,mom", RSI_STOPS "20" change the run; the defaults are the 60/40 momentum run.
+// mom: above the upper level buys CE, below the lower PE (RSI_p_hi_lo_MOM). plain: the reverse (RSI_p_ob_os).
+const QTY = 65;
+const [UPPER, LOWER] = (process.env.RSI_LEVELS || '60/40').split('/').map(Number);
+const PERIODS = (process.env.RSI_PERIODS || '14,28').split(',').map(Number);
+const MODES = (process.env.RSI_MODES || 'mom').split(',');
+const STOPS = (process.env.RSI_STOPS || 'none,20').split(',');
+const indicator = (period, mode) => `RSI_${period}_${UPPER}_${LOWER}${mode === 'mom' ? '_MOM' : ''}`;
+const RULE_TEXT = MODES.map((m) => `${indicator(PERIODS[0], m)}: RSI &gt; ${UPPER} buys ${m === 'mom' ? 'CE' : 'PE'}, RSI &lt; ${LOWER} buys ${m === 'mom' ? 'PE' : 'CE'}`).join('. ');
+const EXITS = STOPS.map((x) => ({ name: `target 10, ${x === 'none' ? 'no stop' : `stop ${x}`}, 60 min`, target: 10, completeStop: x === 'none' ? 'none' : Number(x) }));
 const VARIANTS = [];
+for (const exit of EXITS) for (const mode of MODES) for (const period of PERIODS) for (const minutes of [1, 2, 3, 5]) VARIANTS.push({ exit, mode, period, minutes, name: `${indicator(period, mode)}, ${minutes} min` });
 const skipped = {}; // day -> signals with no recorded contract near the money
 let today = '';
 for (const exit of EXITS) for (const period of [14, 28]) for (const minutes of [1, 2, 3, 5]) VARIANTS.push({ exit, period, minutes, name: `RSI ${period}, ${minutes} min` });
@@ -30,7 +36,8 @@ const RUNS = VARIANTS.map((v, k) => ({
         strategy.isTimeInRange = () => { const d = new Date(), m = d.getHours() * 60 + d.getMinutes(); return m >= 600 && m < 900; };
         strategy.getIndicatorSignal = () => {
             const r = calcRSI(builder.closes(), v.period, UPPER, LOWER);
-            return !r ? null : r.value > UPPER ? 'UP' : r.value < LOWER ? 'DOWN' : 'NEUTRAL';
+            const [high, low] = v.mode === 'mom' ? ['UP', 'DOWN'] : ['DOWN', 'UP'];
+            return !r ? null : r.value > UPPER ? high : r.value < LOWER ? low : 'NEUTRAL';
         };
         let pending = null;
         const executeTrade = strategy.executeTrade.bind(strategy);
@@ -98,10 +105,10 @@ async function main() {
         const rows = results[k].flatMap((r) => { let c = 0; return r.trades.map((t) => { c += t.pnl; return `<tr><td>${r.day}</td><td>${t.tsym}</td><td>${ist(t.entryAt)}</td><td>${t.entry.toFixed(2)}</td><td>${ist(t.exitAt)}</td><td>${t.exit.toFixed(2)}</td><td>${t.qty}</td>${rs(t.pnl)}${rs(c)}<td>${WHY[t.why] || t.why}</td></tr>`; }); });
         return `<details><summary>${v.name}; ${v.exit.name}</summary>${table(['Day', 'Contract', 'Buy time', 'Buy', 'Sell time', 'Sell', 'Qty', 'P&L', 'Day running', 'Exit'], rows)}</details>`;
     }).join('');
-    fs.writeFileSync(OUT, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>RuleBased RSI 60/40 backtest</title><style>
+    fs.writeFileSync(OUT, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>RuleBased RSI ${UPPER}/${LOWER} backtest</title><style>
 body{font:14px system-ui,sans-serif;margin:24px;color:#1a1a1a}table{border-collapse:collapse;margin:8px 0 20px}th,td{border:1px solid #ccc;padding:4px 8px;text-align:right}th{background:#f2f2f2}td:first-child,th:first-child{text-align:left}.p{color:#0a7a2f}.n{color:#b3261e}.w{overflow-x:auto}summary{cursor:pointer;margin:8px 0;font-weight:600}</style></head><body>
-<h1>RuleBasedStrategy, RSI 60/40: ${days.length} backup days (${days[0].day} to ${days[days.length - 1].day})</h1>
-<p>RSI &gt; 60 buys CE, RSI &lt; 40 buys PE, at a candle close. Gross rupees, 1 lot (65): <b>no brokerage, taxes or slippage</b>. Each variant runs alone.</p>
+<h1>RuleBasedStrategy, RSI ${UPPER}/${LOWER}: ${days.length} backup days (${days[0].day} to ${days[days.length - 1].day})</h1>
+<p>${RULE_TEXT}. At a candle close. Gross rupees, 1 lot (65): <b>no brokerage, taxes or slippage</b>. Each variant runs alone.</p>
 <h2>Ranking by profitable days</h2>${ranking}<h2>P&L by day (- = no trade)</h2>${byDay}<h2>Trades</h2>${details}
 <h2>Rules used</h2><ul><li>Wilder RSI on today's candles only, aligned to 09:15. RSI 14 needs 15 candles, RSI 28 needs 29 (5 min: first signal about 11:40).</li>
 <li>Entries 10:00-15:00, one position at a time; while RSI stays beyond the level the strategy re-enters at the next candle close after an exit.</li>
