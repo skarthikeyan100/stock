@@ -514,8 +514,9 @@
 }
 @media (max-width: 576px) {
   .index-chart { height: 200px; }
-  /* Narrow screen: the window toggle and move sit under the price instead of beside it (the chart leaves room for both rows). */
-  .index-chart-ov-right { right: auto; left: 8px; top: 42px; }
+  /* Narrow screen: the index switch and the window buttons share the one row; the move (shown in the top bar's change) is dropped. */
+  .index-chart-ov-right { right: 8px; }
+  .index-chart-move { display: none; }
 }
 /* A phone held in landscape: the chart fills the screen below the sticky header. */
 @media (orientation: landscape) and (max-height: 500px) {

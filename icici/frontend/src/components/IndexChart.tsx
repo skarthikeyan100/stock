@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, ButtonGroup } from 'react-bootstrap';
 import type { PageIndex } from '../context/useLockedOrders';
-import type { IndexPoint, NiftyQuote } from '../hooks/useIndexQuote';
+import type { IndexPoint } from '../hooks/useIndexQuote';
 
 const WINDOWS = [60, 300, 600] as const; // seconds: 1m / 5m / 10m
 type ChartWindow = (typeof WINDOWS)[number];
 const STORAGE_KEY = 'chartWindow';
 
 function savedWindow(): ChartWindow {
-  const n = Number(localStorage.getItem(STORAGE_KEY));
+  let n = 0;
+  try { n = Number(localStorage.getItem(STORAGE_KEY)); } catch { /* storage blocked (some mobile browsers): the default window */ }
   return (WINDOWS as readonly number[]).includes(n) ? (n as ChartWindow) : 300;
 }
 
@@ -19,11 +20,12 @@ const signed = (n: number) => `${n >= 0 ? '▲ +' : '▼ '}${fmt(n)}`;
 const timeLabel = (t: number) => new Date(t).toLocaleTimeString('en-IN', { hour12: false, timeZone: 'Asia/Kolkata' });
 
 /**
- * The index's last 1 / 5 / 10 minutes as a tick line above Flash Trade, with the price, the day's change and the move within the window
+ * The index's last 1 / 5 / 10 minutes as a tick line above Flash Trade, with the NIFTY / SENSEX switch, the window buttons and the move within the window
  * overlaid. The window ends at the newest point (after the close: the session's last minutes). Plain canvas, redrawn on every point,
  * resize and theme switch.
  */
-export default function IndexChart({ index, quote, points }: { index: PageIndex; quote: NiftyQuote | null; points: IndexPoint[] }) {
+// `onSelect`: given, the NIFTY / SENSEX switch is overlaid top-left on the chart (the top bar shows the live price and change).
+export default function IndexChart({ index, points, onSelect }: { index: PageIndex; points: IndexPoint[]; onSelect?: (index: PageIndex) => void }) {
   const [win, setWin] = useState<ChartWindow>(savedWindow);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -31,17 +33,21 @@ export default function IndexChart({ index, quote, points }: { index: PageIndex;
 
   const chooseWindow = (w: ChartWindow) => {
     setWin(w);
-    localStorage.setItem(STORAGE_KEY, String(w));
+    try { localStorage.setItem(STORAGE_KEY, String(w)); } catch { /* storage blocked: the choice lasts for this page only */ }
   };
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ro = new ResizeObserver(() => setSize({ w: canvas.clientWidth, h: canvas.clientHeight }));
-    ro.observe(canvas);
+    const measure = () => setSize({ w: canvas.clientWidth, h: canvas.clientHeight });
+    measure();
+    // An old mobile browser without ResizeObserver still draws at the measured size (and redraws on a window resize).
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(canvas);
+    if (!ro) window.addEventListener('resize', measure);
     const mo = new MutationObserver(() => setThemeTick((n) => n + 1));
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-bs-theme'] });
-    return () => { ro.disconnect(); mo.disconnect(); };
+    return () => { ro?.disconnect(); window.removeEventListener('resize', measure); mo.disconnect(); };
   }, []);
 
   const last = points[points.length - 1];
@@ -76,7 +82,7 @@ export default function IndexChart({ index, quote, points }: { index: PageIndex;
     lo -= pad;
     hi += pad;
     const R = 64; // price axis
-    const T = window.matchMedia('(max-width: 576px)').matches ? 78 : 44; // room for the overlays (two rows on a narrow screen)
+    const T = 44; // room for the overlay row
     const B = 20; // time axis
     const X = (t: number) => ((t - t0) / (t1 - t0)) * (W - R);
     const Y = (v: number) => T + ((hi - v) / (hi - lo)) * (H - T - B);
@@ -117,24 +123,23 @@ export default function IndexChart({ index, quote, points }: { index: PageIndex;
   }, [shown, size, themeTick, t0, t1, move]);
 
   const label = index === 'SENSEX' ? 'SENSEX' : 'NIFTY 50';
-  const ltp = quote ? Number(quote.ltp) : last?.ltp;
-  const change = quote ? Number(quote.change) : NaN;
-  const pct = quote ? Number(quote.changePercent) : NaN;
-  const dayCls = change >= 0 ? 'ticker-up' : 'ticker-down';
-
   return (
     <div className="index-chart">
       <canvas ref={canvasRef} aria-label={`${label} price, last ${win / 60} minutes`} role="img" />
-      <div className="index-chart-ov index-chart-ov-left">
-        <span className="ticker-label">{label}</span>
-        {ltp !== undefined && Number.isFinite(ltp) && <span className={`index-chart-ltp ${Number.isFinite(change) ? dayCls : ''}`}>{fmt(ltp)}</span>}
-        {Number.isFinite(change) && (
-          <span className={`index-chart-small ${dayCls}`}>{signed(change)}{Number.isFinite(pct) && ` (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`}</span>
-        )}
-      </div>
+      {onSelect && (
+        <div className="index-chart-ov index-chart-ov-left">
+          <ButtonGroup size="sm" aria-label="Index to trade">
+            {(['NIFTY', 'SENSEX'] as const).map((i) => (
+              <Button key={i} variant={i === index ? 'primary' : 'outline-secondary'} aria-pressed={i === index} className="ticker-switch" onClick={() => onSelect(i)}>
+                {i}
+              </Button>
+            ))}
+          </ButtonGroup>
+        </div>
+      )}
       <div className="index-chart-ov index-chart-ov-right">
         {move !== null && (
-          <span className="index-chart-small">
+          <span className="index-chart-small index-chart-move">
             <span className="ticker-label">{win / 60}m</span>{' '}
             <span className={move >= 0 ? 'ticker-up' : 'ticker-down'}>{signed(move)}</span>
           </span>

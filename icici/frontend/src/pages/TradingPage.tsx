@@ -36,7 +36,10 @@ export default function TradingPage() {
   useEffect(() => {
     const el = headerRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setHeaderHeight(el.offsetHeight));
+    const measure = () => setHeaderHeight(el.offsetHeight);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return; // old mobile browser: the CSS fallback height applies
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -107,8 +110,8 @@ export default function TradingPage() {
           </Container>
         </div>
 
-        {/* Index live price, with the NIFTY / SENSEX switch (needs the server's SENSEX stream) */}
-        <NiftyTicker index={index} quote={indexQuote} onSelect={orderMode === 'locked' ? setIndex : undefined} />
+        {/* Index live price (the NIFTY / SENSEX switch is overlaid on the chart) */}
+        <NiftyTicker index={index} quote={indexQuote} />
       </div>
 
       {nearLimit && (
@@ -119,7 +122,7 @@ export default function TradingPage() {
 
       {/* Live index chart above Flash Trade: the full page width */}
       <div className="index-chart-wrap" style={{ ['--sticky-header-h' as string]: `${headerHeight}px` }}>
-        <IndexChart index={index ?? 'NIFTY'} quote={indexQuote} points={indexPoints} />
+        <IndexChart index={index ?? 'NIFTY'} points={indexPoints} onSelect={orderMode === 'locked' ? setIndex : undefined} />
       </div>
 
       <Container className="py-4" style={{ maxWidth: 700 }}>
@@ -135,7 +138,6 @@ export default function TradingPage() {
                 <strong>Market is closed.</strong> Orders can be placed only on trading days, Monday to Friday, 9:15 AM to 3:30 PM IST.
               </Alert>
             )}
-            <h6 className="text-muted mb-2">Place Order</h6>
             <OrderEntry part="flash" />
           </>
         )}

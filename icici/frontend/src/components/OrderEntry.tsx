@@ -41,6 +41,7 @@ function feedSymbols(name: string): ContractItem[] {
 export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'flash' | 'search' }) {
   const showFlash = part !== 'search';
   const showSearch = part !== 'flash';
+  const compactFlash = part === 'flash' && !demo;
   const { placeOrder, placeContractOrder, isOrderDisabled, placingOrder, totalPnL, orderError, clearError, locked, orderMode, index = 'NIFTY' } = useTrading();
   // Not yet known whether the server takes orders at the shown price: nothing is bought until it is.
   const buyDisabled = isOrderDisabled || orderMode === 'checking';
@@ -267,14 +268,15 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
     <div>
       {showFlash && (<>
       {/* Section A: Flash Trade */}
-      <fieldset style={{ border: '1px solid var(--bs-border-color)', borderRadius: 8, padding: '12px 16px', marginBottom: 16, position: 'relative' }}>
-        <legend
+      {/* On the trading page (part="flash") just the Up / Down row: no box, legend or heading. The demo keeps its boxed Flash Trade. */}
+      <fieldset style={compactFlash ? { border: 0, padding: 0, marginBottom: 8, position: 'relative', minHeight: hourLimit ? 64 : undefined } : { border: '1px solid var(--bs-border-color)', borderRadius: 8, padding: '12px 16px', marginBottom: 16, position: 'relative' }}>
+        {!compactFlash && <legend
           className="fw-bold text-muted d-inline-flex align-items-center"
           style={{ width: 'auto', float: 'none', padding: '0 6px', fontSize: '1rem', marginBottom: 8 }}
         >
           Flash Trade
           {demo && <DemoHelpTip text="One-click demo trade: Up buys the at-the-money NIFTY Call, Down buys the at-the-money Put. The position starts pending and fills once a live price is received - no real order is ever placed." />}
-        </legend>
+        </legend>}
         {hourLimit && (
           // Covers the whole Flash Trade box so Up / Down cannot be clicked (they are disabled as well).
           <div
