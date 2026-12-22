@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { matchSymbols, parsePoints, SYMBOL_SEARCH_MIN_CHARS } from './orderEntryShared';
 import { apiFetch } from '../utils/api';
 import { orderErrorText } from '../utils/orderErrorText';
+import { playNotifySound } from '../utils/notifySound';
 import DemoHelpTip from './DemoHelpTip';
 import FlashSettingsModal from './FlashSettingsModal';
 import { DEMO_MAX_LOSS, useDemoMode } from '../context/DemoTradingContext';
@@ -189,8 +190,10 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
   // covered by a panel and its Up / Down buttons are disabled. Re-read every 15 s, after each order finishes, and right when the next hour starts.
   // Admins are exempt (the server answers "not reached" for them); the demo has no limit.
   const [hourLimit, setHourLimit] = useState<{ message: string; nextHour: string } | null>(null);
+  // A chime when the server reports the limit lifted (reached -> free): not when the page opens free, nor when the panel goes for another reason (end of "use as").
+  const wasLimited = useRef(false);
   useEffect(() => {
-    if (demo || !showFlash || isAdmin) { setHourLimit(null); return; }
+    if (demo || !showFlash || isAdmin) { wasLimited.current = false; setHourLimit(null); return; }
     let cancelled = false;
     let hourTimer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
@@ -199,7 +202,10 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
         if (!res.ok || cancelled) return; // unknown: leave the panel as it was (the server still refuses an over-limit buy)
         const body = await res.json();
         if (cancelled) return;
-        setHourLimit(body?.hourlyLimitReached ? { message: String(body.message ?? 'Hourly trade limit reached'), nextHour: String(body.nextHour ?? '') } : null);
+        const reached = !!body?.hourlyLimitReached;
+        if (wasLimited.current && !reached) playNotifySound();
+        wasLimited.current = reached;
+        setHourLimit(reached ? { message: String(body.message ?? 'Hourly trade limit reached'), nextHour: String(body.nextHour ?? '') } : null);
         if (hourTimer) clearTimeout(hourTimer);
         const wait = Number(body?.nextHourAt) - Date.now();
         if (wait > 0 && wait < 3_700_000) hourTimer = setTimeout(load, wait + 1000);
