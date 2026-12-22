@@ -118,25 +118,18 @@ strategies:
     enabled: false
     brokers:
       - kite
-    quantity: 65
-    target: 10
-    completeStop: 10
     logEnabled: true
     snapshotTime: '10:00'
-    confirmTime: '10:30'
-    previousClose: 24219
-    minMovementPoints: 10
-  - type: GoodMorningSensexStrategy
-    enabled: false
-    brokers:
-      - kite
-    quantity: 200
-    target: 30
-    completeStop: 30
-    logEnabled: true
-    snapshotTime: '09:40'
-    confirmTime: '09:45'
-    minMovementPoints: 30
+    nifty:
+      quantity: 65
+      target: 10
+      completeStop: 10
+      minMovementPoints: 10
+    sensex:
+      quantity: 200
+      target: 30
+      completeStop: 30
+      minMovementPoints: 30
   - type: SupportResistanceStrategy
     enabled: false
     brokers:

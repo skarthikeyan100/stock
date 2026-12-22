@@ -72,7 +72,7 @@ const PERCENT_NON_NEGATIVE_FIELDS: string[] = ['marketProtectionPercent'];
 // Pairs in which the loss distance must be strictly less than the profit distance (checked on a POST /config change). The manual-order defaults
 // always; `target` / `completeStop` only on the strategy types listed: in settings and on the exit-rule strategies they take points, "N%" or
 // 'none' (strategy/exitRules.ts) and a stop wider than the target is a legitimate choice, as it is for the hedge strategies.
-const PAIRED_TYPES = ['GoodMorningStrategy', 'GoodMorningSensexStrategy', 'TargetReachStrategy', 'ButterflyStrategy', 'NiftyChangeStrategy', 'GapStrategy'];
+const PAIRED_TYPES = ['GoodMorningStrategy', 'TargetReachStrategy', 'ButterflyStrategy', 'NiftyChangeStrategy', 'GapStrategy'];
 
 function targetStopPairs(label: string): [string, string][] {
     const pairs: [string, string][] = [['manualTarget', 'manualCompleteStop']];
@@ -84,7 +84,7 @@ const HEDGE_TYPES = ['SimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStr
 // ContinuousStrategy family and BulkPcr: their old slDistance was the hedge / averaging trigger (now `stop`), not a full stop.
 const STOP_DISTANCE_TYPES = ['ContinuousStrategy', 'SupportResistanceStrategy', 'BulkPcrStrategy', 'BulkPcrAutoStartStrategy'];
 // Types whose target / stop / completeStop are plain option points: a "N%" would read as NaN and silently drop the exit.
-const POINTS_ONLY_TYPES = [...HEDGE_TYPES, 'AveragingStrategy', ...STOP_DISTANCE_TYPES, 'SentimentStrategy', 'GapStrategy', 'HourlyStrategy', 'GoodMorningStrategy', 'GoodMorningSensexStrategy', 'TargetReachStrategy', 'ButterflyStrategy'];
+const POINTS_ONLY_TYPES = [...HEDGE_TYPES, 'AveragingStrategy', ...STOP_DISTANCE_TYPES, 'SentimentStrategy', 'GapStrategy', 'HourlyStrategy', 'GoodMorningStrategy', 'TargetReachStrategy', 'ButterflyStrategy'];
 
 // Keys renamed to the target / stop / completeStop vocabulary: a file that still carries one is refused (it would be ignored, silently).
 function renamedKeyErrors(label: string, obj: Record<string, any>): string[] {
@@ -132,6 +132,14 @@ export function coerceMaxInvestment(v: unknown): unknown {
 export function validateNumericRanges(label: string, obj: Record<string, any>): string[] {
     const errors: string[] = [];
     if (!obj || typeof obj !== 'object') return errors;
+
+    // GoodMorning keeps its trade values per index: each sub-block gets the same checks as a flat block.
+    if (label === 'GoodMorningStrategy') {
+        for (const index of ['nifty', 'sensex']) {
+            if (!obj[index]) continue;
+            errors.push(...validateNumericRanges(label, obj[index]), ...validateTargetVsStopLoss(label, obj[index]));
+        }
+    }
 
     // settings.maxProfit: the global cap in rupees, ONE positive number for every broker (each strategy on each broker is judged separately).
     if (label === 'settings' && obj.maxProfit !== undefined && obj.maxProfit !== null) {

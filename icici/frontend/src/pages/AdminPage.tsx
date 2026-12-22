@@ -34,7 +34,6 @@ const STRATEGY_PNL_USER: Record<string, string> = {
   sentimentStrategy: 'SentimentStrategy',
   gapStrategy: 'GapStrategy',
   goodMorningStrategy: 'GoodMorningStrategy',
-  goodMorningSensexStrategy: 'GoodMorningSensexStrategy',
   supportResistanceStrategy: 'SupportResistanceStrategy',
   targetReachStrategy: 'TargetReachStrategy',
   bulkPcrStrategy: 'BulkPcrStrategy',
@@ -639,24 +638,16 @@ export default function AdminPage() {
     'gapStrategy.logEnabled': { description: "Write this strategy's own decision/trade log lines.", values: 'On/Off.' },
 
     'goodMorningStrategy.enabled': { description: 'Turn this strategy on/off.', values: 'On/Off.' },
-    'goodMorningStrategy.quantity': { description: 'Lot size used for the entry.', values: 'Integer, must match the instrument lot size.' },
-    'goodMorningStrategy.target': { description: 'Profit target, in points above entry, that closes the position.', values: 'Integer points.' },
-    'goodMorningStrategy.completeStop': { description: 'Loss, in points below entry, that force-closes the position.', values: 'Integer points.' },
-    'goodMorningStrategy.previousClose': { description: "Baseline NIFTY close price this strategy compares the snapshot-time price against. Auto-updated after each trade/skip cycle.", values: 'Integer, in NIFTY points.' },
-    'goodMorningStrategy.snapshotTime': { description: 'Time of day the strategy records its reference NIFTY price.', values: "'HH:mm' 24h format, e.g. '10:00'." },
-    'goodMorningStrategy.confirmTime': { description: 'Time of day the strategy checks whether the move from the snapshot price has held, and enters if so.', values: "'HH:mm' 24h format, e.g. '10:30'." },
-    'goodMorningStrategy.minMovementPoints': { description: 'Minimum NIFTY movement between snapshot and confirm time required to enter.', values: 'Integer points.' },
+    'goodMorningStrategy.snapshotTime': { description: 'The minute at which each index is compared with its previous close and bought. Once per index per day.', values: "'HH:mm' 24h format, e.g. '10:00'." },
     'goodMorningStrategy.logEnabled': { description: "Write this strategy's own decision/trade log lines.", values: 'On/Off.' },
-
-    'goodMorningSensexStrategy.enabled': { description: 'Turn this strategy on/off.', values: 'On/Off.' },
-    'goodMorningSensexStrategy.quantity': { description: 'Lot size used for the entry.', values: 'Integer, must match the instrument lot size.' },
-    'goodMorningSensexStrategy.target': { description: 'Profit target, in points above entry, that closes the position.', values: 'Integer points.' },
-    'goodMorningSensexStrategy.completeStop': { description: 'Loss, in points below entry, that force-closes the position.', values: 'Integer points.' },
-    'goodMorningSensexStrategy.previousClose': { description: 'Baseline SENSEX close price this strategy compares the snapshot-time price against. Auto-updated after each trade/skip cycle.', values: 'Integer, in SENSEX points.' },
-    'goodMorningSensexStrategy.snapshotTime': { description: 'Time of day the strategy records its reference SENSEX price.', values: "'HH:mm' 24h format, e.g. '09:40'." },
-    'goodMorningSensexStrategy.confirmTime': { description: 'Time of day the strategy checks whether the move from the snapshot price has held, and enters if so.', values: "'HH:mm' 24h format, e.g. '09:45'." },
-    'goodMorningSensexStrategy.minMovementPoints': { description: 'Minimum SENSEX movement between snapshot and confirm time required to enter.', values: 'Integer points.' },
-    'goodMorningSensexStrategy.logEnabled': { description: "Write this strategy's own decision/trade log lines.", values: 'On/Off.' },
+    'goodMorningStrategy.nifty.quantity': { description: 'NIFTY quantity bought.', values: 'Integer, a multiple of the lot size.' },
+    'goodMorningStrategy.nifty.target': { description: 'NIFTY option profit target, in points above entry.', values: 'Integer points.' },
+    'goodMorningStrategy.nifty.completeStop': { description: 'NIFTY option stop, in points below entry.', values: 'Integer points.' },
+    'goodMorningStrategy.nifty.minMovementPoints': { description: 'NIFTY must be at least this far from its previous close to trade.', values: 'Integer points.' },
+    'goodMorningStrategy.sensex.quantity': { description: 'SENSEX quantity bought.', values: 'Integer, a multiple of the lot size.' },
+    'goodMorningStrategy.sensex.target': { description: 'SENSEX option profit target, in points above entry.', values: 'Integer points.' },
+    'goodMorningStrategy.sensex.completeStop': { description: 'SENSEX option stop, in points below entry.', values: 'Integer points.' },
+    'goodMorningStrategy.sensex.minMovementPoints': { description: 'SENSEX must be at least this far from its previous close to trade.', values: 'Integer points.' },
 
     'supportResistanceStrategy.enabled': { description: 'Turn this strategy on/off. Entries fire off the dynamic support/resistance breach detector (see the srHypothesis section above), not a fixed NIFTY level.', values: 'On/Off.' },
     'supportResistanceStrategy.quantity': { description: 'Lot size of the root entry.', values: 'Integer, must match the instrument lot size.' },
@@ -1288,34 +1279,22 @@ export default function AdminPage() {
                       title: 'Good Morning Strategy',
                       renderFields: () => (
                         <>
+                          {renderConfigField('Time', ['goodMorningStrategy', 'snapshotTime'], config.goodMorningStrategy?.snapshotTime, 'text')}
+                          <h6>NIFTY</h6>
                           <Row>
-                            <Col md={6}>{renderConfigField('Quantity', ['goodMorningStrategy', 'quantity'], config.goodMorningStrategy?.quantity)}</Col>
-                            <Col md={6}>{renderConfigField('Target', ['goodMorningStrategy', 'target'], config.goodMorningStrategy?.target)}</Col>
-                            <Col md={6}>{renderConfigField('Complete Stop', ['goodMorningStrategy', 'completeStop'], config.goodMorningStrategy?.completeStop)}</Col>
-                            <Col md={6}>{renderConfigField('Previous Close', ['goodMorningStrategy', 'previousClose'], config.goodMorningStrategy?.previousClose)}</Col>
-                            <Col md={6}>{renderConfigField('Snapshot Time', ['goodMorningStrategy', 'snapshotTime'], config.goodMorningStrategy?.snapshotTime, 'text')}</Col>
-                            <Col md={6}>{renderConfigField('Confirm Time', ['goodMorningStrategy', 'confirmTime'], config.goodMorningStrategy?.confirmTime, 'text')}</Col>
-                            <Col md={6}>{renderConfigField('Min Movement Points', ['goodMorningStrategy', 'minMovementPoints'], config.goodMorningStrategy?.minMovementPoints)}</Col>
+                            <Col md={6}>{renderConfigField('Quantity', ['goodMorningStrategy', 'nifty', 'quantity'], config.goodMorningStrategy?.nifty?.quantity)}</Col>
+                            <Col md={6}>{renderConfigField('Target', ['goodMorningStrategy', 'nifty', 'target'], config.goodMorningStrategy?.nifty?.target)}</Col>
+                            <Col md={6}>{renderConfigField('Complete Stop', ['goodMorningStrategy', 'nifty', 'completeStop'], config.goodMorningStrategy?.nifty?.completeStop)}</Col>
+                            <Col md={6}>{renderConfigField('Min Movement Points', ['goodMorningStrategy', 'nifty', 'minMovementPoints'], config.goodMorningStrategy?.nifty?.minMovementPoints)}</Col>
+                          </Row>
+                          <h6>SENSEX</h6>
+                          <Row>
+                            <Col md={6}>{renderConfigField('Quantity', ['goodMorningStrategy', 'sensex', 'quantity'], config.goodMorningStrategy?.sensex?.quantity)}</Col>
+                            <Col md={6}>{renderConfigField('Target', ['goodMorningStrategy', 'sensex', 'target'], config.goodMorningStrategy?.sensex?.target)}</Col>
+                            <Col md={6}>{renderConfigField('Complete Stop', ['goodMorningStrategy', 'sensex', 'completeStop'], config.goodMorningStrategy?.sensex?.completeStop)}</Col>
+                            <Col md={6}>{renderConfigField('Min Movement Points', ['goodMorningStrategy', 'sensex', 'minMovementPoints'], config.goodMorningStrategy?.sensex?.minMovementPoints)}</Col>
                           </Row>
                           {renderConfigField('Log Enabled', ['goodMorningStrategy', 'logEnabled'], config.goodMorningStrategy?.logEnabled, 'boolean')}
-                        </>
-                      ),
-                    },
-                    {
-                      configKey: 'goodMorningSensexStrategy',
-                      title: 'Good Morning Sensex Strategy',
-                      renderFields: () => (
-                        <>
-                          <Row>
-                            <Col md={6}>{renderConfigField('Quantity', ['goodMorningSensexStrategy', 'quantity'], config.goodMorningSensexStrategy?.quantity)}</Col>
-                            <Col md={6}>{renderConfigField('Target', ['goodMorningSensexStrategy', 'target'], config.goodMorningSensexStrategy?.target)}</Col>
-                            <Col md={6}>{renderConfigField('Complete Stop', ['goodMorningSensexStrategy', 'completeStop'], config.goodMorningSensexStrategy?.completeStop)}</Col>
-                            <Col md={6}>{renderConfigField('Previous Close', ['goodMorningSensexStrategy', 'previousClose'], config.goodMorningSensexStrategy?.previousClose)}</Col>
-                            <Col md={6}>{renderConfigField('Snapshot Time', ['goodMorningSensexStrategy', 'snapshotTime'], config.goodMorningSensexStrategy?.snapshotTime, 'text')}</Col>
-                            <Col md={6}>{renderConfigField('Confirm Time', ['goodMorningSensexStrategy', 'confirmTime'], config.goodMorningSensexStrategy?.confirmTime, 'text')}</Col>
-                            <Col md={6}>{renderConfigField('Min Movement Points', ['goodMorningSensexStrategy', 'minMovementPoints'], config.goodMorningSensexStrategy?.minMovementPoints)}</Col>
-                          </Row>
-                          {renderConfigField('Log Enabled', ['goodMorningSensexStrategy', 'logEnabled'], config.goodMorningSensexStrategy?.logEnabled, 'boolean')}
                         </>
                       ),
                     },

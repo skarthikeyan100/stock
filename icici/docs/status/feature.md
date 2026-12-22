@@ -110,7 +110,7 @@ Basis: `docs/guides/strategies.md`, `docs/architecture/Architecture.md`, `docs/a
 - **ExperimentalScaledStrategy**: removed 2026-12-09 (identical to ScaledHedged after the continuous-strategy alignment).
 - **SupportResistanceStrategy**: S/R breach (held-duration filter) via LegManager, shared max-profit latch; detector tuning read from the top-level `srHypothesis` config block
 - **HourlyStrategy**: hourly S/R breakout confirmed on 10-min candle, entry next candle open, resting target + invalidation stop, multi-broker
-- **GoodMorningStrategy / GoodMorningSensexStrategy**: 09:15 vs previous close, 09:20 confirm, retry with persisted time shift, GTT bracket exit, self-rearm (NIFTY)
+- **GoodMorningStrategy**: NIFTY and SENSEX, 10:00 vs the feed's previous close, once per index per day (Mongo), target/stop bracket exit
 - **TargetReachStrategy**: watches one contract, enters when its LTP crosses a price
 - **RateOfChangeStrategy**: velocity/acceleration on NIFTY ticks, timeout exit
 - **GapStrategy**: 09:10–09:25 gap vs previous close, PCR alignment, reversal mode, timeout exit, cover-order keys

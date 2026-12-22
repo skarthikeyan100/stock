@@ -16,7 +16,7 @@ nothing until that has succeeded (retried; `strategiesProcess.reconcileReenabled
 **Armable today** (a `config.yml` block exists; all `enabled: false` unless the
 operator turns one on): `SentimentStrategy`, `ContinuousStrategy` (three
 instances, one per broker), `GapStrategy`,
-`RuleBasedStrategy`, `GoodMorningStrategy`, `GoodMorningSensexStrategy`,
+`RuleBasedStrategy`, `GoodMorningStrategy`,
 `SupportResistanceStrategy`, `HourlyStrategy`, `TargetReachStrategy`,
 `BulkPcrStrategy` (NIFTY and SENSEX), `BulkPcrAutoStartStrategy` (arms
 `BulkPcrStrategy` on a schedule by writing `enabled: true` into `config.yml`),
@@ -555,44 +555,14 @@ gotcha).
 `marketSentiment`. Detector tuning lives separately under `srHypothesis:`.
 
 ### GoodMorningStrategy (`GoodMorningStrategy.ts`)
-**Entry**: two-stage same-day window. At `snapshotTime` (default 09:15),
-records direction of `NIFTY ltp - config.previousClose` if it exceeds
-`minMovementPoints` (`computeDirection`, `:147`). At `confirmTime` (default
-09:20), re-checks the same direction test against the snapshot price; if the
-trend didn't hold, `retryOrGiveUp` (`:92`) pushes both times out by 30
-minutes (persisted into `config.yml`, capped at 14:45) rather than giving up
-for the day. A late (re)start skips the day entirely if either time window
-was already missed by more than 2 minutes (`LATE_WINDOW_MINUTES`) — prevents
-a stale price firing instantly on restart.
-**Sizing**: fixed `quantity` config key.
-**Exit**: `OrderClient.buyIndex()` is called with `target`/
-`completeStop` from config directly (`executeTrade`, `:218`) — this places
-a broker-side two-leg **GTT bracket** at entry (`kiteExecutor.ts`'s
-buy→fill→GTT sequence) or, per-user, gets routed to in-app `exitMonitor.ts`
-polling if that user has `useGTT=false`. No stop-loss/target logic lives in
-the strategy itself.
-**Self-rearm**: on a GTT-closed trade, `updateTrade` → `rearmAfterClose`
-(`:124`) opens a fresh same-day window (new `previousClose` = the exit
-price) rather than waiting for tomorrow — capped at the same 14:45 limit.
-**Broker**: Kite-specific (order path goes through `kiteExecutor.ts`
-directly via `OrderClient.buyIndex`, not broker-agnostic).
-**Config keys**: `enabled`, `quantity`, `target`, `completeStop`,
-`logEnabled`, `snapshotTime`, `confirmTime`, `previousClose`,
-`minMovementPoints`.
-
-### GoodMorningSensexStrategy (`GoodMorningSensexStrategy.ts`)
-Exact SENSEX/BFO sibling of `GoodMorningStrategy` — same two-stage
-snapshot/confirm logic, driven off `processSensexQuote` instead of
-`processNiftyQuote`, no self-rearm-after-close (`updateTrade` is a no-op,
-`:60`), separate config block/type because `ConfigService` keys one config
-block per strategy `type`. Trades ~3x NIFTY's point scale (20-share lot,
-default `minMovementPoints: 30` vs NIFTY's 10).
-**Exit**: same as `GoodMorningStrategy` — GTT bracket via
-`OrderClient.buyIndex`.
-**Config keys**: `enabled`, `quantity`, `target`, `completeStop`,
-`logEnabled`, `snapshotTime`, `confirmTime`, `minMovementPoints` (no
-`previousClose` key in the current config.yml block — must be set for the
-snapshot to fire, else it skips for the day, `:147-152`).
+**Entry**: NIFTY and SENSEX, one decision per index per day. On the first tick of the `snapshotTime` minute (10:00) the
+index is compared with `quote.prevClose`; a move of at least `minMovementPoints` buys a CE (up) or PE (down). No confirm
+step, no retry. A tick outside that minute never trades.
+**Once a day**: claimed in Mongo `goodMorningState` before the order, so restart, reset and re-enable do not repeat it.
+A failed buy is not retried. No trade if Mongo cannot record the claim.
+**Exit**: `OrderClient.buyIndex()` with `target` / `completeStop` (Kite GTT, ANT bracket, or in-app `exitMonitor`).
+**Config keys**: `enabled`, `brokers`, `logEnabled`, `snapshotTime`, and `nifty` / `sensex` blocks each with `quantity`,
+`target`, `completeStop`, `minMovementPoints`.
 
 ### TargetReachStrategy (`TargetReachStrategy.ts`)
 **Entry**: not NIFTY-move-driven like the others — told exactly which
