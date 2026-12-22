@@ -25,6 +25,25 @@ const SIGNALS = {
         if (state.inPosition) return (state.inPosition === 'LONG' ? down : up) ? sig('TIGHTEN_OR_EXIT', 0, 'opposite cross') : sig('HOLD', 0, 'hold');
         return up ? sig('ENTER_LONG', 0, 'cross up') : down ? sig('ENTER_SHORT', 0, 'cross down') : sig('NO_TRADE', 0, 'no cross');
     },
+    // Both agree: 9 EMA above the 21 EMA AND the slow (50) EMA's normSlope >= minNormSlope (mirrored for short). Enter on the candle where they
+    // first agree, exit when either stops agreeing (9 EMA back across the 21, or the slope inside minNormSlope * decelRatio).
+    both: (candles, series, state, cfg) => {
+        const i = candles.length - 1, t = cfg.minNormSlope;
+        const mid = dist('lib/emaCrossover').buildSeries(candles, { ...cfg, slowEmaPeriod: 21 }).emaSlow;
+        const dirAt = (k) => {
+            const slope = slopeAt(series, k, cfg);
+            return series.emaFast[k] > mid[k] && slope >= t ? 1 : series.emaFast[k] < mid[k] && slope <= -t ? -1 : 0;
+        };
+        const slope = slopeAt(series, i, cfg);
+        if (state.inPosition) {
+            const long = state.inPosition === 'LONG';
+            const gone = long ? series.emaFast[i] < mid[i] || slope < t * cfg.decelRatio : series.emaFast[i] > mid[i] || slope > -t * cfg.decelRatio;
+            return gone ? sig('TIGHTEN_OR_EXIT', slope, 'no longer agree') : sig('HOLD', slope, 'hold');
+        }
+        const now = dirAt(i), prev = dirAt(i - 1);
+        if (now === 0 || now === prev) return sig('NO_TRADE', slope, 'no new agreement');
+        return sig(now > 0 ? 'ENTER_LONG' : 'ENTER_SHORT', slope, 'both agree');
+    },
     // normSlope only: enter when it moves through +-minNormSlope, exit when it falls back inside minNormSlope * decelRatio.
     slope: (candles, series, state, cfg) => {
         const i = candles.length - 1, now = slopeAt(series, i, cfg), prev = slopeAt(series, i - 1, cfg), t = cfg.minNormSlope;
@@ -42,6 +61,7 @@ const VARIANTS = [];
 for (const [kind, name, periods, sizes, extra] of [
     ['cross', '9/21 EMA cross', '9/21', [1, 3, 5], { fastEmaPeriod: 9, slowEmaPeriod: 21 }],
     ['slope', 'normSlope 0.05 (50 EMA)', '50', [1, 2, 3], { slowEmaPeriod: 50, minNormSlope: 0.05 }],
+    ['both', '9/21 cross + normSlope 0.05 (50 EMA)', '', [3], { fastEmaPeriod: 9, slowEmaPeriod: 50, minNormSlope: 0.05 }],
 ]) for (const minutes of sizes) VARIANTS.push({ kind, minutes, extra, name: `${name}, ${minutes} min` });
 
 // EMA_TARGET / EMA_STOP (option points) override settings.target / completeStop; EMA_ONLY ("9/21 EMA cross, 3 min;...") picks variants.
@@ -73,7 +93,7 @@ const RUNS = VARIANTS.map((variant, k) => ({
 const ist = (t) => new RealDate(t + 19800000).toISOString().slice(11, 19);
 const rs = (v) => `<td class="${v > 0 ? 'p' : v < 0 ? 'n' : ''}">${Math.round(v).toLocaleString('en-IN')}</td>`;
 // Signal exits carry the signal's reason followed by the candle, e.g. "opposite cross (10:35-10:40)".
-const kindOf = (why) => (why === 'target' || why === 'stop loss' ? why : /^(opposite cross|slope faded)/.test(why) ? 'signal' : 'other');
+const kindOf = (why) => (why === 'target' || why === 'stop loss' ? why : /^(opposite cross|slope faded|no longer agree)/.test(why) ? 'signal' : 'other');
 const sum = (a) => a.reduce((s, x) => s + x.pnl, 0);
 const table = (head, rows) => `<div class="w"><table><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr>${rows.join('')}</table></div>`;
 
@@ -118,7 +138,8 @@ body{font:14px system-ui,sans-serif;margin:24px;color:#1a1a1a}table{border-colla
 <h2>Rules used</h2><ul>
 <li><b>9/21 EMA cross:</b> buy ATM CE on a fresh cross up, ATM PE on a cross down, no slope filter; signal exit on the opposite cross. Needs 24 candles of today (first signal 1 min 09:39, 3 min 10:27, 5 min 11:15).</li>
 <li><b>normSlope 0.05:</b> (50 EMA now - 50 EMA 3 candles ago) / ATR(14). Buy CE when it moves up through +0.05, PE when it moves down through -0.05; signal exit when it falls back inside 0.025. Needs 53 candles of today (1 min 10:08, 2 min 11:01, 3 min 11:54).</li>
-<li>Both: target +${TARGET}, stop -${STOP} option points, no entry before ${START} or from 15:00, one position at a time, today's candles only. No day max profit or max loss.</li>
+<li><b>Both agree:</b> buy when the 9/21 direction and the 50 EMA normSlope (0.05) first point the same way; signal exit when either stops agreeing. Needs 53 candles of today.</li>
+<li>All: target +${TARGET}, stop -${STOP} option points, no entry before ${START} or from 15:00, one position at a time, today's candles only. No day max profit or max loss.</li>
 <li>Fills: limit buy at the last price, filled on a later tick at or below it (5 minute entry timeout); target fills at its limit; other exits at the last price.</li></ul></body></html>`);
     console.log('wrote ' + OUT);
     process.exit(0);
