@@ -34,10 +34,20 @@ export function tradingHoursError(a: { now: number; hours: TradingHours; started
     const { now, hours } = a;
     const minute = istMinuteOfDay(now);
     if (minute < minutesOf(hours.start) || minute >= minutesOf(hours.end)) return `Trading is open from ${hours.start} to ${hours.end} IST only`;
+    return hourlyLimit(a).error;
+}
+
+/**
+ * The per-hour part of tradingHoursError alone (the trading window is not checked): the trades started this IST clock hour, whether that reaches
+ * settings.maxTradesPerHour, and when the next hour starts. The Flash Trade panel reads it (GET /order/trade-limit-status) to block its buttons.
+ */
+export function hourlyLimit(a: { now: number; hours: TradingHours; startedMs: number[]; waiting: number }): { reached: boolean; inHour: number; nextHourAt: number; nextHour: string; error?: string } {
+    const { now, hours } = a;
     const thisHour = istHourKey(now);
     const inHour = a.startedMs.filter((ms) => istHourKey(ms) === thisHour).length + a.waiting;
-    if (inHour >= hours.maxTradesPerHour) {
-        return `Trade limit reached: at most ${hours.maxTradesPerHour} trade${hours.maxTradesPerHour === 1 ? '' : 's'} per hour (${inHour} already this hour). Next hour starts at ${String((Math.floor(minute / 60) + 1) % 24).padStart(2, '0')}:00 IST`;
-    }
-    return undefined;
+    const nextHourAt = (thisHour + 1) * 3_600_000 - IST_OFFSET_MS;
+    const nextHour = `${String((Math.floor(istMinuteOfDay(now) / 60) + 1) % 24).padStart(2, '0')}:00`;
+    if (inHour < hours.maxTradesPerHour) return { reached: false, inHour, nextHourAt, nextHour };
+    const error = `Trade limit reached: at most ${hours.maxTradesPerHour} trade${hours.maxTradesPerHour === 1 ? '' : 's'} per hour (${inHour} already this hour). Next hour starts at ${nextHour} IST`;
+    return { reached: true, inHour, nextHourAt, nextHour, error };
 }

@@ -16,7 +16,7 @@ import { isOpenedToday, openedFilterOf } from '../util/openedToday';
 import { effectiveLimits } from '../levelLimits';
 import { closedTradeRows } from '../util/closedTradeRows';
 import { gateBuy, gateSetTarget } from '../levelGate';
-import { tradingHoursError, tradingHoursFrom } from '../tradingHours';
+import { tradingHoursError, tradingHoursFrom, hourlyLimit } from '../tradingHours';
 import { normalizeLevel } from '../levelRules';
 import { NOT_PLACED_TAG, ORDER_MAY_BE_LIVE_TAG } from '../ipc/orderProtocol';
 import { wasFlashContractShown } from './priceFeed';
@@ -195,6 +195,44 @@ router.get('/order/locked-capability', requireAuth, async function (_req, res) {
     }
 });
 
+// The trades `user` started today (one per broker / token / entry time: a position closed in several pieces counts once) and the buys that will start
+// one once they fill: a resting limit buy of a contract not already open, and a buy still waiting for its fill. The buy-locked trade limits and the
+// Flash Trade panel's hourly-limit status (GET /order/trade-limit-status) count the same way.
+async function tradesStartedToday(user: string): Promise<{ started: Set<string>; startedMs: number[]; waiting: number }> {
+    const { trades, closedTrades } = await orderClient.stats(user);
+    const started = new Set<string>();
+    const openContracts = new Set<string>();
+    for (const t of [...trades, ...closedTrades]) {
+        if (t.user === user && isOpenedToday(t.entryTime)) started.add(`${t.broker}|${t.token}|${new Date(t.entryTime).getTime()}`);
+    }
+    for (const t of trades) if (t.user === user) openContracts.add(`${t.broker}|${t.token}`);
+    // A resting buy that has not filled yet will be a trade of today once it does (one per contract; adding to an open one is not new).
+    const resting = new Set<string>();
+    for (const o of (await orderClient.userOrderState()).pending) {
+        if (o.userId === user && o.action === 'Buy' && !openContracts.has(`${o.broker}|${o.token}`)) resting.add(`${o.broker}|${o.token}`);
+    }
+    const waiting = resting.size + (buysWaiting.get(user)?.size ?? 0); // resting limit buys and market buys still waiting for their fill
+    return { started, startedMs: [...started].map((k) => Number(k.split('|').pop())), waiting };
+}
+
+// Whether the user's trades this IST clock hour have reached settings.maxTradesPerHour (the per-hour rule buy-locked enforces). The Flash Trade panel
+// polls it and covers its Up / Down buttons while `reached` is true. Admins are exempt from the rule, so for them it is never reached.
+router.get('/order/trade-limit-status', requireAuth, async function (req: express.Request, res) {
+    try {
+        const user = resolveUser(req);
+        const buyer = await getUser(user ?? '');
+        const hours = tradingHoursFrom(configService.getConfig().settings as any);
+        const now = Date.now();
+        if (!user || !buyer || buyer.role === 'admin') { res.json({ hourlyLimitReached: false, maxTradesPerHour: hours.maxTradesPerHour }); return; }
+        const { startedMs, waiting } = await tradesStartedToday(user);
+        const h = hourlyLimit({ now, hours, startedMs, waiting });
+        res.json({ hourlyLimitReached: h.reached, maxTradesPerHour: hours.maxTradesPerHour, tradesThisHour: h.inHour, nextHourAt: h.nextHourAt, nextHour: h.nextHour, ...(h.error ? { message: h.error } : {}) });
+    } catch (e: any) {
+        Log.log('[trade-limit-status]', e?.message ?? e);
+        res.status(503).json({ error: 'The order service is not reachable' });
+    }
+});
+
 // One buy at a time per user from the check of the daily trade limit to the placed order, so two clicks cannot both pass it.
 const buyChains = new Map<string, Promise<unknown>>();
 function oneAtATime<T>(user: string, fn: () => Promise<T>): Promise<T> {
@@ -234,20 +272,8 @@ router.post('/order/buy-locked', requireAuth, requireCsrfHeader, async function 
         }
         await oneAtATime(user, async () => {
             if (buyer && buyer.role !== 'admin') {
-                const { trades, closedTrades } = await orderClient.stats(user);
-                const started = new Set<string>();
-                const openContracts = new Set<string>();
-                for (const t of [...trades, ...closedTrades]) {
-                    if (t.user === user && isOpenedToday(t.entryTime)) started.add(`${t.broker}|${t.token}|${new Date(t.entryTime).getTime()}`);
-                }
-                for (const t of trades) if (t.user === user) openContracts.add(`${t.broker}|${t.token}`);
-                // A resting buy that has not filled yet will be a trade of today once it does (one per contract; adding to an open one is not new).
-                const resting = new Set<string>();
-                for (const o of (await orderClient.userOrderState()).pending) {
-                    if (o.userId === user && o.action === 'Buy' && !openContracts.has(`${o.broker}|${o.token}`)) resting.add(`${o.broker}|${o.token}`);
-                }
-                const waiting = resting.size + (buysWaiting.get(user)?.size ?? 0); // resting limit buys and market buys still waiting for their fill
-                const hoursError = tradingHoursError({ now: Date.now(), hours: tradingHoursFrom(settings), startedMs: [...started].map((k) => Number(k.split('|').pop())), waiting });
+                const { started, startedMs, waiting } = await tradesStartedToday(user);
+                const hoursError = tradingHoursError({ now: Date.now(), hours: tradingHoursFrom(settings), startedMs, waiting });
                 if (hoursError) { res.status(403).json({ error: hoursError }); return; }
                 if (started.size + waiting >= maxTradesFor(buyer)) {
                     res.status(403).json({ error: `Trade limit reached: at most ${maxTradesFor(buyer)} trades a day (${started.size} today${waiting ? `, ${waiting} waiting to fill` : ''})` });

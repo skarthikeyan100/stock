@@ -185,6 +185,33 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
     setShowDropdown(false);
   };
 
+  // Hourly trade limit (settings.maxTradesPerHour, enforced by the server on every buy): while this hour's trades have reached it, Flash Trade is
+  // covered by a panel and its Up / Down buttons are disabled. Re-read every 15 s, after each order finishes, and right when the next hour starts.
+  // Admins are exempt (the server answers "not reached" for them); the demo has no limit.
+  const [hourLimit, setHourLimit] = useState<{ message: string; nextHour: string } | null>(null);
+  useEffect(() => {
+    if (demo || !showFlash || isAdmin) { setHourLimit(null); return; }
+    let cancelled = false;
+    let hourTimer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      try {
+        const res = await apiFetch('/order/trade-limit-status');
+        if (!res.ok || cancelled) return; // unknown: leave the panel as it was (the server still refuses an over-limit buy)
+        const body = await res.json();
+        if (cancelled) return;
+        setHourLimit(body?.hourlyLimitReached ? { message: String(body.message ?? 'Hourly trade limit reached'), nextHour: String(body.nextHour ?? '') } : null);
+        if (hourTimer) clearTimeout(hourTimer);
+        const wait = Number(body?.nextHourAt) - Date.now();
+        if (wait > 0 && wait < 3_700_000) hourTimer = setTimeout(load, wait + 1000);
+      } catch {
+        // network error: keep the current state, the next poll retries
+      }
+    };
+    void load();
+    const timer = setInterval(load, 15_000);
+    return () => { cancelled = true; clearInterval(timer); if (hourTimer) clearTimeout(hourTimer); };
+  }, [demo, showFlash, isAdmin, placingOrder]);
+
   // The price on the Buy button for the picked contract: what a click sends as the limit.
   const shownContract = locked && selectedSymbol && locked.searchQuote?.contract === selectedSymbol.value ? locked.searchQuote : null;
 
@@ -218,10 +245,10 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
     return (
       <Button
         variant={right === 'call' ? 'success' : 'danger'}
-        disabled={buyDisabled || (!!locked && !shown)}
+        disabled={buyDisabled || !!hourLimit || (!!locked && !shown)}
         title={shown ? `Limit buy ${shown.tradingSymbol} at ₹${shown.price.toFixed(2)}` : undefined}
         style={locked ? { minWidth: 150 } : undefined}
-        onClick={() => { if (!locked) void handleTrendBuy(right); else if (shown) void locked.buyFlash(right, shown); }}
+        onClick={() => { if (hourLimit) return; if (!locked) void handleTrendBuy(right); else if (shown) void locked.buyFlash(right, shown); }}
       >
         {placingOrder ? <Spinner animation="border" size="sm" /> : <span className="fw-bold">{label}</span>}
       </Button>
@@ -234,7 +261,7 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
     <div>
       {showFlash && (<>
       {/* Section A: Flash Trade */}
-      <fieldset style={{ border: '1px solid var(--bs-border-color)', borderRadius: 8, padding: '12px 16px', marginBottom: 16 }}>
+      <fieldset style={{ border: '1px solid var(--bs-border-color)', borderRadius: 8, padding: '12px 16px', marginBottom: 16, position: 'relative' }}>
         <legend
           className="fw-bold text-muted d-inline-flex align-items-center"
           style={{ width: 'auto', float: 'none', padding: '0 6px', fontSize: '1rem', marginBottom: 8 }}
@@ -242,6 +269,18 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
           Flash Trade
           {demo && <DemoHelpTip text="One-click demo trade: Up buys the at-the-money NIFTY Call, Down buys the at-the-money Put. The position starts pending and fills once a live price is received - no real order is ever placed." />}
         </legend>
+        {hourLimit && (
+          // Covers the whole Flash Trade box so Up / Down cannot be clicked (they are disabled as well).
+          <div
+            role="alert"
+            data-testid="hourly-limit-panel"
+            className="d-flex flex-column align-items-center justify-content-center text-center"
+            style={{ position: 'absolute', inset: 0, zIndex: 2, borderRadius: 8, padding: '8px 12px', background: 'rgba(var(--bs-body-bg-rgb), 0.92)', border: '1px solid var(--bs-warning)', cursor: 'not-allowed' }}
+          >
+            <div className="fw-bold text-warning-emphasis">Hourly trade limit reached</div>
+            <div className="small text-muted">{hourLimit.nextHour ? `Your next trade can start at ${hourLimit.nextHour} IST.` : hourLimit.message}</div>
+          </div>
+        )}
         <div className="d-flex align-items-center gap-2 flex-wrap">
           {flashButton('call')}
           {flashButton('put')}
