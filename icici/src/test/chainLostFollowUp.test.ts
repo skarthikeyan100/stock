@@ -62,19 +62,34 @@ async function reconcile(s: any) {
 (async () => {
     for (const [name, Cls] of [['SimpleContinuousStrategy', SimpleContinuousStrategy], ['ScaledHedgedStrategy', ScaledHedgedStrategy]] as [string, any][]) {
         openTrades = [ceHeld];
-        console.log(`${name}: reconcile books the platform's profit sell of the last leg -> hedgeWaiting (same right), no order in reconcile, the tick retry hedges`);
+        console.log(`${name}: reconcile books the platform's profit sell of a leg while ONE other leg is open -> its follow-up ends (the open leg is protected from its ticks, as afterLegClosed -> protectOpenLeg), no order`);
         platformSells = [{ orderId: 'K1', quantity: 130, price: 331, at: 1 }];
         let s = make(Cls, `${name}-profit`, [{ ...CE }, PE('L25', 'L24', { hedgeWaiting: true, hedgeSame: false })]);
         orderCalls.length = 0;
         await reconcile(s);
         let l = s.state.legs.L25;
         assert(l.status === 'closed' && l.soldQty === 130, 'L25 booked closed by the platform sell');
+        assert(l.hedged === true && !l.hedgeWaiting, 'follow-up ended: nothing queued for the closed leg');
+        assert(orderCalls.length === 0 && s.hedgeCalls.length === 0, 'reconcile placed no order and did not hedge');
+        s.lastWaitingHedgeRetry = 0;
+        await s.retryWaitingHedges();
+        assert(s.hedgeCalls.length === 0, 'tick retry buys nothing for L25');
+
+        console.log(`${name}: reconcile books the platform's profit sell of a leg while TWO other legs are open -> hedgeWaiting (same right), no order in reconcile, the tick retry hedges`);
+        const pe2 = { ...PE('L30', 'L17'), tsym: 'NIFTY26D0126000PE', token: '47896', strike: 26000 };
+        openTrades = [ceHeld, { tsym: pe2.tsym, token: pe2.token, quantity: 130, price: 321, originalEntryPrice: 321 }];
+        platformSells = [{ orderId: 'K1', quantity: 130, price: 331, at: 1 }];
+        s = make(Cls, `${name}-profit2`, [{ ...CE }, PE('L25', 'L24', { hedgeWaiting: true, hedgeSame: false }), pe2]);
+        orderCalls.length = 0;
+        await reconcile(s);
+        l = s.state.legs.L25;
         assert(l.hedgeWaiting === true && l.hedgeSame === true && l.hedged === false, 'hedgeWaiting set, same right (profit)');
         assert(orderCalls.length === 0 && s.hedgeCalls.length === 0, 'reconcile placed no order and did not hedge');
         assert(JSON.parse(fs.readFileSync(s.stateFile(), 'utf8')).legs.L25.hedgeWaiting === true, 'persisted');
         s.lastWaitingHedgeRetry = 0;
         await s.retryWaitingHedges();
         assert(s.hedgeCalls.length === 1 && s.hedgeCalls[0].id === 'L25' && s.hedgeCalls[0].same === true, 'tick retry hedges L25 buying the same right');
+        openTrades = [ceHeld];
 
         console.log(`${name}: a loss close buys the opposite right`);
         platformSells = [{ orderId: 'K2', quantity: 130, price: 300, at: 1 }];
@@ -99,7 +114,7 @@ async function reconcile(s: any) {
         platformSells = [{ orderId: 'K1', quantity: 130, price: 331, at: 1 }];
         s = make(Cls, `${name}-stale`, [{ ...CE }, PE('L25', 'L24', { status: 'closed', sellQty: 0, soldQty: 130, soldValue: 130 * 331 })], { seenSells: ['K1'] });
         await reconcile(s);
-        assert(s.state.legs.L25.hedgeWaiting === true && s.state.legs.L25.hedgeSame === true, 'stale L25 queued for its hedge (same right)');
+        assert(s.state.legs.L25.hedged === true && !s.state.legs.L25.hedgeWaiting, 'stale L25 (target, one other leg open): follow-up ended, nothing queued');
 
         console.log(`${name}: NOT healed: an outside close, a partial close, a leg with a child, an older stale leaf, a disabled / stopped strategy`);
         platformSells = [];
@@ -128,7 +143,7 @@ async function reconcile(s: any) {
         platformSells = [];
         s = make(Cls, `${name}-twice`, [{ ...CE }, PE('L25', 'L24', { status: 'closed', soldQty: 130, soldValue: 130 * 331, sellQty: 0 })]);
         await reconcile(s); await reconcile(s);
-        assert(s.state.legs.L25.hedgeWaiting === true && s.hedgeCalls.length === 0, 'second reconcile: still queued once, no order');
+        assert(!s.state.legs.L25.hedgeWaiting && s.state.legs.L25.hedged === true && s.hedgeCalls.length === 0, 'second reconcile: still ended, no order');
 
         console.log(`${name}: reset() marks never-hedged leaves hedged (a deliberate stop is not revived)`);
         s = make(Cls, `${name}-reset`, [{ ...CE, status: 'closed', soldQty: 130, soldValue: 1, hedged: true, restarted: false }, PE('L25', 'L17', { status: 'closed', soldQty: 130, soldValue: 130 * 331, sellQty: 0 })], { profitTripped: true });

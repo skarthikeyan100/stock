@@ -118,7 +118,7 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
             legs: Object.values(this.state.legs),
             gone: this.openLegs().filter((leg) => { const t = byKey.get(leg.token) ?? openTrades.find((x) => x.tsym === leg.tsym); return !t || !(Number(t.quantity) > 0); }),
             seenIds: this.state.sellIdsTracked ? new Set(this.state.seenSells ?? []) : null, partQty: this.state.sellQtys,
-            markSeen: (ids) => this.noteSeenSells(ids),
+            markSeen: (ids, booked) => this.noteSeenSells(ids, booked),
             book: (leg, qty, price) => this.bookPlatformSell(leg, qty, price),
         });
         this.save();
@@ -218,6 +218,11 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
         if (lost.firstOrderProfit || (lost.same && this.cycleIdle(leg))) {
             this.restartCycle(leg);
             Log.log(`${this.tag} ALERT: reconcile: ${leg.tsym} (${leg.id}) closed at a profit with no hedge and its follow-up was never run - no same-direction re-buy, the contract selection runs again for a new root`);
+        } else if (lost.same && this.openLegs().length === 1) {
+            // Closed at target with exactly one other leg open: as the live path (afterLegClosed -> protectOpenLeg), this leg's follow-up ends and the open leg is
+            // protected from its own ticks under the price condition (not a same-right buy at once, with no price condition).
+            this.endFollowUp(leg);
+            Log.log(`${this.tag} reconcile: ${leg.tsym} (${leg.id}) closed at target while ${this.openLegs()[0].tsym} is open: nothing queued, the open leg is hedged from its ticks when its price condition holds`);
         } else {
             leg.hedged = false;
             leg.hedgeWaiting = true;
@@ -498,8 +503,11 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
                 if (res.kind === 'none') {
                     if (p.noFunds) { this.giveUpHedge(leg, p.tsym, p.noFunds); continue; }
                     leg.hedged = false;
-                    leg.hedgeWaiting = !!p.inFlight; // a buy a restart left in flight: retried like a failed hedge (a closed leg only from Nifty ticks)
-                    if (p.inFlight) leg.hedgeSame = !!p.same;
+                    // A hedge buy (in flight at a restart, or recorded as unconfirmed): retried like a failed hedge (a closed leg only from Nifty ticks: without
+                    // hedgeWaiting its follow-up was never bought again). A legacy add record keeps its old handling (the parent's own ticks).
+                    leg.hedgeWaiting = !!p.inFlight || !p.addToLegId;
+                    // A record written without `same` (older code): a closed leg's follow-up follows how it closed (profit: same right).
+                    if (leg.hedgeWaiting) { leg.hedgeSame = p.same ?? (leg.status === 'closed' && leg.soldQty > 0 && leg.soldValue / leg.soldQty > leg.entry); this.lastWaitingHedgeRetry = 0; }
                     this.save();
                     Log.log(`${this.tag} pending ${p.addToLegId ? 'add' : 'hedge'} buy ${p.tsym} was cancelled with 0 filled - hedge flag of ${leg.tsym} cleared, will retry`);
                     continue;

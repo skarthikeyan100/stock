@@ -234,49 +234,6 @@ export default class SteppedSimpleContinuousStrategy extends ContinuousHedgeBase
     }
 
 
-    // ---- entry ----
-
-
-    protected noteSeenSells(ids: string[], booked?: Record<string, number>): void {
-        if (ids.length === 0) return;
-        const seen = this.state.seenSells ?? (this.state.seenSells = []);
-        for (const id of ids) {
-            if (!seen.includes(id)) seen.push(id);
-            delete this.state.sellQtys?.[id]; // accounted in full unless a quantity is recorded (here or by a fill event right after)
-            if (booked?.[id] !== undefined) this.state.sellQtys = { ...(this.state.sellQtys ?? {}), [id]: booked[id] };
-        }
-    }
-
-
-    // A live-path close of a leg the order side no longer holds (a refused sell, a max-profit pass whose fill event never came). The platform's OWN sell may
-    // be what emptied it, with its fill event not delivered to this strategy (live 2026-11-25 12:10: the ANT stop-loss sell filled and was booked by the order
-    // process, the event waited behind the hedge buy in this strategy's fill queue, the 10 s retry was refused as nothing sellable and the leg was closed as an
-    // outside close with its -9399 missing from realizedPnl): such a sell is booked as a normal close at its booked price, with the same follow-up as
-    // updateTrade. Only what no platform sell explains is closed outside the platform (neutral, ALERT).
-    protected async closeGone(leg: SimpleLeg, why: string): Promise<void> {
-        if (leg.status !== 'open') return;
-        const hedgeWaiting = leg.hedgeWaiting;
-        try {
-            await bookPlatformSoldLegs({
-                tag: this.helperTag, userId: this.userId, broker: this.brokerOrKite(),
-                legs: Object.values(this.state.legs), gone: [leg],
-                seenIds: this.state.sellIdsTracked ? new Set(this.state.seenSells ?? []) : null, partQty: this.state.sellQtys,
-                markSeen: (ids, booked) => this.noteSeenSells(ids, booked),
-                book: (l, qty, price) => this.bookPlatformSell(l, qty, price),
-            });
-        } catch (e) {
-            Log.log(`${this.tag} ${why}: could not look up the platform's own sells of ${leg.tsym}:`, e);
-        }
-        if ((leg.status as string) === 'closed') {
-            leg.hedgeWaiting = hedgeWaiting; // bookPlatformSell clears it (a reconcile places nothing); a live close keeps it as updateTrade does
-            this.save();
-            await this.afterLegClosed(leg);
-            return;
-        }
-        if (leg.status === 'open') this.closeOutside(leg, why); // not covered, or only in part: the rest has no platform sell behind it
-    }
-
-
     // ---- ticks ----
 
     processOptionQuote = async (quote: OptionQuote): Promise<void> => {

@@ -204,7 +204,7 @@ const load = async (s: any) => { s.ensureLoaded(); await s.rolloverCheck; };
         await s.updateTrade(event());
         assert(s.state.legs.L1.soldQty === 130 && s.state.sellQtys.K1 === 130, 'the fill event records what it booked of the order');
         await s.reconcile(1, 0);
-        assert(s.state.legs.L1.status === 'closed' && s.state.legs.L1.soldQty === 390 && s.state.realizedPnl === 390 * -10 && s.state.sellQtys.K1 === undefined, `same day: reconcile books the other 260 once (${s.state.realizedPnl})`);
+        assert(s.state.legs.L1.status === 'closed' && s.state.legs.L1.soldQty === 390 && s.state.realizedPnl === 390 * -10 && s.state.sellQtys.K1 === 390, `same day: reconcile books the other 260 once (${s.state.realizedPnl})`);
         await s.updateTrade(event()); await s.reconcile(1, 0);
         assert(s.state.legs.L1.soldQty === 390 && s.state.realizedPnl === 390 * -10, 'nothing is booked twice');
 

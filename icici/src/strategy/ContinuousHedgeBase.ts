@@ -675,7 +675,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
             legs: Object.values(this.state.legs),
             gone: this.openLegs().filter((leg) => { const t = byKey.get(leg.token) ?? openTrades.find((x) => x.tsym === leg.tsym); return !t || !(Number(t.quantity) > 0); }),
             seenIds: this.state.sellIdsTracked ? new Set(this.state.seenSells ?? []) : null, partQty: this.state.sellQtys,
-            markSeen: (ids) => this.noteSeenSells(ids),
+            markSeen: (ids, booked) => this.noteSeenSells(ids, booked),
             book: (leg, qty, price) => this.bookPlatformSell(leg, qty, price),
         });
         this.save();
@@ -844,6 +844,11 @@ export default abstract class ContinuousHedgeBase extends Strategy {
         if (lost.firstOrderProfit || (lost.same && this.cycleIdle(leg))) {
             this.restartCycle(leg);
             Log.log(`${this.tag} ALERT: reconcile: ${leg.tsym} (${leg.id}) closed at a profit with no hedge and its follow-up was never run - no same-direction re-buy, the contract selection runs again for a new root`);
+        } else if (lost.same && this.openLegs().length === 1) {
+            // Closed at target with exactly one other leg open: the live path (afterLegClosed -> protectOpenLeg) ends this leg's follow-up and protects the open leg
+            // from its own ticks under the price condition. Queuing the same-right buy here bought it at once, sized from the closed leg, with no price condition.
+            this.endFollowUp(leg);
+            Log.log(`${this.tag} reconcile: ${leg.tsym} (${leg.id}) closed at target while ${this.openLegs()[0].tsym} is open: nothing queued, the open leg is hedged from its ticks when its price condition holds`);
         } else {
             leg.hedged = false;
             leg.hedgeWaiting = true;
@@ -1049,12 +1054,15 @@ export default abstract class ContinuousHedgeBase extends Strategy {
     }
 
 
-    protected noteSeenSells(ids: string[]): void {
+    // `booked` (from bookPlatformSoldLegs): per order, the quantity accounted for so far. Recorded as sellQtys, so a later fill under the same order id still
+    // counts at the next reconcile; without it the order counted as booked in full and the rest of a partly filled order was closed neutral (P&L lost).
+    protected noteSeenSells(ids: string[], booked?: Record<string, number>): void {
         if (ids.length === 0) return;
         const seen = this.state.seenSells ?? (this.state.seenSells = []);
         for (const id of ids) {
             if (!seen.includes(id)) seen.push(id);
-            delete this.state.sellQtys?.[id]; // accounted in full unless a fill event records its quantity right after
+            delete this.state.sellQtys?.[id]; // accounted in full unless a quantity is recorded (here or by a fill event right after)
+            if (booked?.[id] !== undefined) this.state.sellQtys = { ...(this.state.sellQtys ?? {}), [id]: booked[id] };
         }
     }
 
@@ -1116,7 +1124,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
                 tag: this.helperTag, userId: this.userId, broker: this.brokerOrKite(),
                 legs: Object.values(this.state.legs), gone: [leg],
                 seenIds: this.state.sellIdsTracked ? new Set(this.state.seenSells ?? []) : null, partQty: this.state.sellQtys,
-                markSeen: (ids) => this.noteSeenSells(ids),
+                markSeen: (ids, booked) => this.noteSeenSells(ids, booked),
                 book: (l, qty, price) => this.bookPlatformSell(l, qty, price),
             });
         } catch (e) {
