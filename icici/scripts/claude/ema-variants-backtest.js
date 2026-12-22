@@ -1,6 +1,6 @@
 // Six isolated EmaCrossover variants, run side by side in one streaming pass over each backup day: EMA 5/13 cross alone, or normSlope 0.2 alone, on 1 / 2 / 5-minute candles.
 // The real EmaCrossoverStrategy does the entries and exits; only its signal function is swapped per variant (scratch copy of dist/).
-// Each variant has its own userId, orders and positions; the market data is shared. The CSVs are read once, line by line.
+// The pass over the ticks, the mock broker and the fills are in streaming-backtest.js.
 // Exits: the variant's own signal, target / completeStop from settings, end of data. No day limits, no charges, no slippage.
 // Run by ema-variants-backtest.sh: node ema-variants-backtest.js <backupsDir> <out.html>
 const fs = require('fs'), path = require('path');
@@ -8,11 +8,7 @@ const dist = (m) => require(path.resolve('dist', m));
 const [baseDir, OUT] = process.argv.slice(2);
 const U = dist('tools/backtestCsvUtils');
 const RealDate = Date;
-let fakeNow = 0;
-class FakeDate extends RealDate {
-    constructor(...a) { super(...(a.length ? a : [fakeNow])); }
-    static now() { return fakeNow; }
-}
+const { runDay } = require('./streaming-backtest');
 const BASE = { fastEmaPeriod: 5, slowEmaPeriod: 13, atrPeriod: 14, slopeLookback: 3, minNormSlope: 0.2, decelRatio: 0.5, lastEntryTime: '15:00' };
 const settings = dist('prism/ConfigService').default.getConfig().settings;
 const START = String(settings.entryStartTime || '09:15');
@@ -46,197 +42,22 @@ const VARIANTS = [];
 for (const [kind, name] of [['cross', '5/13 EMA cross'], ['slope', 'normSlope 0.2']])
     for (const minutes of [1, 2, 5]) VARIANTS.push({ kind, minutes, name: `${name}, ${minutes} min` });
 
-// Rows of a CSV, read in 1 MB pieces so a day is never held in memory.
-function* lines(file) {
-    const fd = fs.openSync(file, 'r'), buf = Buffer.alloc(1 << 20);
-    let rest = '', n;
-    try {
-        while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
-            const parts = (rest + buf.toString('latin1', 0, n)).split('\n');
-            rest = parts.pop();
-            yield* parts;
-        }
-        if (rest) yield rest;
-    } finally { fs.closeSync(fd); }
-}
-
-// NIFTY rows of a backup CSV as ticks. No field holds a comma, so a plain split is enough.
-function* niftyRows(file) {
-    let col = null;
-    for (const line of lines(file)) {
-        if (col && !line.includes('"NIFTY"')) continue;
-        const f = line.trim().split(',').map((x) => (x[0] === '"' ? x.slice(1, -1) : x));
-        if (!col) { col = Object.fromEntries(f.map((name, i) => [name, i])); continue; }
-        if (f[col.index] !== 'NIFTY') continue;
-        const t = { ltp: Number(f[col.ltp]), ltt: Number(f[col.ltt]) * 1000 };
-        if (col.strike !== undefined) { t.strike = Number(f[col.strike]); t.optionType = f[col.optionType]; t.tsym = f[col.tsym]; }
-        yield t;
-    }
-}
-
-// The files are nearly in time order (a few rows 1 s late): hold rows back HOLD_MS and release them sorted, file order on a tie.
-const HOLD_MS = 60000;
-function* inTimeOrder(rows, file) {
-    let pending = [], head = 0, newest = 0, released = 0;
-    for (const t of rows) {
-        if (t.ltt < released) throw new Error(`${file}: a row is more than ${HOLD_MS / 1000}s out of order`);
-        let i = pending.length;
-        while (i > head && pending[i - 1].ltt > t.ltt) i--;
-        if (i === pending.length) pending.push(t); else pending.splice(i, 0, t);
-        newest = Math.max(newest, t.ltt);
-        while (head < pending.length && pending[head].ltt <= newest - HOLD_MS) { released = pending[head].ltt; yield pending[head++]; }
-        if (head > 4096) { pending = pending.slice(head); head = 0; }
-    }
-    while (head < pending.length) yield pending[head++];
-}
-
-async function runDay(day, niftyFile, optionFile) {
-    const niftyIt = inTimeOrder(niftyRows(niftyFile), niftyFile), optionIt = inTimeOrder(niftyRows(optionFile), optionFile);
-    let n = niftyIt.next().value, o = optionIt.next().value;
-    if (!n || !o) return null;
-    const first = n.ltt;
-    let last = n.ltt;
-    fakeNow = n.ltt - 1000;
-    global.Date = FakeDate;
-    const configService = dist('prism/ConfigService').default;
-    const { settingFor } = dist('prism/configVocabulary');
-    const Strategy = dist('strategy/EmaCrossoverStrategy').default;
-    const ReplayCandles = dist('tools/ReplayCandles').default;
-    const config = configService.getConfig();
-    const block = config.strategies.find((s) => s.type === 'EmaCrossoverStrategy');
-
-    dist('lib/emaCrossover').evaluateNiftyEmaSlope = (candles, series, state, cfg) => SIGNALS[cfg.kind](candles, series, state, cfg);
-    // MOCK_BROKER bypasses settings.entryStartTime; apply it as live would.
-    dist('util/entryStart').isBeforeEntryStart = () => { const d = new FakeDate(); return d.getHours() * 60 + d.getMinutes() < START_MIN; };
-
-    // Market data, shared by every variant. A contract is known from its first tick on.
-    const latest = new Map(), dirMap = new Map(), byTsym = new Map();
-    const price = (token) => latest.get(token.slice(4));
-    const users = new Map();
-    let seq = 0;
-
-    const sell = async (ctx, tsym, qty, px, why) => {
-        const h = ctx.held.get(tsym);
-        if (!h) throw new Error(`nothing held of ${tsym}`);
-        const q = Math.min(qty, h.qty);
-        ctx.trades.push({ tsym, entryAt: h.at, exitAt: fakeNow, entry: h.avg, exit: px, qty: q, pnl: (px - h.avg) * q, why });
-        h.qty -= q;
-        if (h.qty === 0) ctx.held.delete(tsym);
-        await ctx.strategy.updateTrade({ tsym, broker: ctx.broker, action: 'Sell', quantity: q, price: px, brokerOrderId: `S${++seq}` });
-    };
-    const cancel = (book, tsym) => { for (const [id, x] of book) if (x.tsym === tsym) book.delete(id); return { filledQty: 0, cancelFailed: false }; };
-    // One client for all variants; every call carries the strategy's userId, which picks that variant's books.
-    const client = {
-        getPCR: async () => null,
-        resolveOptionContract: async (_u, p) => {
-            const c = dirMap.get(U.contractKey(p.strike, p.right));
-            if (!c) throw new Error(`no ticks for ${p.strike}${p.right}`);
-            return c;
-        },
-        getOrderPrice: async (_u, p) => ({ price: price(p.token) }),
-        getOptionLtp: async (_u, p) => price(p.token),
-        placeLimitBuyBare: async (u, tsym, token, qty, limit) => { const orderId = `B${++seq}`; users.get(u).buys.set(orderId, { tsym, token, qty, limit }); return { orderId }; },
-        brokerPlaceLimitSellBare: async (u, p) => { const orderId = `L${++seq}`; users.get(u).sells.set(orderId, { tsym: p.tradingSymbol, qty: p.quantity, limit: p.price }); return { orderId }; },
-        attachProtection: async () => { throw new Error('no broker-side protection in the backtest'); },
-        cancelProtection: async () => ({}),
-        cancelRestingLimitBuys: async (u, p) => cancel(users.get(u).buys, p.tradingSymbol),
-        cancelRestingLimitSells: async (u, p) => cancel(users.get(u).sells, p.tradingSymbol),
-        chunkedSquareOff: async (u, p) => { const ctx = users.get(u); await sell(ctx, p.tradingSymbol, p.quantity, price(byTsym.get(p.tradingSymbol).token), ctx.closeWhy.get(p.tradingSymbol) || 'market close'); return { quantity: p.quantity }; },
-        getOpenTrades: async () => [],
-        stats: async () => ({}),
-    };
-    dist('processes/strategies/OrderClient').default.getInstance = () => client;
-    const router = dist('processes/strategies/tokenRouter');
-    router.watchTokenOnSource = () => {}; router.unwatchTokenOnSource = () => {};
-    dist('strategy/globalMaxProfitLatch').isGlobalMaxProfitLatched = async () => false;
-    const Log = dist('util/Log').default;
-    Log.log = (...a) => {
-        const m = a.map((x) => (x instanceof Error ? x.message : typeof x === 'object' ? JSON.stringify(x) : x)).join(' ');
-        if (!m.includes('ALERT')) return;
-        for (const [u, ctx] of users) if (m.includes(`:${u}]`)) ctx.alerts.push(`${new FakeDate().toTimeString().slice(0, 8)} ${m}`);
-    };
-
-    Strategy.processStartedAt = require('moment')();
-    const all = VARIANTS.map((variant, k) => {
-        const userId = `EmaCrossover-V${k + 1}`;
-        const cfg = { ...block, userId, enabled: true, ...BASE, candleMinutes: variant.minutes };
-        const broker = String((cfg.brokers && cfg.brokers[0]) || 'kite');
-        cfg.brokers = [broker];
-        const strategy = new Strategy(userId);
-        const rc = new ReplayCandles();
-        strategy.candleSource = rc;
-        const handle = strategy.processNiftyQuote.bind(strategy);
-        strategy.processNiftyQuote = (q) => { rc.record(Number(q.ltp), Number(q.ltt)); return handle(q); };
+// The variants as streaming-backtest.js takes them: each swaps only the strategy's signal function (dispatched on cfg.kind).
+dist('lib/emaCrossover').evaluateNiftyEmaSlope = (candles, series, state, cfg) => SIGNALS[cfg.kind](candles, series, state, cfg);
+const RUNS = VARIANTS.map((variant, k) => ({
+    userId: `EmaCrossover-V${k + 1}`,
+    overrides: { ...BASE, candleMinutes: variant.minutes },
+    setup: (strategy, { contractOf }) => {
         const onClosed = strategy.onCandleClosed.bind(strategy);
         strategy.onCandleClosed = (candles, start, label, params, ltp) => onClosed(candles, start, label, { ...params, kind: variant.kind }, ltp);
-        strategy.enabled = true; strategy.stateLoaded = true;
-        strategy.cfg = () => cfg;
-        strategy.setting = (key) => settingFor(cfg, config.settings, key);
-        const stateFile = path.resolve(`.${userId}.backtest.json`);
-        strategy.stateFile = () => stateFile;
-        fs.rmSync(stateFile, { force: true });
-        const ctx = { strategy, broker, stateFile, buys: new Map(), sells: new Map(), held: new Map(), closeWhy: new Map(), trades: [], alerts: [] };
-        // A stop loss and a signal exit both go out as the same market close: remember why the strategy asked for it.
-        const closeLeg = strategy.closeLeg.bind(strategy);
-        strategy.closeLeg = (leg, why) => { ctx.closeWhy.set(leg.tsym, why); return closeLeg(leg, why); };
         // Backup symbols read ...C25750 / ...P25650, but the strategy tells CE from PE by a CE/PE suffix (as Kite symbols have):
         // take the right from the contract instead, or it never sees its own position and no signal exit fires.
         strategy.position = () => {
-            const held = strategy.legs().filter((l) => strategy.isActive(l)).map((l) => byTsym.get(l.tsym).optionType);
+            const held = strategy.legs().filter((l) => strategy.isActive(l)).map((l) => contractOf(l.tsym).optionType);
             return held.includes('CE') ? 'LONG' : held.includes('PE') ? 'SHORT' : null;
         };
-        users.set(userId, ctx);
-        return ctx;
-    });
-
-    while (n || o) {
-        if (!o || (n && n.ltt <= o.ltt)) {
-            const tick = n;
-            n = niftyIt.next().value;
-            fakeNow = last = tick.ltt;
-            for (const ctx of all) await ctx.strategy.processNiftyQuote({ ltp: tick.ltp, token: 'NIFTY', ltt: String(tick.ltt / 1000), prevClose: tick.ltp });
-            continue;
-        }
-        const tick = o;
-        o = optionIt.next().value;
-        fakeNow = tick.ltt;
-        const key = U.contractKey(tick.strike, tick.optionType);
-        let c = dirMap.get(key);
-        if (!c) {
-            c = { token: `OPT_${key}`, tsym: tick.tsym, strike: tick.strike, optionType: tick.optionType, exchange: 'NFO' };
-            dirMap.set(key, c);
-            byTsym.set(c.tsym, c);
-        }
-        if (c.tsym !== tick.tsym) continue;
-        if (tick.ltp > 0) latest.set(key, tick.ltp);
-        for (const ctx of all) {
-            for (const [id, b] of ctx.buys) {
-                if (b.token !== c.token || !(tick.ltp > 0 && tick.ltp <= b.limit)) continue;
-                ctx.buys.delete(id);
-                const h = ctx.held.get(b.tsym) || { qty: 0, avg: 0, token: b.token, at: fakeNow };
-                h.avg = (h.avg * h.qty + b.limit * b.qty) / (h.qty + b.qty); h.qty += b.qty;
-                ctx.held.set(b.tsym, h);
-                await ctx.strategy.updateTrade({ tsym: b.tsym, broker: ctx.broker, action: 'Buy', quantity: b.qty, price: b.limit, brokerOrderId: id });
-            }
-            for (const [id, s] of ctx.sells) {
-                if (s.tsym !== c.tsym || !(tick.ltp >= s.limit)) continue;
-                ctx.sells.delete(id);
-                const h = ctx.held.get(s.tsym);
-                if (h) { ctx.trades.push({ tsym: s.tsym, entryAt: h.at, exitAt: fakeNow, entry: h.avg, exit: s.limit, qty: s.qty, pnl: (s.limit - h.avg) * s.qty, why: 'target' }); h.qty -= s.qty; if (h.qty <= 0) ctx.held.delete(s.tsym); }
-                await ctx.strategy.updateTrade({ tsym: s.tsym, broker: ctx.broker, action: 'Sell', quantity: s.qty, price: s.limit, brokerOrderId: id });
-            }
-            const quote = { token: c.token, ltp: tick.ltp, ltt: String(tick.ltt / 1000) };
-            if (ctx.strategy.canHandleOptionQuote(quote)) await ctx.strategy.processOptionQuote(quote);
-        }
-    }
-    // Anything still held when the stored ticks end is closed at its last price.
-    for (const ctx of all) {
-        for (const t of [...ctx.held.keys()]) { const h = ctx.held.get(t); ctx.sells.clear(); await sell(ctx, t, h.qty, price(h.token), 'end of data'); }
-        fs.rmSync(ctx.stateFile, { force: true });
-    }
-    global.Date = RealDate;
-    return { from: first, to: last, variants: all.map((ctx) => ({ day, trades: ctx.trades, alerts: ctx.alerts })) };
-}
+    },
+}));
 
 const ist = (t) => new RealDate(t + 19800000).toISOString().slice(11, 19);
 const rs = (v) => `<td class="${v > 0 ? 'p' : v < 0 ? 'n' : ''}">${Math.round(v).toLocaleString('en-IN')}</td>`;
@@ -252,7 +73,7 @@ async function main() {
     const days = [], results = VARIANTS.map(() => []);
     for (const d of folders) {
         const t0 = process.hrtime.bigint();
-        const out = await runDay(d.day, d.niftyFile, d.optionFile);
+        const out = await runDay({ ...d, strategyType: 'EmaCrossoverStrategy', Strategy: dist('strategy/EmaCrossoverStrategy').default, variants: RUNS });
         if (!out) { console.log(`${d.day}: no ticks - skipped`); continue; }
         days.push({ day: d.day, from: ist(out.from), to: ist(out.to) });
         out.variants.forEach((r, v) => {

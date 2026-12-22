@@ -52,6 +52,12 @@ npm run server     # Standalone frontend/API server (UI/API-only work)
 - `ORDER_IPC_SOCKET`, `STRATEGIES_IPC_SOCKET`, `DATA_IPC_SOCKET`
 - `HOT_RESTART`: Set to `'false'` to disable auto-restart; market-hour code changes are blocked unless `HOT_RESTART=true` or `settings.hotRestartDuringMarketHours: true`.
 
+## Backtests
+- Use the streaming engine `scripts/claude/streaming-backtest.js`: each day's CSVs are read once, line by line, and all variants are loaded at once and fed every tick in parallel. Do not load a whole day into memory or re-read / replay it per variant. Example: `scripts/claude/ema-variants-backtest.{js,sh}`.
+- It covers `LimitEntryStrategy` subclasses on NIFTY; extend the engine for anything else instead of writing another replay loop.
+- Backup symbols (`NIFTY22DEC26P25650`) do not end in `CE`/`PE`: take the option right from the contract, not the symbol suffix.
+- Backtests run in a scratch copy with `MOCK_BROKER=true` and no network; do not compile into the repo `dist/` from a backtest script.
+
 ## Key Technical Rules & Gotchas
 - **Strategy & Brokers:** Every strategy takes `brokers: [...]` (default `[kite]`). `maxInvestment` is per broker. `prism` is accepted (requires `scripts/login.sh prism`). Global `settings.maxProfit` applies a uniform positive rupee limit.
 - **NIFTY BulkPcr:** Modify only `BulkPcrAutoStart-NIFTY`, never `BulkPcr-NIFTY` (which stays `enabled: false`).
