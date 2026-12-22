@@ -82,7 +82,7 @@ export interface SimpleLeg {
     doubleDue?: boolean; // LEGACY (double-up removed 2026-11-13): ignored, never triggers a buy
     pnlRef?: number; // price the maxProfit total values this leg from (a legacy double-up blended it); absent = its entry
     pnlRefPending?: boolean; // the maxProfit counting started while the leg was open: pnlRef is set from its next tick
-    noFunds?: boolean; // this leg's hedge buy was refused for insufficient funds: reported, never retried (`hedged` stays true)
+    noFunds?: boolean; // this leg's hedge buy was given up: refused for insufficient funds, or rejected for any reason that is not a network error (2026-12-22); reported, never retried (`hedged` stays true)
     restarted?: boolean; // the FIRST order (root) closed at a profit with no hedge bought: no same-direction re-buy, the contract selection runs again for a new root
     lastLtp?: number; // last option tick (in memory use only; refreshed by ticks)
     peak?: number; // highest tick since the leg's entry (AddOnStop `trailPoints` only); persisted once it is at or above the leg's target
@@ -876,7 +876,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
             return;
         }
         if (!this.isTimeInRange()) { this.gateLog.log('outside time window'); return; }
-        if (this.buysBlocked()) { this.gateLog.log('manual review / unconfirmed hedge buy pending'); return; }
+        { const blocked = this.buysBlockedReason(); if (blocked) { this.gateLog.log(`buys blocked: ${blocked}`); return; } }
         if (this.blocked || !this.stateLoaded) { this.gateLog.log('state not loaded / open trades unreadable'); return; }
         await this.retryWaitingHedges();
         if (this.entering) return;
@@ -1362,7 +1362,15 @@ export default abstract class ContinuousHedgeBase extends Strategy {
 
     // Every buy waits while a human review is pending or a hedge buy is unconfirmed (it may be live: a second one would double-buy).
     protected buysBlocked(): boolean {
-        return this.manualReview || Object.values(this.state.legs).some((l) => !!l.pendingHedge && !this.hedging.has(l.id)); // a hedge buy still in flight blocks only its own leg / side
+        return this.buysBlockedReason() !== undefined;
+    }
+
+    // Why buys are blocked (undefined = they are not), for the gate log: the gate names the actual cause instead of one fixed text that read
+    // "manual review / unconfirmed hedge buy pending" while an AddOnStop add buy was merely in flight (live 2026-12-22 10:21, 10:32, 10:46).
+    protected buysBlockedReason(): string | undefined {
+        if (this.manualReview) return 'manual review pending (reset the strategy after checking the broker)';
+        const leg = Object.values(this.state.legs).find((l) => !!l.pendingHedge && !this.hedging.has(l.id)); // a hedge buy still in flight blocks only its own leg / side
+        return leg ? `unconfirmed hedge buy ${leg.pendingHedge!.tsym} for ${leg.tsym} not settled with the broker yet` : undefined;
     }
 
 
@@ -1406,14 +1414,15 @@ export default abstract class ContinuousHedgeBase extends Strategy {
     }
 
 
-    // A buy refused for insufficient funds is reported once and never retried (see insufficientFunds.ts). The leg keeps `hedged` true, so no tick,
-    // retry or reconcile path buys for it again; its resting sell and exits are unaffected.
+    // A hedge buy refused for insufficient funds (see insufficientFunds.ts), or refused by the broker for any reason that is not a network error
+    // (util/brokerRetry.ts isNetworkError; user's decision 2026-12-22), is reported once and never retried. The leg keeps `hedged` true (and is
+    // marked `noFunds`, the persisted give-up flag), so no tick, retry or reconcile path buys for it again; its resting sell and exits are unaffected.
     protected giveUpHedge(leg: SimpleLeg, tsym: string, e: unknown): void {
         leg.hedged = true;
         leg.hedgeWaiting = false;
         leg.noFunds = true;
         this.save();
-        Log.log(`${this.tag} ALERT: hedge buy ${tsym} for ${leg.tsym} (${this.userId}) refused for insufficient funds - not retried: ${(e as any)?.message ?? e}`);
+        Log.log(`${this.tag} ALERT: hedge buy ${tsym} for ${leg.tsym} (${this.userId}) ${isInsufficientFunds(e) ? 'refused for insufficient funds' : 'rejected (not a network error)'} - not retried: ${(e as any)?.message ?? e}`);
     }
 
 

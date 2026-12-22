@@ -1,6 +1,7 @@
 /**
  * Chain strategies (SimpleContinuous, ScaledHedged): a buy refused for INSUFFICIENT FUNDS / MARGIN is reported once and never
- * retried (user's decision 2026-11-26). Before: an open adverse leg called hedge() again on every option tick. Any other refusal is still retried.
+ * retried (user's decision 2026-11-26). Before: an open adverse leg called hedge() again on every option tick. Since 2026-12-22 a hedge buy is
+ * retried only for a network error: any other broker rejection is given up the same way (a root buy is unchanged).
  * Run: npx tsc, then: node ./dist/test/insufficientFundsNoRetry.test.js
  */
 import fs from 'fs';
@@ -37,6 +38,13 @@ const NOT_FUNDS = [
     'NEVER-SHORT GUARD: nothing sellable for N (sellable=0)',
     'Insufficient permission for that call',
     'ANT order 1 did not complete within 60000ms',
+];
+
+// Broker rejections that are not network errors (live 2026-12-22: Kite 16283 at 24.33, Breeze at 31.07).
+const REJECTED = [
+    'Kite order 2135240134847668224 REJECTED: 16283 : Order price is not a multiple of tick size',
+    'Breeze placeOrder failed: Price should be in multiples of: 0.05',
+    'Breeze placeOrder failed: Limit rate is not within the execution range',
 ];
 
 let buys = 0;
@@ -177,12 +185,24 @@ async function drive(s: any) {
         await drive(s);
         assert(buys === 1 && !l.pendingHedge && l.noFunds === true && alerts() === 1, `settled and never re-bought (buys=${buys})`);
 
-        console.log('control: any other refusal is still retried');
-        reset(`${NOT_PLACED_TAG} Too many requests`);
-        l = leg();
-        s = make(Cls, [l]);
-        await drive(s);
-        assert(buys > 1 && !l.noFunds, `retried (${buys})`);
+        console.log('a network error is still retried');
+        for (const msg of ['Too many requests', 'No response from server with error code: ECONNABORTED NetworkException', 'timeout of 15000ms exceeded']) {
+            reset(`${NOT_PLACED_TAG} ${msg}`);
+            l = leg();
+            s = make(Cls, [l]);
+            await drive(s);
+            assert(buys > 1 && !l.noFunds, `retried (${buys}): ${msg.slice(0, 40)}`);
+        }
+
+        console.log('any other broker rejection: one attempt, reported, never retried (2026-12-22)');
+        for (const msg of REJECTED) {
+            reset(`${NOT_PLACED_TAG} ${msg}`);
+            l = leg();
+            s = make(Cls, [l]);
+            await drive(s);
+            assert(buys === 1 && l.noFunds === true && !l.hedgeWaiting, `one buy only (${buys}), leg given up: ${msg.slice(0, 50)}`);
+            assert(logs.filter((m) => m.includes('ALERT') && m.includes('rejected (not a network error)') && m.includes('not retried')).length === 1, 'one ALERT');
+        }
 
         console.log('root buy refused for funds: not retried; reset() re-arms');
         reset(`${NOT_PLACED_TAG} ${FUNDS[0]}`);

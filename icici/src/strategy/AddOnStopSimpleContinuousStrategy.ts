@@ -70,8 +70,13 @@ export default class AddOnStopSimpleContinuousStrategy extends SimpleContinuousS
     }
 
 
-    protected buysBlocked(): boolean {
-        return super.buysBlocked() || !!this.state.pendingAdd;
+    // An add buy blocks every other buy while it is in flight or unconfirmed (buysBlocked() reads this reason).
+    protected buysBlockedReason(): string | undefined {
+        const blocked = super.buysBlockedReason();
+        if (blocked) return blocked;
+        const add = this.state.pendingAdd;
+        if (!add) return undefined;
+        return add.inFlight && this.adding.size > 0 ? `add buy ${add.tsym} in flight (waiting for its fill)` : `unconfirmed add buy ${add.tsym} not settled with the broker yet`;
     }
 
 

@@ -26,6 +26,12 @@ const PERMANENT = new RegExp([
     'InputException', 'invalid [`\'"]?(order|quantity|qty|symbol|trading.?symbol|product|instrument|exchange)', 'should be (a )?multiple of', 'kindly pass',
 ].join('|'), 'i');
 
+/** A network / transport failure (timeout, connection, DNS, 429, 5xx): the broker never judged the order, so sending it again can succeed.
+ *  A hedge buy is retried only for such an error; any other refusal gives the hedge up (user's decision 2026-12-22). */
+export function isNetworkError(e: unknown): boolean {
+    return TRANSIENT.test(errorText(e));
+}
+
 /** The text of a broker error whatever its shape (Error, the Kite SDK's plain object, a Noren reply, a string). */
 export function errorText(e: unknown): string {
     if (typeof e === 'string') return e;

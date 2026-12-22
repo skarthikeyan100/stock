@@ -99,6 +99,15 @@ const tick = async (s: any, id: string, ltp: number) => { const l = s.state.legs
     s = make('E', [leg('L1', 'CE', '1', { hedged: true }), leg('L2', 'PE', '2')]);
     s.state.pendingAdd = { tsym: 'N1CE', token: '1', exchange: 'NFO', right: 'CE', premium: 100, qty: 65, legId: 'L1', triggerLegId: 'L2', heldBefore: 65, at: Date.now() };
     assert(s.buysBlocked() === true, 'buysBlocked');
+    // The gate names the actual cause (live 2026-12-22: "manual review / unconfirmed hedge buy pending" was logged while an add was only in flight).
+    assert(/^unconfirmed add buy N1CE/.test(s.buysBlockedReason()), `gate reason: unconfirmed add (${s.buysBlockedReason()})`);
+    s.state.pendingAdd.inFlight = true; s.adding.add('L1');
+    assert(/^add buy N1CE in flight/.test(s.buysBlockedReason()), `gate reason: add in flight (${s.buysBlockedReason()})`);
+    s.adding.clear(); s.state.pendingAdd = undefined; s.manualReview = true;
+    assert(/^manual review/.test(s.buysBlockedReason()), 'gate reason: manual review');
+    s.manualReview = false;
+    assert(s.buysBlockedReason() === undefined && s.buysBlocked() === false, 'nothing blocks: no reason');
+    s.state.pendingAdd = { tsym: 'N1CE', token: '1', exchange: 'NFO', right: 'CE', premium: 100, qty: 65, legId: 'L1', triggerLegId: 'L2', heldBefore: 65, at: Date.now() };
     console.log('trailPoints: no resting sell; trailing exit once the target was reached');
     let placed = 0;
     const mk = (cfg: any) => {

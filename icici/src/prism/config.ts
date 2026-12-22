@@ -88,10 +88,8 @@ class Config {
           // in the Stats object  
           bigint: false, 
         
-          // Specify if the process should  
-          // continue as long as file is 
-          // watched 
-          persistent: true, 
+          // The watch alone does not keep the process alive (a standalone test / script ends when its work is done)
+          persistent: false, 
         
           // Specify the interval between 
           // each poll the file 

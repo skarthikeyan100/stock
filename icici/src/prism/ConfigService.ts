@@ -241,7 +241,9 @@ class ConfigService {
     const base = path.basename(this.configPath);
     const arm = () => {
       try {
-        const w = fs.watch(dir, (_evt, name) => {
+        // persistent: false - the watcher alone never keeps a process alive (every real process has its sockets / servers): a standalone test or
+        // script that imports the config ends when its work is done instead of hanging on this handle (2026-12-22: tests run directly never exited).
+        const w = fs.watch(dir, { persistent: false }, (_evt, name) => {
           if (name && name !== base) return;
           if (this.reloadTimer) clearTimeout(this.reloadTimer);
           this.reloadTimer = setTimeout(() => {
@@ -253,11 +255,11 @@ class ConfigService {
         w.on('error', (e) => {
           Log.log(`[ConfigService] config watcher error: ${e.message} - re-arming`);
           w.close();
-          setTimeout(arm, 1000);
+          setTimeout(arm, 1000).unref();
         });
       } catch (e) {
         Log.log(`[ConfigService] could not watch ${dir}: ${(e as Error).message} - retrying`);
-        setTimeout(arm, 5000);
+        setTimeout(arm, 5000).unref();
       }
     };
     arm();

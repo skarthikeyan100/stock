@@ -7,6 +7,7 @@ import { holdTickBriefly } from './unconfirmedBuy';
 import { bookPlatformSoldLegs } from './platformSells';
 import { lostFollowUp,lostExitFollowUp } from './chainFollowUp';
 import { isInsufficientFunds } from './insufficientFunds';
+import { isNetworkError } from '../util/brokerRetry';
 import { isOverBudget } from '../util/buyBudget';
 import { fetchOpenTradesWithRetry } from './openTrades';
 import { restingFromPending } from './restingCover';
@@ -395,6 +396,8 @@ export default class SteppedSimpleContinuousStrategy extends ContinuousHedgeBase
                         Log.log(`${this.tag} hedge of ${leg.tsym} (${reason}) not placed:`, e);
                         return;
                     }
+                    // Only a network error is retried: a broker rejection (tick size, price band, margin, session, ...) gives the hedge up, reported once.
+                    if (!isNetworkError(e)) { this.giveUpHedge(leg, contract.tradingSymbol, e); return; }
                     this.brokerRetry.fail(this.brokerOrKite(), `hedge:${leg.id}`, e);
                     leg.hedged = false; leg.hedgeWaiting = true; leg.hedgeSame = same; this.lastWaitingHedgeRetry = Date.now() + 25_000; /* ~30 s between retries of a failed hedge */ // nothing was placed: retried from the open leg's ticks, or (closed leg) the Nifty-tick retry
                     Log.log(`${this.tag} hedge buy failed (not placed, will retry):`, e);

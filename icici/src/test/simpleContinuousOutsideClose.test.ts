@@ -41,6 +41,10 @@ function make(Cls: any, id: string, legs: any[], realizedPnl = 1234) {
     s.stateFile = () => file;
     s.enabled = false; // a disabled strategy's reconcile still runs
     s.watch = () => {}; s.unwatch = () => {};
+    // A fixed block, not the live config.yml: its values change from day to day (2026-12-22: `trailPoints: 6` on SimpleContinuousStrategy
+    // replaced the resting sell with a trailing exit, so placeSell sent nothing and the "nothing sellable" case never ran).
+    const cfg = { type: Cls.name, userId: id, enabled: false, initialQuantity: 650, maxInvestment: 10000000, target: 10, stop: 10, brokers: ['kite'] };
+    s.cfg = () => cfg;
     return s;
 }
 

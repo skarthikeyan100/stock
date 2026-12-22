@@ -1,4 +1,4 @@
-import { BrokerRetry, isPermanentRejection } from '../util/brokerRetry';
+import { BrokerRetry, isPermanentRejection, isNetworkError } from '../util/brokerRetry';
 import { NonFiniteAlert, profitTotalOf, shouldTrip } from './finiteGuard';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -132,7 +132,7 @@ export interface SimpleLeg {
     pnlRef?: number;        // price the maxProfit total values this leg from (blended on a double-up); absent = its entry
     pnlRefPending?: boolean; // the maxProfit counting started while the leg was open: pnlRef is set from its next tick
     cancelSell?: boolean;   // reconcile found this leg gone from the order side while a resting sell was recorded for it: that sell is cancelled from the tick path (a reconcile never trades)
-    noFunds?: boolean;      // this leg's hedge buy was refused for insufficient funds: reported, never retried (`hedged` stays true)
+    noFunds?: boolean;      // this leg's hedge buy was given up: refused for insufficient funds, or rejected for any reason that is not a network error (2026-12-22); reported, never retried (`hedged` stays true)
     restarted?: boolean;    // the FIRST order (root) closed at a profit with no hedge bought: no same-direction re-buy, the contract selection runs again for a new root
     added?: boolean;        // a later buy of the same contract was added to this leg (blended entry); the leg is no longer a never-hedged first order
     lastLtp?: number;       // last option tick (in memory use only; refreshed by ticks)
@@ -585,7 +585,7 @@ export default class ProposedScaledStrategy extends Strategy {
         }
         if (!this.isTimeInRange()) { this.gateLog.log('outside time window'); return; }
         if (isBeforeEntryStart('10:00')) { this.gateLog.log(`before settings.entryStartTime ${entryStartTime() ?? '10:00'}`); return; }
-        if (this.buysBlocked()) { this.gateLog.log('manual review / unconfirmed hedge buy pending'); return; }
+        { const blocked = this.buysBlockedReason(); if (blocked) { this.gateLog.log(`buys blocked: ${blocked}`); return; } }
         if (this.blocked || !this.stateLoaded) { this.gateLog.log('state not loaded / open trades unreadable'); return; }
         await this.retryWaitingHedges();
         if (this.entering) return;
@@ -1042,14 +1042,15 @@ export default class ProposedScaledStrategy extends Strategy {
         return Math.min(Math.max(q, base), Math.floor(NIFTY_FREEZE_QUANTITY / lot) * lot);
     }
 
-    // A buy refused for insufficient funds is reported once and never retried (see insufficientFunds.ts). The leg keeps `hedged` true, so no tick,
-    // retry or reconcile path buys for it again; its resting sell and exits are unaffected.
+    // A hedge buy refused for insufficient funds (see insufficientFunds.ts), or refused by the broker for any reason that is not a network error
+    // (util/brokerRetry.ts isNetworkError; user's decision 2026-12-22), is reported once and never retried. The leg keeps `hedged` true (and is
+    // marked `noFunds`, the persisted give-up flag), so no tick, retry or reconcile path buys for it again; its resting sell and exits are unaffected.
     private giveUpHedge(leg: SimpleLeg, tsym: string, e: unknown): void {
         leg.hedged = true;
         leg.hedgeWaiting = false;
         leg.noFunds = true;
         this.save();
-        Log.log(`${this.tag} ALERT: hedge buy ${tsym} for ${leg.tsym} (${this.userId}) refused for insufficient funds - not retried: ${(e as any)?.message ?? e}`);
+        Log.log(`${this.tag} ALERT: hedge buy ${tsym} for ${leg.tsym} (${this.userId}) ${isInsufficientFunds(e) ? 'refused for insufficient funds' : 'rejected (not a network error)'} - not retried: ${(e as any)?.message ?? e}`);
     }
 
     private giveUpRoot(tsym: string, e: unknown): void {
@@ -1156,7 +1157,8 @@ export default class ProposedScaledStrategy extends Strategy {
             } catch (e) {
                 if (this.noteBuyError(e, `hedge buy ${contract.tradingSymbol}`, false)) {
                     leg.pendingHedge = undefined;
-                    if (isInsufficientFunds(e)) { this.giveUpHedge(leg, contract.tradingSymbol, e); return; }
+                    // Only a network error is retried: a broker rejection (tick size, price band, margin, session, ...) gives the hedge up, reported once.
+                    if (isInsufficientFunds(e) || !isNetworkError(e)) { this.giveUpHedge(leg, contract.tradingSymbol, e); return; }
                     this.brokerRetry.fail(this.brokerOrKite(), `hedge:${leg.id}`, e);
                     leg.hedged = false; leg.hedgeWaiting = true; leg.hedgeSame = same; this.lastWaitingHedgeRetry = Date.now() + 25_000; /* ~30 s between retries of a failed hedge */ // nothing was placed: retried from the open leg's ticks, or (closed leg) the Nifty-tick retry
                     Log.log(`${this.tag} hedge buy failed (not placed, will retry):`, e);
@@ -1333,7 +1335,14 @@ export default class ProposedScaledStrategy extends Strategy {
 
     // Every buy waits while a human review is pending or a hedge / add buy is unconfirmed (it may be live: a second one would double-buy).
     private buysBlocked(): boolean {
-        return this.manualReview || Object.values(this.state.legs).some((l) => !!l.pendingHedge && !this.hedging.has(l.id)); // a hedge buy still in flight blocks only its own leg / side
+        return this.buysBlockedReason() !== undefined;
+    }
+
+    // Why buys are blocked (undefined = they are not), for the gate log (see ContinuousHedgeBase.buysBlockedReason).
+    private buysBlockedReason(): string | undefined {
+        if (this.manualReview) return 'manual review pending (reset the strategy after checking the broker)';
+        const leg = Object.values(this.state.legs).find((l) => !!l.pendingHedge && !this.hedging.has(l.id)); // a hedge buy still in flight blocks only its own leg / side
+        return leg ? `unconfirmed ${leg.pendingHedge!.addToLegId ? 'add' : 'hedge'} buy ${leg.pendingHedge!.tsym} for ${leg.tsym} not settled with the broker yet` : undefined;
     }
 
     // Settles the recorded unconfirmed hedge / add buys against the broker (cancel whatever still rests, read the live quantity):

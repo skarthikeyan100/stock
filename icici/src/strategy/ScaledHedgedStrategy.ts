@@ -3,6 +3,7 @@ import { OptionQuote,Trade } from '../model/model';
 import OrderClient from '../processes/strategies/OrderClient';
 import { brokerLegOps } from './LegBrokerOps';
 import { isInsufficientFunds } from './insufficientFunds';
+import { isNetworkError } from '../util/brokerRetry';
 import { expiryDayOverrideOf } from '../util/expirySkip';
 import { SELL_RETRY_MS,SimpleLeg,opposite,PairContract } from './ContinuousHedgeBase';
 import ScaledHedgeBase from './ScaledHedgeBase';
@@ -168,7 +169,8 @@ export default class ScaledHedgedStrategy extends ScaledHedgeBase {
             } catch (e) {
                 if (this.noteBuyError(e, `hedge buy ${contract.tradingSymbol}`, false)) {
                     leg.pendingHedge = undefined;
-                    if (isInsufficientFunds(e)) { this.giveUpHedge(leg, contract.tradingSymbol, e); return; }
+                    // Only a network error is retried: a broker rejection (tick size, price band, margin, session, ...) gives the hedge up, reported once.
+                    if (isInsufficientFunds(e) || !isNetworkError(e)) { this.giveUpHedge(leg, contract.tradingSymbol, e); return; }
                     this.brokerRetry.fail(this.brokerOrKite(), `hedge:${leg.id}`, e);
                     leg.hedged = false; leg.hedgeWaiting = true; leg.hedgeSame = same; this.lastWaitingHedgeRetry = Date.now() + 25_000; /* ~30 s between retries of a failed hedge */ // nothing was placed: retried from the open leg's ticks, or (closed leg) the Nifty-tick retry
                     Log.log(`${this.tag} hedge buy failed (not placed, will retry):`, e);

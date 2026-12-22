@@ -245,7 +245,7 @@ export default abstract class ScaledHedgeBase extends ContinuousHedgeBase {
             return;
         }
         if (!this.isTimeInRange()) { this.gateLog.log('outside time window'); return; }
-        if (this.buysBlocked()) { this.gateLog.log('manual review / unconfirmed hedge buy pending'); return; }
+        { const blocked = this.buysBlockedReason(); if (blocked) { this.gateLog.log(`buys blocked: ${blocked}`); return; } }
         if (this.blocked || !this.stateLoaded) { this.gateLog.log('state not loaded / open trades unreadable'); return; }
         await this.retryWaitingHedges();
         if (this.entering) return;
