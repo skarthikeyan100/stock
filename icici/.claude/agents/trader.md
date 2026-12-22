@@ -67,7 +67,9 @@ Startup restores positions from Mongo alone. With valid logins: `npm run sync`, 
 
 ## Restart checklist
 
-With any open leg or enabled strategy:
+**`frontend` restarts need no checks (user's rule, 2026-12-22):** restart it at any time, in market hours too, with open legs, skipping this checklist and the safety check below. It holds no positions or orders (orders go through `trading`): `kill <pid of dist/server.js>` and the orchestrator respawns it in about 1 s; confirm `[frontend] Listening on 3000` and `Connected to strategies process` in the log.
+
+With any open leg or enabled strategy (`trading`, `data` or a full restart):
 1. `node scripts/check-dist-fresh.js` (0 fresh, 1 stale, 2 failed). A clean `tsc` or file edit is not "live": prove it with a post-restart log line.
 2. Disable strategies that must not trade after restart (in-memory entry state can re-enter beside open positions), and auto-start strategies whose missed-slot catch-up buys are unwanted.
 3. Log in to every broker of enabled strategies, `npm run sync` (startup reads Mongo only).
