@@ -562,9 +562,11 @@ step, no retry. A tick outside that minute never trades.
 and limits.
 **Once a day**: claimed in Mongo `goodMorningState` before the order, so restart, reset and re-enable do not repeat it.
 A failed buy is not retried. No trade if Mongo cannot record the claim.
-**Exit**: `OrderClient.buyIndex()` with `target` / `completeStop` (Kite GTT, ANT bracket, or in-app `exitMonitor`).
-**Sizing**: `maxInvestment` rupees per index: whole lots that fit at the order price, at most one freeze order. ANT only.
-**Max profit**: no max-profit latch applies; `settings.combinedMaxProfit` still counts its trades.
+**Exit**: the ANT bracket's `target` / `completeStop` legs at the broker.
+**Sizing**: `maxInvestment` rupees per index: whole lots that fit at the order price, split into several orders above the freeze
+quantity. ANT only.
+**Not tracked**: the bracket orders are placed and forgotten: no booking, P&L, exit watch or platform square-off, and no
+max-profit / max-loss limit sees them. An unfilled entry rests until the broker cancels it.
 **Config keys**: `enabled`, `brokers`, `logEnabled`, `snapshotTime`, `maxInvestment`, and `nifty` / `sensex` blocks each with
 `target`, `completeStop`, `minMovementPoints`.
 

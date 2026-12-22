@@ -5,6 +5,7 @@
 import GoodMorningStrategy from '../strategy/GoodMorningStrategy';
 import OrderClient from '../processes/strategies/OrderClient';
 import { expandStrategyInstances } from '../util/strategyInstances';
+import { ordersForBudget } from '../util/buyBudget';
 import moment from 'moment';
 
 function assert(condition: boolean, message: string) {
@@ -58,5 +59,8 @@ function assert(condition: boolean, message: string) {
     await flat.processNiftyQuote({ ltp: 24205, prevClose: 24200 });
     await flat.processNiftyQuote({ ltp: 24300, prevClose: 24200 });
     assert(buys.length === 2, 'a move below the threshold ends the day');
+    assert(ordersForBudget(50000, 150, 65, 1755).join() === '325', 'one order within the freeze quantity');
+    assert(ordersForBudget(50000, 10, 65, 1755).join() === '1755,1755,1430', 'split above the freeze quantity, nothing dropped');
+    assert(ordersForBudget(50000, 1000, 65, 1755).length === 0, 'no order when one lot does not fit');
     process.exit(process.exitCode ?? 0);
 })();

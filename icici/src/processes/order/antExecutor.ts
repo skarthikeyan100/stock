@@ -1,4 +1,4 @@
-import { fitToBudget } from '../../util/buyBudget';
+import { fitToBudget, ordersForBudget } from '../../util/buyBudget';
 import { ownerFields } from './neverShortClass';
 import type { MirrorHook } from './mirror';
 import Log from '../../util/Log';
@@ -315,7 +315,6 @@ export async function enterPosition(
         // slightly above the current LTP (a marketable limit) so it fills
         // immediately like a market buy would.
         const limitPrice = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: instrumentId, exchange, broker: 'ant' });
-        quantity = fitToBudget(tradingSymbol, quantity, limitPrice, maxCost);
         Log.log(`[order] Buying ${tradingSymbol} qty=${quantity} for ${userId} via ANT bracket order (limit=${limitPrice} at the best bid, target=${targetPoints} sl=${stopLossPoints})`);
         ({ orderNo } = await ant.placeBracketOrder({
             exchange,
@@ -648,27 +647,49 @@ export async function buyIndexOnAnt(req: BuyIndexRequest): Promise<Trade> {
         ? AntContractMaster.getInstance().findExactOption({ symbol: index, strike: req.strike, expiry: req.expiry, optionType })
         : AntContractMaster.getInstance().findATMOption(AntContractMaster.getInstance().entryStrike(req.niftyLtp, optionType, index), optionType, index);
 
-    // maxInvestment: ask for the largest single order (one freeze quantity); enterPosition cuts it to the whole lots that fit at the order price.
-    let quantity = req.quantity;
-    if (req.maxInvestment !== undefined) {
-        const lot = Number(contract.lotSize);
-        const freeze = index === 'SENSEX' ? SENSEX_FREEZE_QUANTITY : NIFTY_FREEZE_QUANTITY;
-        if (!(req.maxInvestment > 0) || !(lot > 0)) throw markNotPlaced(new Error(`buyIndexOnAnt ${contract.tradingSymbol}: cannot size from maxInvestment ${req.maxInvestment} with lot ${contract.lotSize}`));
-        quantity = Math.floor(freeze / lot) * lot;
-    }
+    if (req.maxInvestment !== undefined) return placeBracketsAndForget(req, contract, targetPoints, stopLossPoints);
 
-    req.mirror?.({ userId: req.userId, broker: 'ant', tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exch as 'NFO' | 'BFO', quantity,
+    req.mirror?.({ userId: req.userId, broker: 'ant', tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exch as 'NFO' | 'BFO', quantity: req.quantity,
         place: (adminId, qty) => enterPosition(adminId, contract.tradingSymbol, contract.token, qty, contract.exch as 'NFO' | 'BFO', targetPoints, stopLossPoints) });
     return enterPosition(
         req.userId,
         contract.tradingSymbol,
         contract.token,
-        quantity,
+        req.quantity,
         contract.exch as 'NFO' | 'BFO',
         targetPoints,
-        stopLossPoints,
-        'bracket', undefined, undefined, false, req.maxInvestment
+        stopLossPoints
     );
+}
+
+// A buy by maxInvestment (GoodMorning): bracket order(s), split at the freeze quantity, placed and forgotten. The broker owns entry,
+// target, stop and the intraday square-off: nothing is waited for, booked or watched here.
+async function placeBracketsAndForget(req: BuyIndexRequest, contract: { token: string; exch: string; tradingSymbol: string; lotSize: string }, targetPoints: number, stopLossPoints: number): Promise<Trade> {
+    const { tradingSymbol, token } = contract;
+    const exchange = contract.exch as 'NFO' | 'BFO';
+    try {
+        if (!(targetPoints > 0) || !(stopLossPoints > 0)) throw markNotPlaced(new Error(`${tradingSymbol}: a bracket order needs a target and a stop - not placed`));
+        const price = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token, exchange, broker: 'ant' });
+        const freeze = tradingSymbol.startsWith('SENSEX') ? SENSEX_FREEZE_QUANTITY : NIFTY_FREEZE_QUANTITY;
+        const orders = ordersForBudget(req.maxInvestment!, price, Number(contract.lotSize), freeze);
+        if (orders.length === 0) throw markNotPlaced(new Error(`${tradingSymbol}: one lot (${contract.lotSize}) at ${price} does not fit in maxInvestment ${req.maxInvestment} - not placed`));
+        let placed = 0;
+        for (const quantity of orders) {
+            await throttleOrderPlacement('ant');
+            try {
+                const { orderNo } = await ANT.getInstance().placeBracketOrder({ exchange, instrumentId: token, tradingSymbol, quantity, transactionType: 'BUY', price, targetPoints, stopLossPoints });
+                Log.log(`[order] ${req.userId}: ANT bracket order ${orderNo} ${tradingSymbol} qty=${quantity} limit=${price} target=${targetPoints} sl=${stopLossPoints} (not tracked)`);
+            } catch (e) {
+                Log.log(`[order] ALERT: ${req.userId}: ${tradingSymbol} bracket order failed after ${placed} of ${orders.reduce((s, q) => s + q, 0)} were placed - the rest is not sent`);
+                throw e;
+            }
+            placed += quantity;
+        }
+        return { tsym: tradingSymbol, quantity: placed, price } as Trade;
+    } finally {
+        // No fill will be booked to release the pending reservation.
+        bookkeeping.releasePending(req.userId, 'ant');
+    }
 }
 
 // Mirrors manualBuyOnKite's three branches: canonical `contract` string,
