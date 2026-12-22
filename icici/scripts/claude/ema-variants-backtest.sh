@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Six isolated EmaCrossover variants over the backup days; compiles into a scratch dir (repo dist/ untouched), no network.
+# Isolated EmaCrossover variants over the backup days; compiles into a scratch dir (repo dist/ untouched), no network.
 #   scripts/claude/ema-variants-backtest.sh [out.html]     backups dir: $BACKUPS (default ~/work/data/backups)
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

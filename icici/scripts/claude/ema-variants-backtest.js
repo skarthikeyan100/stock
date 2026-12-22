@@ -1,4 +1,4 @@
-// Six isolated EmaCrossover variants, run side by side in one streaming pass over each backup day: EMA 5/13 cross alone, or normSlope 0.2 alone, on 1 / 2 / 5-minute candles.
+// Isolated EmaCrossover variants (see VARIANTS), run side by side in one streaming pass over each backup day: an EMA cross alone, or normSlope alone.
 // The real EmaCrossoverStrategy does the entries and exits; only its signal function is swapped per variant (scratch copy of dist/).
 // The pass over the ticks, the mock broker and the fills are in streaming-backtest.js.
 // Exits: the variant's own signal, target / completeStop from settings, end of data. No day limits, no charges, no slippage.
@@ -17,7 +17,7 @@ const START_MIN = Number(START.split(':')[0]) * 60 + Number(START.split(':')[1])
 const sig = (action, normSlope, reason) => ({ action, normSlope, reason });
 const slopeAt = (series, i, cfg) => (series.emaSlow[i] - series.emaSlow[i - cfg.slopeLookback]) / series.atr[i];
 const SIGNALS = {
-    // 5/13 cross only: enter on a fresh cross, exit on the opposite cross.
+    // Cross only: enter on a fresh cross, exit on the opposite cross.
     cross: (candles, series, state, cfg) => {
         const i = candles.length - 1;
         const up = series.emaFast[i - 1] <= series.emaSlow[i - 1] && series.emaFast[i] > series.emaSlow[i];
