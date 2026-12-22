@@ -1,24 +1,26 @@
 import Log from '../util/Log';
+import configService from '../prism/ConfigService';
 import { NiftyQuote } from '../model/model';
 import { roundToTick } from '../util/tick';
 import { localDayKey } from './dayKey';
 import { CandleEntryStrategy } from './CandleEntryStrategy';
 import { exitDistance } from './exitRules';
 
-// Connectivity test for a machine that has not traded before (the remote server): on the FIRST NIFTY tick of the day it buys the ATM CE on every
-// configured broker (kite, ant, breeze, prism), `quantity` units each, with the usual target / completeStop exit (this block's values, else
-// settings). Once per day (persisted key), so a restart never buys again. The point is to prove that orders, fills and exit orders work from
-// this host - not to make money - so it never re-enters after the exit.
+// Connectivity test for a machine that has not traded before (the remote server), run ON DEMAND: while the block is enabled in config.yml and
+// nothing is open, the next NIFTY tick buys the ATM CE on every configured broker, `quantity` units each, with the usual target / completeStop
+// exit (this block's values, else settings). When the cycle is over (every leg sold out, or its entry refused / cancelled) the strategy sets its own
+// block to enabled: false in config.yml and does nothing more; enabling it again runs it again. The point is to prove that orders, fills and exit
+// orders work from this host, so it never re-enters on its own.
 //
 // Config (config.yml):
 //   quantity: 65            - per broker, whole lots
 //   target: 2               - points above the fill
 //   completeStop: 100       - points below the fill; an option priced at or below this gets the lowest stop (0.05) instead of an error
-//   index: NIFTY, brokers: [kite, ant, breeze, prism]
+//   index: NIFTY, brokers: [kite, ant, breeze]
 export default class RemoteTradeTestStrategy extends CandleEntryStrategy {
     protected readonly logTag = `RemoteTradeTest:${this.userId}`;
     protected readonly strategyType = 'RemoteTradeTestStrategy';
-    private attemptedDay: string | null = null;
+    private starting = false;
 
     constructor(userId?: string) {
         super(userId);
@@ -39,20 +41,9 @@ export default class RemoteTradeTestStrategy extends CandleEntryStrategy {
         };
     }
 
-    reset(): void {
-        super.reset();
-        this.attemptedDay = null;
-    }
-
     protected async onNiftyTick(quote: NiftyQuote): Promise<void> {
-        const today = localDayKey();
-        if (this.attemptedDay === today) return;
         const ltp = Number(quote.ltp);
-        if (!(ltp > 0)) return;
-        if (this.isRunning()) return;
-        const key = `${today} first-tick`;
-        this.attemptedDay = today; // one attempt per day per process, even if it places nothing
-        if (this.cycleStarted(key)) { Log.log(`[${this.logTag}] already bought today (restart) - not buying again`); return; }
+        if (!(ltp > 0) || this.starting || this.isRunning()) return;
         if (this.configuredQuantity() === null) { Log.log(`[${this.logTag}] ALERT: quantity (${(this.cfg() as any).quantity}) is not a positive multiple of the lot size - not trading`); return; }
         try {
             this.exitRules();
@@ -60,8 +51,32 @@ export default class RemoteTradeTestStrategy extends CandleEntryStrategy {
             Log.log(`[${this.logTag}] ALERT: ${e?.message ?? e} - not trading`);
             return;
         }
-        const strike = this.atmStrike(ltp);
-        Log.log(`[${this.logTag}] first tick, NIFTY ${ltp} -> BUY CE ${strike}, quantity ${this.configuredQuantity()} per broker (${this.brokers().join(', ')})`);
-        await this.startCycle(key, { index: 'NIFTY', strike, right: 'CE' }, () => 1, undefined);
+        this.starting = true;
+        try {
+            const key = `${localDayKey()} run ${Date.now()}`; // one key per run: enabling the block again is a new run
+            const strike = this.atmStrike(ltp);
+            Log.log(`[${this.logTag}] enabled and idle, NIFTY ${ltp} -> BUY CE ${strike}, quantity ${this.configuredQuantity()} per broker (${this.brokers().join(', ')})`);
+            await this.startCycle(key, { index: 'NIFTY', strike, right: 'CE' }, () => 1, undefined);
+        } finally {
+            this.starting = false;
+        }
+    }
+
+    // The run is over: the block is set to enabled: false in config.yml (the switch lives there, hot-reloaded), and this instance stops at once.
+    protected async onCycleEnded(): Promise<void> {
+        if (!this.enabled) return;
+        try {
+            const cfg = configService.getConfig();
+            const block = (cfg.strategies || []).find((b) => b.type === this.strategyType && (b.userId || b.type) === this.userId);
+            if (block && block.enabled) {
+                block.enabled = false;
+                configService.writeConfig(cfg);
+                configService.reloadNow();
+            }
+            this.enabled = false;
+            Log.log(`[${this.logTag}] test run finished - set enabled: false in config.yml; set it to true to run again`);
+        } catch (e: any) {
+            Log.log(`[${this.logTag}] ALERT: test run finished but enabled: false could not be written to config.yml - set it by hand (it will buy again on the next tick): ${e?.message ?? e}`);
+        }
     }
 }

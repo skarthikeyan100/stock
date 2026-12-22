@@ -43,6 +43,7 @@ rsync -avz --progress \
   --exclude 'config.yml' \
   --exclude '.*_session*.json' \
   --exclude 'userToken.txt' \
+  --exclude 'scripts/start-data.sh' \
   --exclude '*.pem' \
   --exclude '.bulkpcr_armed_slots.*' \
   --exclude '.topStockOptionsOpeningGap_firedToday.*' \

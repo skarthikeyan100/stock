@@ -430,7 +430,6 @@ strategies:
       - kite
       - ant
       - breeze
-      - prism
   - type: NextWeekStrategy
     enabled: false
     userId: NextWeek-NIFTY
