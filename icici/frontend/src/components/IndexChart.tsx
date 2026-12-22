@@ -114,17 +114,6 @@ export default function IndexChart({ index, quote, points }: { index: PageIndex;
     ctx.strokeStyle = col;
     ctx.lineWidth = 1.6;
     ctx.stroke();
-
-    const lastLtp = shown[shown.length - 1].ltp;
-    const ly = Y(lastLtp);
-    ctx.setLineDash([4, 3]);
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(0, ly); ctx.lineTo(W - R, ly); ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.fillStyle = col;
-    ctx.fillRect(W - R, ly - 8, R, 16);
-    ctx.fillStyle = '#fff';
-    ctx.fillText(fmt(lastLtp), W - R + 4, ly + 3);
   }, [shown, size, themeTick, t0, t1, move]);
 
   const label = index === 'SENSEX' ? 'SENSEX' : 'NIFTY 50';

@@ -49,8 +49,6 @@ function draw(){
  x.beginPath();s.forEach((q,i)=>i?x.lineTo(X(q.t),Y(q.v)):x.moveTo(X(q.t),Y(q.v)));
  x.lineTo(X(t1),H-B);x.lineTo(X(s[0].t),H-B);x.fillStyle=g;x.fill();
  x.beginPath();s.forEach((q,i)=>i?x.lineTo(X(q.t),Y(q.v)):x.moveTo(X(q.t),Y(q.v)));x.strokeStyle=col;x.lineWidth=1.6;x.stroke();
- const ly=Y(s.at(-1).v);x.setLineDash([4,3]);x.beginPath();x.moveTo(0,ly);x.lineTo(W-R,ly);x.strokeStyle=col;x.lineWidth=1;x.stroke();x.setLineDash([]);
- x.fillStyle=col;x.fillRect(W-R,ly-8,R,16);x.fillStyle='#fff';x.fillText(f(s.at(-1).v),W-R+4,ly+3);
  const ltp=s.at(-1).v,ch=ltp-prevClose;
  const el=document.getElementById('ltp');el.textContent=f(ltp);el.className='ltp '+(ch>=0?'up':'dn');
  document.getElementById('day').innerHTML=`<span class="${ch>=0?'up':'dn'}">${sg(ch)} (${f(ch/prevClose*100)}%)</span>`;
