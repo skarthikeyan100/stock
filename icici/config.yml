@@ -419,6 +419,18 @@ strategies:
     index: NIFTY
     brokers:
       - breeze
+  - type: RemoteTradeTestStrategy
+    enabled: false
+    userId: RemoteTradeTest-NIFTY
+    quantity: 65
+    target: 2
+    completeStop: 100
+    index: NIFTY
+    brokers:
+      - kite
+      - ant
+      - breeze
+      - prism
   - type: NextWeekStrategy
     enabled: false
     userId: NextWeek-NIFTY
