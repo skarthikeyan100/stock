@@ -39,14 +39,16 @@ const SIGNALS = {
     },
 };
 const VARIANTS = [];
-for (const [kind, name] of [['cross', '5/13 EMA cross'], ['slope', 'normSlope 0.2']])
-    for (const minutes of [1, 2, 5]) VARIANTS.push({ kind, minutes, name: `${name}, ${minutes} min` });
+for (const [kind, name, periods, sizes, extra] of [
+    ['cross', '9/21 EMA cross', '9/21', [1, 3, 5], { fastEmaPeriod: 9, slowEmaPeriod: 21 }],
+    ['slope', 'normSlope 0.05 (50 EMA)', '50', [1, 2, 3], { slowEmaPeriod: 50, minNormSlope: 0.05 }],
+]) for (const minutes of sizes) VARIANTS.push({ kind, minutes, extra, name: `${name}, ${minutes} min` });
 
 // The variants as streaming-backtest.js takes them: each swaps only the strategy's signal function (dispatched on cfg.kind).
 dist('lib/emaCrossover').evaluateNiftyEmaSlope = (candles, series, state, cfg) => SIGNALS[cfg.kind](candles, series, state, cfg);
 const RUNS = VARIANTS.map((variant, k) => ({
     userId: `EmaCrossover-V${k + 1}`,
-    overrides: { ...BASE, candleMinutes: variant.minutes },
+    overrides: { ...BASE, ...variant.extra, candleMinutes: variant.minutes },
     setup: (strategy, { contractOf }) => {
         const onClosed = strategy.onCandleClosed.bind(strategy);
         strategy.onCandleClosed = (candles, start, label, params, ltp) => onClosed(candles, start, label, { ...params, kind: variant.kind }, ltp);
@@ -105,9 +107,9 @@ body{font:14px system-ui,sans-serif;margin:24px;color:#1a1a1a}table{border-colla
 <h2>By day (P&L, trades)</h2>${table(['Day', 'NIFTY ticks', ...VARIANTS.flatMap((v) => [v.name, 'n'])], dayRows)}
 <h2>Trades</h2>${details.join('')}
 <h2>Rules used</h2><ul>
-<li><b>5/13 EMA cross:</b> buy ATM CE on a fresh cross up, ATM PE on a cross down, no slope filter; signal exit on the opposite cross.</li>
-<li><b>normSlope 0.2:</b> (13 EMA now - 13 EMA 3 candles ago) / ATR(14). Buy CE when it moves up through +0.2, PE when it moves down through -0.2, no cross needed; signal exit when it falls back inside 0.1.</li>
-<li>Both: target +${settings.target}, stop -${settings.completeStop} option points (settings), no entry before ${START} or from 15:00, one position at a time, 16-candle warm-up from 09:15. No day max profit or max loss.</li>
+<li><b>9/21 EMA cross:</b> buy ATM CE on a fresh cross up, ATM PE on a cross down, no slope filter; signal exit on the opposite cross. Needs 24 candles of today (first signal 1 min 09:39, 3 min 10:27, 5 min 11:15).</li>
+<li><b>normSlope 0.05:</b> (50 EMA now - 50 EMA 3 candles ago) / ATR(14). Buy CE when it moves up through +0.05, PE when it moves down through -0.05; signal exit when it falls back inside 0.025. Needs 53 candles of today (1 min 10:08, 2 min 11:01, 3 min 11:54).</li>
+<li>Both: target +${settings.target}, stop -${settings.completeStop} option points (settings), no entry before ${START} or from 15:00, one position at a time, today's candles only. No day max profit or max loss.</li>
 <li>Fills: limit buy at the last price, filled on a later tick at or below it (5 minute entry timeout); target fills at its limit; other exits at the last price.</li></ul></body></html>`);
     console.log('wrote ' + OUT);
     process.exit(0);
