@@ -1,4 +1,4 @@
-// Streaming backtest engine for LimitEntryStrategy subclasses on NIFTY options: every variant runs side by side in one pass over a backup day.
+// Streaming backtest engine for LimitEntryStrategy subclasses (and, via setup, RuleBasedStrategy) on NIFTY options: every variant runs side by side in one pass over a backup day.
 // The CSVs are read once, line by line. Each variant has its own userId, orders and positions; the market data is shared.
 // Fill model: limit buy fills on a later tick at or below it, resting sell at its limit, market closes at the last price; no slippage or charges.
 // Require it from a script that runs in a directory holding dist/ and config.yml, with MOCK_BROKER=true, no network (see ema-variants-backtest.sh).
@@ -144,9 +144,15 @@ async function runDay({ day, niftyFile, optionFile, strategyType, Strategy, vari
         fs.rmSync(stateFile, { force: true });
         const ctx = { strategy, broker, stateFile, buys: new Map(), sells: new Map(), held: new Map(), closeWhy: new Map(), trades: [], alerts: [] };
         // A stop loss and a signal exit both go out as the same market close: remember why the strategy asked for it.
-        const closeLeg = strategy.closeLeg.bind(strategy);
-        strategy.closeLeg = (leg, why) => { ctx.closeWhy.set(leg.tsym, why); return closeLeg(leg, why); };
-        if (variant.setup) variant.setup(strategy, { contractOf: (tsym) => byTsym.get(tsym) });
+        if (strategy.closeLeg) {
+            const closeLeg = strategy.closeLeg.bind(strategy);
+            strategy.closeLeg = (leg, why) => { ctx.closeWhy.set(leg.tsym, why); return closeLeg(leg, why); };
+        }
+        // contractAt / price / sell: for a strategy whose orders do not go through the mock client (RuleBasedStrategy).
+        if (variant.setup) variant.setup(strategy, {
+            contractOf: (tsym) => byTsym.get(tsym), contractAt: (strike, right) => dirMap.get(U.contractKey(strike, right)),
+            price, ctx, sell: (tsym, qty, px, why) => sell(ctx, tsym, qty, px, why),
+        });
         users.set(userId, ctx);
         return ctx;
     });
