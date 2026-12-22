@@ -83,19 +83,17 @@ async function main() {
         out.variants.forEach((r, v) => results[v].push(r));
         console.log(`${d.day} done, ${ist(out.from)}-${ist(out.to)}, trades=${out.variants.reduce((s, r) => s + r.trades.length, 0)}, alerts=${out.variants.reduce((s, r) => s + r.alerts.length, 0)}, skipped signals=${skipped[d.day] || 0}`);
     }
-    const stats = VARIANTS.map((v, k) => {
-        const trades = results[k].flatMap((r) => r.trades), daily = results[k].map((r) => sum(r.trades));
-        let run = 0, peak = 0, dd = 0;
-        for (const t of trades) { run += t.pnl; peak = Math.max(peak, run); dd = Math.max(dd, peak - run); }
-        const s = { n: trades.length, wins: trades.filter((t) => t.pnl > 0).length, total: sum(trades), green: daily.filter((x) => x > 0).length, best: Math.max(...daily), worst: Math.min(...daily), dd,
-            ce: sum(trades.filter((t) => / CE$/.test(t.side))), by: (w) => trades.filter((t) => (WHY[t.why] || 'other') === w).length, trades };
-        console.log(`SUMMARY [${v.exit.name}] ${v.name}: trades=${s.n} win%=${s.n ? (100 * s.wins / s.n).toFixed(1) : '-'} total=${s.total.toFixed(0)} dd=${dd.toFixed(0)} green=${s.green}/${daily.length} best=${s.best.toFixed(0)} worst=${s.worst.toFixed(0)}`);
-        return s;
-    });
-    const summary = EXITS.map((exit) => `<h3>Exits: ${exit.name}</h3>` + table(['Variant', 'Trades', 'Win %', 'Gross P&L', 'Per trade', 'Green days', 'Best day', 'Worst day', 'Max drawdown', 'Target', 'Stop', 'Timeout', 'Day end'],
-        VARIANTS.map((v, k) => [v, stats[k]]).filter(([v]) => v.exit === exit).map(([v, s]) => `<tr><td>${v.name}</td><td>${s.n}</td><td>${s.n ? (100 * s.wins / s.n).toFixed(1) : '-'}%</td>${rs(s.total)}<td>${s.n ? (s.total / s.n).toFixed(0) : '-'}</td><td>${s.green} / ${days.length}</td>${rs(s.best)}${rs(s.worst)}<td>${Math.round(s.dd).toLocaleString('en-IN')}</td><td>${s.by('target')}</td><td>${s.by('stop')}</td><td>${s.by('timeout')}</td><td>${s.by('other')}</td></tr>`))).join('');
-    const byDay = EXITS.map((exit) => { const ks = VARIANTS.map((v, k) => k).filter((k) => VARIANTS[k].exit === exit);
-        return `<h3>Exits: ${exit.name}</h3>` + table(['Day', 'NIFTY ticks', ...ks.map((k) => VARIANTS[k].name)], days.map((d, x) => `<tr><td>${d.day}</td><td>${d.from} - ${d.to}</td>${ks.map((k) => rs(sum(results[k][x].trades))).join('')}</tr>`)); }).join('');
+    // Day-wise only: no P&L is added up across days. Variants (both exit sets together) are ranked by profitable days, then fewest losing days.
+    const ranked = VARIANTS.map((v, k) => {
+        const daily = results[k].map((r) => ({ n: r.trades.length, pnl: sum(r.trades) }));
+        return { k, v, daily, up: daily.filter((d) => d.pnl > 0).length, down: daily.filter((d) => d.pnl < 0).length, none: daily.filter((d) => d.n === 0).length };
+    }).sort((a, b) => b.up - a.up || a.down - b.down);
+    const exitShort = (e) => (e.completeStop === 'none' ? 'no stop' : `stop ${e.completeStop}`);
+    ranked.forEach((r) => console.log(`RANK ${r.v.name}, ${exitShort(r.v.exit)}: profitable=${r.up} losing=${r.down} noTrade=${r.none} | ${r.daily.map((d, x) => `${days[x].day}:${d.pnl.toFixed(0)}(${d.n})`).join(' ')}`));
+    const ranking = table(['Variant', 'Exits', 'Profitable days', 'Losing days', 'No-trade days'],
+        ranked.map((r) => `<tr><td>${r.v.name}</td><td>${r.v.exit.name}</td><td>${r.up}</td><td>${r.down}</td><td>${r.none}</td></tr>`));
+    const byDay = EXITS.map((exit) => { const rows = ranked.filter((r) => r.v.exit === exit);
+        return `<h3>Exits: ${exit.name}</h3>` + table(['Day', 'NIFTY ticks', ...rows.map((r) => `${r.v.name} (${r.up} up)`)], days.map((d, x) => `<tr><td>${d.day}</td><td>${d.from} - ${d.to}</td>${rows.map((r) => (r.daily[x].n ? rs(r.daily[x].pnl) : '<td>-</td>')).join('')}</tr>`)); }).join('');
     const details = VARIANTS.map((v, k) => {
         const rows = results[k].flatMap((r) => { let c = 0; return r.trades.map((t) => { c += t.pnl; return `<tr><td>${r.day}</td><td>${t.tsym}</td><td>${ist(t.entryAt)}</td><td>${t.entry.toFixed(2)}</td><td>${ist(t.exitAt)}</td><td>${t.exit.toFixed(2)}</td><td>${t.qty}</td>${rs(t.pnl)}${rs(c)}<td>${WHY[t.why] || t.why}</td></tr>`; }); });
         return `<details><summary>${v.name}; ${v.exit.name}</summary>${table(['Day', 'Contract', 'Buy time', 'Buy', 'Sell time', 'Sell', 'Qty', 'P&L', 'Day running', 'Exit'], rows)}</details>`;
@@ -104,7 +102,7 @@ async function main() {
 body{font:14px system-ui,sans-serif;margin:24px;color:#1a1a1a}table{border-collapse:collapse;margin:8px 0 20px}th,td{border:1px solid #ccc;padding:4px 8px;text-align:right}th{background:#f2f2f2}td:first-child,th:first-child{text-align:left}.p{color:#0a7a2f}.n{color:#b3261e}.w{overflow-x:auto}summary{cursor:pointer;margin:8px 0;font-weight:600}</style></head><body>
 <h1>RuleBasedStrategy, RSI 60/40: ${days.length} backup days (${days[0].day} to ${days[days.length - 1].day})</h1>
 <p>RSI &gt; 60 buys CE, RSI &lt; 40 buys PE, at a candle close. Gross rupees, 1 lot (65): <b>no brokerage, taxes or slippage</b>. Each variant runs alone.</p>
-<h2>Summary</h2>${summary}<h2>By day</h2>${byDay}<h2>Trades</h2>${details}
+<h2>Ranking by profitable days</h2>${ranking}<h2>P&L by day (- = no trade)</h2>${byDay}<h2>Trades</h2>${details}
 <h2>Rules used</h2><ul><li>Wilder RSI on today's candles only, aligned to 09:15. RSI 14 needs 15 candles, RSI 28 needs 29 (5 min: first signal about 11:40).</li>
 <li>Entries 10:00-15:00, one position at a time; while RSI stays beyond the level the strategy re-enters at the next candle close after an exit.</li>
 <li>ATM option (deeper in the money if below ${minPremium}), market fill at its last price. Exits checked on each option tick; anything open is closed at the last stored price.</li>
