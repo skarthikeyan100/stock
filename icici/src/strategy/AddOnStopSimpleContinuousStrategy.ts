@@ -42,9 +42,19 @@ export default class AddOnStopSimpleContinuousStrategy extends SimpleContinuousS
 
 
     // The add replaces the hedge whenever the opposite leg is open: the inherited hedge path (which would hold the hedge back on onePositionPerSide) is not used then.
+    // An added leg (its own order) is never hedged (header): it shares the ticks of its contract with the leg it was added to, so it fell through to the inherited
+    // trigger on the same tick as that leg and bought a second opposite hedge while the first was still in flight (and one more per add once the opposite closed).
     protected needsHedge(leg: SimpleLeg): boolean {
+        if (leg.added) return false;
         if (leg.status === 'open' && this.openLegs().some((l) => l.right === opposite(leg.right))) return false;
         return super.needsHedge(leg);
+    }
+
+
+    // Every buy for an OPEN leg passes here (its ticks, protectOpenLeg after a target close, the waiting-hedge retry): an open added leg gets none (header).
+    protected async runHedge(leg: SimpleLeg, reason: string, same: boolean): Promise<void> {
+        if (leg.added && leg.status === 'open') return;
+        return super.runHedge(leg, reason, same);
     }
 
 

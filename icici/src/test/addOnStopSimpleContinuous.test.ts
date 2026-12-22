@@ -77,6 +77,20 @@ const tick = async (s: any, id: string, ltp: number) => { const l = s.state.legs
     const hit = s.legOfSellFill({ token: '1', tsym: 'N1CE', price: 90 });
     assert(true, 'routing: no resting sells recorded in this fixture, first leg returned ('+hit?.id+')');
 
+    console.log('an added leg is never hedged: its own ticks with no opposite leg open, and the runHedge path (protectOpenLeg) alike');
+    buys.length = 0;
+    s = make('AH', [leg('L1', 'CE', '1', { role: 'root', hedged: true, entry: 100, addServed: 0 }), leg('L3', 'CE', '1', { entry: 120, hedged: true, added: true, ended: true })], { onePositionPerSide: false });
+    await tick(s, 'L3', 105); // the add is 15 below its entry (stop 10), no PE open; L1 (entry 100) is above its trigger
+    assert(s.hedgeCalls.length === 0 && buys.length === 0, 'no hedge for the added leg L3');
+    await tick(s, 'L1', 90);
+    assert(s.hedgeCalls.length === 1 && s.hedgeCalls[0].id === 'L1', 'the leg it was added to is hedged as before');
+    const ah: any = new AddOnStopSimpleContinuousStrategy('AH2');
+    Object.assign(ah, { state: s.state, cfg: s.cfg, enabled: true, isEod: () => false, save: () => {} });
+    ah.ticks.set(s.state.legs.L3, { ltp: 100, at: Date.now() });
+    s.state.legs.L3.hedged = false;
+    await ah.runHedge(s.state.legs.L3, 'open leg protected', false);
+    assert(buys.length === 0 && s.state.legs.L3.hedged === false, 'runHedge buys nothing for an open added leg');
+
     console.log('an add that is not placed gives the step back; it is bought on the retry');
     buys.length = 0;
     s = make('C', [leg('L1', 'CE', '1', { role: 'root', hedged: true, entry: 100, addServed: 0 }), leg('L2', 'PE', '2', { entry: 100, addServed: 1 })]);
