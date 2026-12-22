@@ -7,6 +7,7 @@ import OrderEntry from '../components/OrderEntry';
 import TradingFaq from '../components/TradingFaq';
 import NiftyTicker from '../components/NiftyTicker';
 import IndexChart from '../components/IndexChart';
+import ChartBoundary from '../components/ChartBoundary';
 import { useIndexQuote } from '../hooks/useIndexQuote';
 import PositionCard from '../components/PositionCard';
 import NotificationBell from '../components/NotificationBell';
@@ -122,7 +123,9 @@ export default function TradingPage() {
 
       {/* Live index chart above Flash Trade: the full page width */}
       <div className="index-chart-wrap" style={{ ['--sticky-header-h' as string]: `${headerHeight}px` }}>
-        <IndexChart index={index ?? 'NIFTY'} points={indexPoints} onSelect={orderMode === 'locked' ? setIndex : undefined} />
+        <ChartBoundary>
+          <IndexChart index={index ?? 'NIFTY'} points={indexPoints} onSelect={orderMode === 'locked' ? setIndex : undefined} />
+        </ChartBoundary>
       </div>
 
       <Container className="py-4" style={{ maxWidth: 700 }}>

@@ -59,8 +59,10 @@ export default function IndexChart({ index, points, onSelect }: { index: PageInd
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !size.w || !size.h) return;
-    const ctx = canvas.getContext('2d');
+    let ctx: CanvasRenderingContext2D | null = null;
+    try { ctx = canvas.getContext('2d'); } catch { /* no canvas: the chart stays blank, the page still renders */ }
     if (!ctx) return;
+    try {
     const dpr = window.devicePixelRatio || 1;
     canvas.width = Math.round(size.w * dpr);
     canvas.height = Math.round(size.h * dpr);
@@ -120,6 +122,7 @@ export default function IndexChart({ index, points, onSelect }: { index: PageInd
     ctx.strokeStyle = col;
     ctx.lineWidth = 1.6;
     ctx.stroke();
+    } catch (err) { console.error('[IndexChart] draw failed:', err); }
   }, [shown, size, themeTick, t0, t1, move]);
 
   const label = index === 'SENSEX' ? 'SENSEX' : 'NIFTY 50';
