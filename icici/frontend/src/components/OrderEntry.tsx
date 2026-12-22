@@ -292,9 +292,11 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
         <div className="d-flex align-items-center gap-2 flex-wrap">
           {flashButton('call')}
           {flashButton('put')}
-          <small className="text-muted" style={{ fontSize: '0.75rem' }}>
-            Predict the trend {demo ? '(demo)' : ''}
-          </small>
+          {!compactFlash && (
+            <small className="text-muted" style={{ fontSize: '0.75rem' }}>
+              Predict the trend {demo ? '(demo)' : ''}
+            </small>
+          )}
           {!demo && (
             <Button variant="link" size="sm" className="p-0" onClick={() => setShowFlashSettings(true)}>
               Settings
