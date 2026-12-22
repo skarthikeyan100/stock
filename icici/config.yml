@@ -424,7 +424,7 @@ strategies:
     userId: RemoteTradeTest-NIFTY
     quantity: 65
     target: 2
-    completeStop: 100
+    completeStop: 2
     index: NIFTY
     brokers:
       - kite
