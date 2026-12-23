@@ -10,7 +10,9 @@ Usage: earnings-trend-backtest.py SYMBOL
        earnings-trend-backtest.py ALL --results-day-gap   (every downloaded symbol; trades saved to ~/tools/data/yahoo/gap_rule_trades.csv)
        earnings-trend-backtest.py ALL --moves   (per results event: previous day's close-open; results day = the session after the announcement: gap, close-open,
                                                  high-open, open-low; saved to results_day_moves.csv)
-                                                [--min-gap 1.0]  events with a smaller gap (in %, either way) are left out of the TCS list"""
+                                                [--min-gap 1.0]  events with a smaller gap (in %, either way) are left out of the TCS list
+       earnings-trend-backtest.py ALL --sl-target [--min-gap 2.0]   (results day: enter at the open in the gap direction, exit on a
+                                                 stop loss / target in %, else at the close; 1h candles, stop first if one candle has both)"""
 import sys
 from pathlib import Path
 import pandas as pd
@@ -93,6 +95,55 @@ def moves():
             print(f">={v:<4}%  {len(x):6}   {(x.matches_gap == 'yes').mean() * 100:5.1f}%   {(x.ended == 'with').mean() * 100:5.1f}%   {move:+.2f}%")
     print(f"\nTCS, gap >= {min_gap}%")
     print(m[(m.symbol == "TCS") & (m.gap.abs() >= min_gap)].drop(columns=["symbol", "with_gap", "against_gap"]).to_string(index=False, float_format=lambda v: f"{v:+.2f}"))
+
+def sl_target():
+    min_gap = float(sys.argv[sys.argv.index("--min-gap") + 1]) if "--min-gap" in sys.argv else 2.0
+    events = []
+    for d in sorted(p for p in root.iterdir() if p.is_dir()):
+        if not ((d / "1h.csv").exists() and (d / "results_dates.csv").exists()):
+            continue
+        c = pd.read_csv(d / "1h.csv", parse_dates=["Datetime"], index_col="Datetime").tz_convert("Asia/Kolkata").dropna(subset=["Open", "Close"])
+        days = {k: v for k, v in c.groupby(c.index.date)}
+        keys = sorted(days)
+        for x in pd.read_csv(d / "results_dates.csv")["Earnings Date"]:
+            r = pd.Timestamp(x).tz_convert("Asia/Kolkata").date()
+            i = next((n for n, k in enumerate(keys) if k > r), None)
+            if not i:
+                continue
+            day = days[keys[i]]
+            o, gap = day.Open.iloc[0], (day.Open.iloc[0] / days[keys[i - 1]].Close.iloc[-1] - 1) * 100
+            if abs(gap) < min_gap:
+                continue
+            up = gap > 0
+            # per candle: (best move, worst move, close move) in % from the entry, in the trade's direction
+            bars = [(((b.High if up else b.Low) / o - 1) * (100 if up else -100), ((b.Low if up else b.High) / o - 1) * (100 if up else -100),
+                     (b.Close / o - 1) * (100 if up else -100)) for b in day.itertuples()]
+            events.append((keys[i], bars))
+    rows = []
+    for sl in (0.5, 1, 1.5, 2, None):
+        for tg in (1, 2, 3, 4, None):
+            res, hits = [], {"target": 0, "stop": 0, "close": 0, "both": 0}
+            for k, bars in events:
+                pnl, why = bars[-1][2], "close"
+                for best, worst, _ in bars:
+                    s_hit, t_hit = sl is not None and worst <= -sl, tg is not None and best >= tg
+                    if s_hit or t_hit:
+                        pnl, why = (-sl, "stop") if s_hit else (tg, "target")
+                        hits["both"] += bool(s_hit and t_hit)
+                        break
+                hits[why] += 1
+                res.append((k.year, pnl))
+            t = pd.DataFrame(res, columns=["year", "pnl"])
+            by = t.groupby("year").pnl.mean()
+            rows.append(dict(stop=sl or "none", target=tg or "none", win=(t.pnl > 0).mean() * 100, average=t.pnl.mean(),
+                             **{f"{h}_hit": n for h, n in hits.items()}, **{str(y): v for y, v in by.items()}))
+    print(f"gap >= {min_gap}%: {len(events)} trades; 'both' = stop and target in the same 1h candle (counted as stop); year columns = average % per trade")
+    out = pd.DataFrame(rows).sort_values("average", ascending=False)
+    print(out.to_string(index=False, float_format=lambda v: f"{v:.2f}"))
+
+if sym == "ALL" and "--sl-target" in sys.argv:
+    sl_target()
+    sys.exit()
 
 if sym == "ALL" and "--moves" in sys.argv:
     moves()
