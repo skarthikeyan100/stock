@@ -20,6 +20,7 @@ Documentation index: `docs/README.md`.
 - **Git Branches and Worktrees:** Do not create a branch or use `git worktree`; commit on the current branch.
 - **Session Efficiency:** Don't re-read a file already read in the same session unless it may have changed. Avoid Claude-in-Chrome unless user approved.
 - **Trading Activities Only via Trader Agent or Pre-Market/After-Close Skills:** Any trading-related activity (live strategies, orders, positions, broker sessions, restarts of the trading processes, latches, enabling/disabling strategies or users) is done only by the `trader` agent or the `pre-market` and `after-close` skills. No other agent (general-purpose, Explore, Plan or any other subagent) may perform it.
+- **"Just deploy":** run only the `rsync` command in `scripts/deploy.sh` (same excludes) to copy the code to the remote server. No `tsc`, no frontend build or Cloudflare publish, no checks of the server's state or processes: trading there is managed by the remote server.
 - **Follow Standing Instructions:** Follow behavioral instructions literally until told otherwise. Stay silent on ignored monitor events.
 
 ## Architecture & Services
