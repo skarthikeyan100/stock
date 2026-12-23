@@ -132,6 +132,10 @@ strategies:
     enabled: false
     brokers:
       - kite
+    levelMode: pivot
+    candleMinutes: 5
+    pivotCandles: 2
+    lookbackCandles: 5
     quantity: 1755
     logEnabled: true
     stop: 10
@@ -142,7 +146,9 @@ strategies:
     postAverageTargetDistance: 1
     refillCancelDistance: 50
     minPremium: 50
-    maxInvestment: 200000
+    maxPremium: 150
+    firstLegPercent: 25
+    maxInvestment: 300000
     maxProfit: 100%
     cooldownSeconds: 60
     marketSentiment: none
