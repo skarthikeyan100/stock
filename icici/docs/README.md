@@ -28,6 +28,7 @@ Pending work lives in `../ToDo.md` (kept at the repo root because `CLAUDE.md` an
 - `SPEC-forecast-contractor-portal-v2.1.md` - current research-portal spec (draft)
 - `SPEC-forecast-contractor-portal-v2.md`, `SPEC-differences.md` - v2 and its diff, still under the other reviewer's review
 - `Business-Agreement-v1.1-amendment-text.md` - source text of the v1.1 agreements
+- `SPEC-results-day-gap.md` - saved config and backtest of the results-day gap rule (not built)
 
 ## reports/
 - `eod-YYYY-MM-DD.md` end-of-day reports (written by the trader role), `backtest-simple-continuous-stop.md`, `backtest-by-section.md` (strategies by time of day)

@@ -11,7 +11,7 @@ Usage: earnings-trend-backtest.py SYMBOL
        earnings-trend-backtest.py ALL --moves   (per results event: previous day's close-open; results day = the session after the announcement: gap, close-open,
                                                  high-open, open-low; saved to results_day_moves.csv)
                                                 [--min-gap 1.0]  events with a smaller gap (in %, either way) are left out of the TCS list
-       earnings-trend-backtest.py ALL --sl-target [--min-gap 2.0]   (results day: enter at the open in the gap direction, exit on a
+       earnings-trend-backtest.py ALL --sl-target [--min-gap 2.0] [--other-days]   (--other-days: every day that does not follow results; results day: enter at the open in the gap direction, exit on a
                                                  stop loss / target in %, else at the close; 1h candles, stop first if one candle has both)"""
 import sys
 from pathlib import Path
@@ -99,17 +99,16 @@ def moves():
 def sl_target():
     min_gap = float(sys.argv[sys.argv.index("--min-gap") + 1]) if "--min-gap" in sys.argv else 2.0
     events = []
+    other = "--other-days" in sys.argv
     for d in sorted(p for p in root.iterdir() if p.is_dir()):
         if not ((d / "1h.csv").exists() and (d / "results_dates.csv").exists()):
             continue
         c = pd.read_csv(d / "1h.csv", parse_dates=["Datetime"], index_col="Datetime").tz_convert("Asia/Kolkata").dropna(subset=["Open", "Close"])
         days = {k: v for k, v in c.groupby(c.index.date)}
         keys = sorted(days)
-        for x in pd.read_csv(d / "results_dates.csv")["Earnings Date"]:
-            r = pd.Timestamp(x).tz_convert("Asia/Kolkata").date()
-            i = next((n for n, k in enumerate(keys) if k > r), None)
-            if not i:
-                continue
+        dates = [pd.Timestamp(x).tz_convert("Asia/Kolkata").date() for x in pd.read_csv(d / "results_dates.csv")["Earnings Date"]]
+        after = {next((n for n, k in enumerate(keys) if k > r), None) for r in dates if keys[0] <= r}
+        for i in (set(range(1, len(keys))) - after if other else after - {None, 0}):
             day = days[keys[i]]
             o, gap = day.Open.iloc[0], (day.Open.iloc[0] / days[keys[i - 1]].Close.iloc[-1] - 1) * 100
             if abs(gap) < min_gap:
@@ -137,7 +136,7 @@ def sl_target():
             by = t.groupby("year").pnl.mean()
             rows.append(dict(stop=sl or "none", target=tg or "none", win=(t.pnl > 0).mean() * 100, average=t.pnl.mean(),
                              **{f"{h}_hit": n for h, n in hits.items()}, **{str(y): v for y, v in by.items()}))
-    print(f"gap >= {min_gap}%: {len(events)} trades; 'both' = stop and target in the same 1h candle (counted as stop); year columns = average % per trade")
+    print(f"{'other days' if other else 'results days'}, gap >= {min_gap}%: {len(events)} trades; 'both' = stop and target in the same 1h candle (counted as stop); year columns = average % per trade")
     out = pd.DataFrame(rows).sort_values("average", ascending=False)
     print(out.to_string(index=False, float_format=lambda v: f"{v:.2f}"))
 
