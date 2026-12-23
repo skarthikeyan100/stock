@@ -7,7 +7,9 @@ Confirm on the trend day, same direction as the evening: 'gap' = open vs evening
 Result = stock move in % in the trade's direction (no option prices, no costs).
 Usage: earnings-trend-backtest.py SYMBOL
        earnings-trend-backtest.py SYMBOL --results-day-gap   (trend day only: follow the opening gap, open to close, no evening check, 1h data)
-       earnings-trend-backtest.py ALL --results-day-gap   (every downloaded symbol; trades saved to ~/tools/data/yahoo/gap_rule_trades.csv)"""
+       earnings-trend-backtest.py ALL --results-day-gap   (every downloaded symbol; trades saved to ~/tools/data/yahoo/gap_rule_trades.csv)
+       earnings-trend-backtest.py ALL --moves   (per results event: close-open of the two days before, the trade day's gap, close-open,
+                                                 high-open, open-low; saved to results_day_moves.csv)"""
 import sys
 from pathlib import Path
 import pandas as pd
@@ -50,6 +52,42 @@ def gap_all():
     per = ev.groupby("symbol").result_pct.apply(lambda x: (x > 0).mean())
     print(f"\nstocks profitable more than half the time: {(per > .5).sum()} of {len(per)}")
     print(f"gaps over 15% (check for unadjusted splits): {t[t.gap_pct.abs() > 15][['symbol', 'trade_day', 'gap_pct']].values.tolist()}")
+
+def moves():
+    rows = []
+    for d in sorted(p for p in root.iterdir() if p.is_dir()):
+        if not ((d / "1h.csv").exists() and (d / "results_dates.csv").exists()):
+            continue
+        c = pd.read_csv(d / "1h.csv", parse_dates=["Datetime"], index_col="Datetime").tz_convert("Asia/Kolkata")
+        g = c.groupby(c.index.date).agg(o=("Open", "first"), h=("High", "max"), l=("Low", "min"), c=("Close", "last")).dropna()
+        keys = list(g.index)
+        pct = lambda a, b, base: (a - b) / base * 100
+        for x in pd.read_csv(d / "results_dates.csv")["Earnings Date"]:
+            r = pd.Timestamp(x).tz_convert("Asia/Kolkata").date()
+            i = next((n for n, k in enumerate(keys) if k > r), None)
+            if i is None or i < 2:
+                continue
+            a, p, t = g.iloc[i - 2], g.iloc[i - 1], g.iloc[i]
+            if t.o == p.c:
+                continue
+            up = t.o > p.c
+            ho, ol = pct(t.h, t.o, t.o), pct(t.o, t.l, t.o)
+            rows.append(dict(symbol=d.name, results_day=keys[i - 1], trade_day=keys[i], before_close_open=pct(a.c, a.o, a.o),
+                             results_close_open=pct(p.c, p.o, p.o), gap=pct(t.o, p.c, p.c), trade_close_open=pct(t.c, t.o, t.o),
+                             trade_high_open=ho, trade_open_low=ol, with_gap=ho if up else ol, against_gap=ol if up else ho,
+                             ended="with" if (t.c > t.o) == up and t.c != t.o else "against"))
+    m = pd.DataFrame(rows)
+    m.sort_values(["trade_day", "symbol"]).to_csv(root / "results_day_moves.csv", index=False, float_format="%.2f")
+    for n, x in [("all events", m), ("ended with the gap", m[m.ended == "with"]), ("ended against the gap", m[m.ended == "against"])]:
+        print(f"\n{n}: {len(x)}   median move with gap {x.with_gap.median():.2f}%, against {x.against_gap.median():.2f}%")
+        print("  reached from open, with the gap:    " + "   ".join(f">={v}%: {(x.with_gap >= v).mean() * 100:.0f}%" for v in (0.25, 0.5, 1, 2)))
+        print("  reached from open, against the gap: " + "   ".join(f">={v}%: {(x.against_gap >= v).mean() * 100:.0f}%" for v in (0.25, 0.5, 1, 2)))
+    print("\nTCS")
+    print(m[m.symbol == "TCS"].drop(columns=["symbol", "with_gap", "against_gap"]).to_string(index=False, float_format=lambda v: f"{v:+.2f}"))
+
+if sym == "ALL" and "--moves" in sys.argv:
+    moves()
+    sys.exit()
 
 if sym == "ALL":
     gap_all()
