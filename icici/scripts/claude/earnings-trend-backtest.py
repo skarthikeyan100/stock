@@ -9,7 +9,8 @@ Usage: earnings-trend-backtest.py SYMBOL
        earnings-trend-backtest.py SYMBOL --results-day-gap   (trend day only: follow the opening gap, open to close, no evening check, 1h data)
        earnings-trend-backtest.py ALL --results-day-gap   (every downloaded symbol; trades saved to ~/tools/data/yahoo/gap_rule_trades.csv)
        earnings-trend-backtest.py ALL --moves   (per results event: previous day's close-open; results day = the session after the announcement: gap, close-open,
-                                                 high-open, open-low; saved to results_day_moves.csv)"""
+                                                 high-open, open-low; saved to results_day_moves.csv)
+                                                [--min-gap 1.0]  events with a smaller gap (in %, either way) are left out of the TCS list"""
 import sys
 from pathlib import Path
 import pandas as pd
@@ -75,7 +76,7 @@ def moves():
             rows.append(dict(symbol=d.name, previous_day=keys[i - 1], results_day=keys[i], previous_close_open=pct(p.c, p.o, p.o),
                              gap=pct(t.o, p.c, p.c), close_open=pct(t.c, t.o, t.o), high_open=ho, open_low=ol,
                              open_near="high" if ho < ol else "low" if ol < ho else "middle",
-                             matches_gap="yes" if (ho < ol if up else ol < ho) else "no", with_gap=ho if up else ol, against_gap=ol if up else ho,
+                             matches_gap="yes" if (ol < ho if up else ho < ol) else "no", with_gap=ho if up else ol, against_gap=ol if up else ho,
                              ended="with" if (t.c > t.o) == up and t.c != t.o else "against"))
     m = pd.DataFrame(rows)
     m.sort_values(["results_day", "symbol"]).to_csv(root / "results_day_moves.csv", index=False, float_format="%.2f")
@@ -83,10 +84,15 @@ def moves():
         print(f"\n{n}: {len(x)}   median move with gap {x.with_gap.median():.2f}%, against {x.against_gap.median():.2f}%")
         print("  reached from open, with the gap:    " + "   ".join(f">={v}%: {(x.with_gap >= v).mean() * 100:.0f}%" for v in (0.25, 0.5, 1, 2)))
         print("  reached from open, against the gap: " + "   ".join(f">={v}%: {(x.against_gap >= v).mean() * 100:.0f}%" for v in (0.25, 0.5, 1, 2)))
-    y = (m.matches_gap == "yes").sum()
-    print(f"\nopen matches gap (gap up: near high; gap down: near low): {y} of {len(m)} = {y / len(m) * 100:.1f}%")
-    print("\nTCS")
-    print(m[m.symbol == "TCS"].drop(columns=["symbol", "with_gap", "against_gap"]).to_string(index=False, float_format=lambda v: f"{v:+.2f}"))
+    min_gap = float(sys.argv[sys.argv.index("--min-gap") + 1]) if "--min-gap" in sys.argv else 1.0
+    print("\nby minimum gap   events   open matches gap   closed with gap   average open-to-close in gap direction")
+    for v in sorted({0.0, 0.5, 1.0, 2.0, 3.0, min_gap}):
+        x = m[m.gap.abs() >= v]
+        if len(x):
+            move = (x.close_open * x.gap.map(lambda g: 1 if g > 0 else -1)).mean()
+            print(f">={v:<4}%  {len(x):6}   {(x.matches_gap == 'yes').mean() * 100:5.1f}%   {(x.ended == 'with').mean() * 100:5.1f}%   {move:+.2f}%")
+    print(f"\nTCS, gap >= {min_gap}%")
+    print(m[(m.symbol == "TCS") & (m.gap.abs() >= min_gap)].drop(columns=["symbol", "with_gap", "against_gap"]).to_string(index=False, float_format=lambda v: f"{v:+.2f}"))
 
 if sym == "ALL" and "--moves" in sys.argv:
     moves()
