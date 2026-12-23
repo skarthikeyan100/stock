@@ -48,6 +48,7 @@ Run from the repo root.
 | `kite-order-book.js` | Read-only: today's full Kite order book (all statuses, per-status quantity sums), optionally one tradingsymbol; needs `dist/` built and a valid Kite session. `node scripts/claude/kite-order-book.js [TRADINGSYMBOL]` |
 | `rsi-rulebased-backtest.sh` | Real `RuleBasedStrategy` with a momentum RSI rule (Wilder RSI >60 CE, <40 PE), candles 1/2/3/5 min x period 14/28 x two exit sets, over the backup days; writes `docs/reports/rsi-rulebased-backtest.html`. Other levels / direction: env `RSI_LEVELS=90/10 RSI_PERIODS=14 RSI_MODES=plain,mom RSI_STOPS=20`. `scripts/claude/rsi-rulebased-backtest.sh [out.html]` (`rsi-rulebased-backtest.js` + `streaming-backtest.js`) |
 | `reset-strategy.js` | Resets every instance of a strategy type (or one `userId`) through the strategies process: clears the max-profit latch, re-opens the day's roots; strategy stays as enabled/disabled in config. Needs `npm run processes` running. `node scripts/claude/reset-strategy.js <StrategyType> [userId]` |
+| `yahoo-stock-download.py` | Downloads a stock's Yahoo history once (5m 60 days, 1h 730 days, results dates) into `~/tools/data/yahoo/<SYMBOL>/`, at most one request per second; existing files are not fetched again. `python3 scripts/claude/yahoo-stock-download.py TCS [--refresh]` |
 
 ## The backtest runner (`scripts/backtest/run.sh`)
 
