@@ -29,7 +29,13 @@ for sym in [a.upper() for a in sys.argv[1:] if not a.startswith("--")]:
         if f.exists() and not refresh:
             print(f"{sym} {name}: kept {f}")
             continue
-        df = fetch()
+        try:
+            df = fetch()
+        except Exception as e:
+            if "RateLimit" in type(e).__name__:
+                sys.exit(f"{sym} {name}: rate limited by Yahoo, stopping: {e}")
+            print(f"{sym} {name}: FAILED {type(e).__name__}: {e}")
+            continue
         if df is None or df.empty:
             print(f"{sym} {name}: NO DATA, nothing saved")
             continue

@@ -6,13 +6,56 @@ Confirm on the trend day, same direction as the evening: 'gap' = open vs evening
 'first' = first candle block (15 min on 5m, first hour on 1h), entry at its close. Exit at the trend day's close.
 Result = stock move in % in the trade's direction (no option prices, no costs).
 Usage: earnings-trend-backtest.py SYMBOL
-       earnings-trend-backtest.py SYMBOL --results-day-gap   (trend day only: follow the opening gap, open to close, no evening check, 1h data)"""
+       earnings-trend-backtest.py SYMBOL --results-day-gap   (trend day only: follow the opening gap, open to close, no evening check, 1h data)
+       earnings-trend-backtest.py ALL --results-day-gap   (every downloaded symbol; trades saved to ~/tools/data/yahoo/gap_rule_trades.csv)"""
 import sys
 from pathlib import Path
 import pandas as pd
 
+root = Path.home() / "tools/data/yahoo"
 sym = sys.argv[1].upper()
-d = Path.home() / "tools/data/yahoo" / sym
+
+def gap_all():
+    rows, missing = [], []
+    for d in sorted(p for p in root.iterdir() if p.is_dir()):
+        if not ((d / "1h.csv").exists() and (d / "results_dates.csv").exists()):
+            missing.append(d.name)
+            continue
+        c = pd.read_csv(d / "1h.csv", parse_dates=["Datetime"], index_col="Datetime").tz_convert("Asia/Kolkata")
+        g = c.groupby(c.index.date).agg(o=("Open", "first"), c=("Close", "last")).dropna()
+        g["pc"] = g.c.shift()
+        g = g.dropna()
+        g = g[g.o != g.pc]
+        g["gap"] = (g.o / g.pc - 1) * 100
+        g["pnl"] = (g.c / g.o - 1) * 100 * (g.gap > 0).map({True: 1, False: -1})
+        keys = sorted(set(c.index.date))
+        trend = {}
+        for x in pd.read_csv(d / "results_dates.csv")["Earnings Date"]:
+            r = pd.Timestamp(x).tz_convert("Asia/Kolkata").date()
+            after = [k for k in keys if k > r]
+            if after and keys[0] <= r:
+                trend[after[0]] = r
+        for k, v in g.iterrows():
+            rows.append((d.name, k, trend.get(k), v.gap, v.pnl))
+    t = pd.DataFrame(rows, columns=["symbol", "trade_day", "results_day", "gap_pct", "result_pct"])
+    ev = t[t.results_day.notna()]
+    ev.sort_values(["trade_day", "symbol"]).to_csv(root / "gap_rule_trades.csv", index=False, float_format="%.2f")
+    line = lambda n, x: print(f"{n:22} {(x.result_pct > 0).sum():6} of {len(x):6} = {(x.result_pct > 0).mean() * 100:4.1f}%   average {x.result_pct.mean():+.2f}%   median {x.result_pct.median():+.2f}%")
+    print(f"symbols: {t.symbol.nunique()}  without data: {missing}")
+    line("day after results", ev)
+    line("all other days", t[t.results_day.isna()])
+    print("\nby results season (quarter of the trade day)")
+    for q, x in ev.groupby(pd.PeriodIndex(pd.to_datetime(ev.trade_day), freq="Q")):
+        line(str(q), x)
+    per = ev.groupby("symbol").result_pct.apply(lambda x: (x > 0).mean())
+    print(f"\nstocks profitable more than half the time: {(per > .5).sum()} of {len(per)}")
+    print(f"gaps over 15% (check for unadjusted splits): {t[t.gap_pct.abs() > 15][['symbol', 'trade_day', 'gap_pct']].values.tolist()}")
+
+if sym == "ALL":
+    gap_all()
+    sys.exit()
+
+d = root / sym
 results = sorted({pd.Timestamp(x).tz_convert("Asia/Kolkata").date()
                   for x in pd.read_csv(d / "results_dates.csv")["Earnings Date"]})
 side = lambda x: 1 if x > 0 else -1 if x < 0 else 0
