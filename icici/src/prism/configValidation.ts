@@ -69,17 +69,6 @@ const PERCENT_POSITIVE_FIELDS: string[] = [
 // Must be non-negative (0 is allowed).
 const PERCENT_NON_NEGATIVE_FIELDS: string[] = ['marketProtectionPercent'];
 
-// Pairs in which the loss distance must be strictly less than the profit distance (checked on a POST /config change). The manual-order defaults
-// always; `target` / `completeStop` only on the strategy types listed: in settings and on the exit-rule strategies they take points, "N%" or
-// 'none' (strategy/exitRules.ts) and a stop wider than the target is a legitimate choice, as it is for the hedge strategies.
-const PAIRED_TYPES = ['GoodMorningStrategy', 'TargetReachStrategy', 'ButterflyStrategy', 'NiftyChangeStrategy', 'GapStrategy'];
-
-function targetStopPairs(label: string): [string, string][] {
-    const pairs: [string, string][] = [['manualTarget', 'manualCompleteStop']];
-    if (PAIRED_TYPES.includes(label)) pairs.push(['target', 'completeStop']);
-    return pairs;
-}
-
 const HEDGE_TYPES = ['SimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledOnceSimpleContinuousStrategy', 'DoubledAlwaysSimpleContinuousStrategy', 'AddOnStopSimpleContinuousStrategy', 'CombinedProfitSimpleContinuousStrategy', 'ScaledHedgedStrategy', 'ProposedScaledStrategy'];
 // ContinuousStrategy family and BulkPcr: their old slDistance was the hedge / averaging trigger (now `stop`), not a full stop.
 const STOP_DISTANCE_TYPES = ['ContinuousStrategy', 'SupportResistanceStrategy', 'BulkPcrStrategy', 'BulkPcrAutoStartStrategy'];
@@ -137,7 +126,7 @@ export function validateNumericRanges(label: string, obj: Record<string, any>): 
     if (label === 'GoodMorningStrategy') {
         for (const index of ['nifty', 'sensex']) {
             if (!obj[index]) continue;
-            errors.push(...validateNumericRanges(label, obj[index]), ...validateTargetVsStopLoss(label, obj[index]));
+            errors.push(...validateNumericRanges(label, obj[index]));
         }
     }
 
@@ -367,25 +356,6 @@ export function validateNumericRanges(label: string, obj: Record<string, any>): 
 }
 
 /**
- * Cross-field target/stop-loss check for one flat config object. Pure
- * function, unconditional - if both fields of a pair are present as numbers
- * in `obj`, the stop-loss distance must be strictly less than the target
- * distance. This is the function to call directly in unit tests.
- */
-export function validateTargetVsStopLoss(label: string, obj: Record<string, any>): string[] {
-    const errors: string[] = [];
-    if (!obj || typeof obj !== 'object') return errors;
-
-    for (const [targetField, stopField] of targetStopPairs(label)) {
-        if (isNum(obj[targetField]) && isNum(obj[stopField]) && obj[stopField] >= obj[targetField]) {
-            errors.push(`${label}.${stopField} (${obj[stopField]}) must be less than ${label}.${targetField} (${obj[targetField]})`);
-        }
-    }
-
-    return errors;
-}
-
-/**
  * Validates a whole parsed config file (or the same shape about to be written
  * by POST /config). Used by ConfigService.loadConfig - an invalid file is
  * rejected, never traded on - and by POST /config before it writes, so a save
@@ -593,13 +563,8 @@ export function validateConfigFile(parsed: any): string[] {
  * Full-payload validator for POST /config. `flat` is the request body;
  * `current` is the currently-persisted config in the same flat shape
  * (ConfigService.configToFlat()'s return value), fetched by the caller
- * BEFORE writing. Runs range checks on every object unconditionally, and
- * runs the target/stop-loss cross-field check per strategy ONLY when the
- * request is actually changing at least one field of that pair relative to
- * `current` - this grandfathers already-persisted legacy values (some of
- * this repo's current config.yml strategy blocks predate this validation
- * and would otherwise fail it - see the plan doc) while still catching a
- * request that introduces or edits a bad target/stop-loss combination.
+ * BEFORE writing. Runs range checks on every object. `target` and the stop
+ * fields are independent: neither is compared with the other.
  */
 export function validateFlatConfig(flat: Record<string, any>, current: Record<string, any>): string[] {
     const errors: string[] = [];
@@ -619,16 +584,6 @@ export function validateFlatConfig(flat: Record<string, any>, current: Record<st
         // Label by the block's strategy type (not the flat key) so type-keyed rules (quantity sentinel, BulkPcr) apply.
         const label = typeof incoming.type === 'string' ? incoming.type : key;
         errors.push(...validateNumericRanges(label, incoming));
-
-        const prev = (current && current[key]) || {};
-        for (const [targetField, stopField] of targetStopPairs(label)) {
-            if (!isNum(incoming[targetField]) || !isNum(incoming[stopField])) continue;
-            const changed = incoming[targetField] !== prev[targetField] || incoming[stopField] !== prev[stopField];
-            if (!changed) continue;
-            if (incoming[stopField] >= incoming[targetField]) {
-                errors.push(`${key}.${stopField} (${incoming[stopField]}) must be less than ${key}.${targetField} (${incoming[targetField]})`);
-            }
-        }
     }
 
     return errors;

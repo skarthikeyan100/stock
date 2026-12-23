@@ -8,7 +8,7 @@
  * Run: npm run build (compile), then: node ./dist/test/configValidation.test.js
  */
 
-import { validateNumericRanges, validateTargetVsStopLoss, validateFlatConfig, validateConfigFile } from '../prism/configValidation';
+import { validateNumericRanges, validateFlatConfig, validateConfigFile } from '../prism/configValidation';
 import { toPercentNumber, formatPercentFields, normalizePercentFields, drawdownLimit, drawdownDecision } from '../prism/percentConfig';
 import fs from 'fs';
 import os from 'os';
@@ -36,22 +36,9 @@ async function main() {
     const zeroQuantityErrors = validateNumericRanges('testStrategy', { quantity: 0 });
     assert(zeroQuantityErrors.length > 0, `zero quantity is rejected (errors: ${JSON.stringify(zeroQuantityErrors)})`);
 
-    // --- completeStop >= target is rejected ---
-    const invertedErrors = validateTargetVsStopLoss('GoodMorningStrategy', { target: 10, completeStop: 10 });
-    assert(invertedErrors.length > 0, `completeStop >= target (10 >= 10) is rejected (errors: ${JSON.stringify(invertedErrors)})`);
-
-    const invertedErrors2 = validateTargetVsStopLoss('GoodMorningStrategy', { target: 10, completeStop: 15 });
-    assert(invertedErrors2.length > 0, `completeStop > target (15 > 10) is rejected (errors: ${JSON.stringify(invertedErrors2)})`);
-
     // --- a valid config update passes ---
     const validRangeErrors = validateNumericRanges('testStrategy', { lossLimit: 15000, quantity: 65, minPrice: 20, maxPrice: 150 });
     assert(validRangeErrors.length === 0, `a valid range-only config passes (errors: ${JSON.stringify(validRangeErrors)})`);
-
-    const validPairErrors = validateTargetVsStopLoss('GoodMorningStrategy', { target: 10, completeStop: 5 });
-    assert(validPairErrors.length === 0, `a valid target > completeStop pair passes (errors: ${JSON.stringify(validPairErrors)})`);
-
-    assert(validateTargetVsStopLoss('settings', { manualTarget: 2, manualCompleteStop: 10 }).length === 1, 'the manual-order defaults are a pair');
-    assert(validateTargetVsStopLoss('settings', { target: 10, completeStop: 20 }).length === 0, 'the global exits are not a pair');
 
     // --- renamed keys are refused, each naming its replacement ---
     for (const [label, key, now] of [
@@ -69,7 +56,7 @@ async function main() {
 
     // --- validateFlatConfig: grandfathers an unchanged legacy bad pair ---
     // Mirrors this repo's actual config.yml today: GoodMorningStrategy has
-    // target:10, completeStop:10 (equal, technically invalid) already
+    // target:10, completeStop:10 (equal, allowed since 2026-12-23) already
     // persisted before this validation existed. Re-posting it UNCHANGED
     // (e.g. the Admin UI's full-object autosave after an unrelated edit
     // elsewhere) must not be blocked.
@@ -78,15 +65,13 @@ async function main() {
         goodMorningStrategy: { type: 'GoodMorningStrategy', enabled: false, quantity: 65, target: 10, completeStop: 10 },
     };
     const repostUnchanged = validateFlatConfig(currentFlat, currentFlat);
-    assert(repostUnchanged.length === 0, `re-posting an unchanged legacy bad target/completeStop pair is grandfathered, not rejected (errors: ${JSON.stringify(repostUnchanged)})`);
+    assert(repostUnchanged.length === 0, `re-posting an unchanged equal target/completeStop pair is not rejected (errors: ${JSON.stringify(repostUnchanged)})`);
 
-    // --- validateFlatConfig: still rejects a NEW bad pair introduced by this request ---
-    const newBadPairFlat = {
-        settings: { minPrice: 20, maxPrice: 30000 },
-        goodMorningStrategy: { type: 'GoodMorningStrategy', enabled: false, quantity: 65, target: 5, completeStop: 10 },
-    };
-    const rejectedNewChange = validateFlatConfig(newBadPairFlat, currentFlat);
-    assert(rejectedNewChange.length > 0, `a request that CHANGES target/completeStop into a bad pair is rejected (errors: ${JSON.stringify(rejectedNewChange)})`);
+    // --- target and stop are independent: any order of the two is accepted ---
+    for (const completeStop of [5, 10, 15]) {
+        const errors = validateFlatConfig({ settings: currentFlat.settings, goodMorningStrategy: { ...currentFlat.goodMorningStrategy, target: 10, completeStop } }, currentFlat);
+        assert(errors.length === 0, `target 10 with completeStop ${completeStop} is accepted (errors: ${JSON.stringify(errors)})`);
+    }
 
     // --- validateFlatConfig: a fully valid full-payload update passes cleanly ---
     const validFullFlat = {
