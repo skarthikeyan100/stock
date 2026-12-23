@@ -91,3 +91,6 @@ backtest-*.html
 ContinuousStrategies.html
 FourStrategiesComparison.html
 data/login-state/
+
+# ResultsGapStrategy: daily input and state (scripts/results-gap-prep.py)
+data/results-gap/

@@ -188,7 +188,7 @@ export function onPriceUpdate(listener: PriceUpdateListener): void {
 // below fires before the watchOnly check either way) - accepted trade-off:
 // this strategy's trade.lastTradePrice won't refresh off live ticks, in
 // exchange for the restart-reconcile safety this list exists for.
-const SELF_MANAGED_STRATEGY_TYPES = ['BulkPcrStrategy', 'TopStockOptionsOpeningGapStrategy'];
+const SELF_MANAGED_STRATEGY_TYPES = ['BulkPcrStrategy', 'TopStockOptionsOpeningGapStrategy', 'ResultsGapStrategy'];
 
 function isSelfManagedTradeUser(userId: string): boolean {
     // Not configService.getStrategyConfig(type) per type - that returns only

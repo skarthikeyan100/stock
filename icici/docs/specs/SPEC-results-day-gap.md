@@ -1,4 +1,6 @@
-# Results-day gap rule (saved config, not built as a strategy)
+# Results-day gap rule (built as ResultsGapStrategy, paper only: docs/guides/strategies.md)
+
+The strategy uses gap >= 1.5 x the 20-day average daily range (not the flat 2% below), follows the gap on results days, goes against it on other days, and sells at 15:15 with no stop or target.
 
 Saved 2026-12-23, to be revisited for the January 2027 results season.
 

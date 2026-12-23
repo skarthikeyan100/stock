@@ -998,3 +998,11 @@ CE up, PE down; pure ATM on expiry day. Nifty (Tuesday expiry): Wed 2, Thu 2, Fr
 (SENSEX uses its own expiry and a 100 step). The expiry comes from the contract master, so a holiday-shifted expiry counts as day 0;
 mid-week NSE holidays are not subtracted. A strike missing from the chain steps back toward ATM. Exact-strike buys, ContinuousStrategy's
 `pickStrikeFromChain` and MomentumSignal's ATM veto lookup are unchanged.
+
+## ResultsGapStrategy (paper only)
+Nifty 100 stock options on the opening gap. A stock signals when |gap| >= `gapMultiple` x its 20-day average daily range; first session after its results: follow the gap (up = CE), any other day: against it (up = PE). Largest gap/range first, `maxInvestment` (total for the day) split over `maxPositions`, whole lots only, sold at `exitTime`; no target or stop.
+Keys: `brokers: [paper]`, `maxInvestment`, `maxPositions`, `gapMultiple` (1.5), `entryTime` ('09:16'), `lastEntryTime` ('09:25'), `exitTime` ('15:15'). It ignores `settings.tradingWindow`.
+Input `data/results-gap/today.json` is written by `scripts/results-gap-prep.py` (started by `login.sh`, ~2 minutes; log `data/results-gap/prep.log`); with no file dated today nothing is bought. Backtest: `docs/specs/SPEC-results-day-gap.md`.
+
+## Paper broker storage
+Paper fills (`paperTrades`), closed trades (`paperClosedTrades`) and the open book (`paperBook`) are kept in Mongo and restored when the order process starts.

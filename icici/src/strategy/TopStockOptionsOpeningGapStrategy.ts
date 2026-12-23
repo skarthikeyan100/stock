@@ -60,7 +60,7 @@ interface RankedStock {
 
 type OptionContract = { token: string; exch: string; tradingSymbol: string; lotSize: string; strike: number; expiry: string };
 
-type BrokerName = 'kite' | 'breeze' | 'ant';
+type BrokerName = 'kite' | 'breeze' | 'ant' | 'paper';
 
 const ATTEMPT_THROTTLE_MS = 15_000;
 const DEFAULT_TARGET_AMOUNT = 1000; // rupees of profit per option position
@@ -128,7 +128,7 @@ export default class TopStockOptionsOpeningGapStrategy extends Strategy {
             : [];
         const normalized = normalizeBrokerList(raw);
         const deduped = Array.from(new Set(normalized));
-        const valid: BrokerName[] = deduped.filter((b): b is BrokerName => b === 'kite' || b === 'breeze' || b === 'ant');
+        const valid: BrokerName[] = deduped.filter((b): b is BrokerName => b === 'kite' || b === 'breeze' || b === 'ant' || b === 'paper');
         const invalid = deduped.filter((b) => !valid.includes(b as BrokerName));
         if (invalid.length > 0) {
             Log.log(`[${this.userId}] ALERT: config lists unknown broker(s) [${invalid.join(',')}] - dropping. Running only: ${valid.join(',') || 'none'}`);
@@ -155,6 +155,16 @@ export default class TopStockOptionsOpeningGapStrategy extends Strategy {
             Log.log(`[${this.userId}] ALERT: could not persist firedToday record - NOT executing: ${e?.message ?? e}`);
             return false;
         }
+    }
+
+    private paperOnly(): boolean {
+        const brokers = configService.getInstanceConfig('TopStockOptionsOpeningGapStrategy', this.userId).brokers;
+        return Array.isArray(brokers) && brokers.length > 0 && normalizeBrokerList(brokers).every((b) => b === 'paper');
+    }
+
+    // On paper the 09:10-09:20 window is this strategy's own; settings.tradingWindow (which starts later) does not hide the open from it.
+    receivesEvents(): boolean {
+        return this.paperOnly() ? this.enabled && this.stateLoaded : super.receivesEvents();
     }
 
     protected today(): Date {
@@ -393,7 +403,7 @@ export default class TopStockOptionsOpeningGapStrategy extends Strategy {
             const exchange = antContract.exch as 'NFO' | 'BFO';
 
             for (const broker of brokers) {
-                if (broker === 'ant') {
+                if (broker === 'ant' || broker === 'paper') { // paper uses ANT's contracts
                     resolvedLegs.push({
                         stock, optionType, broker,
                         tradingSymbol: antContract.tradingSymbol,
@@ -509,6 +519,7 @@ export default class TopStockOptionsOpeningGapStrategy extends Strategy {
     // it's included here up front rather than waiting for the same finding.
     private durablyDisable(reason: string): void {
         if (!this.enabled) return;
+        if (this.paperOnly()) return; // paper risks no money: it stays enabled and trades again the next day
         // Not configService.getStrategyConfig(type) - that returns only the
         // FIRST config.yml entry of this type, regardless of userId. config.yml
         // can configure multiple instances of this strategy under distinct

@@ -43,4 +43,11 @@ fi
 if [ "$rc" -eq 0 ] && [ "$DRY" -eq 0 ] && [ "$(TZ=Asia/Kolkata date +%u)" -eq 1 ]; then
     python3 "$(dirname "$(readlink -f "$0")")/momentum_picks.py" || echo "login.sh: momentum_picks.py failed - the weekly stocks in config.yml were not updated" >&2
 fi
+# Every login: ResultsGapStrategy's input for today (20-day ranges, who had results), in the background (about 2 minutes).
+if [ "$rc" -eq 0 ] && [ "$DRY" -eq 0 ]; then
+    prep="$(dirname "$(readlink -f "$0")")"
+    mkdir -p "$prep/../data/results-gap"
+    setsid nohup python3 "$prep/results-gap-prep.py" > "$prep/../data/results-gap/prep.log" 2>&1 < /dev/null &
+    echo "login.sh: results-gap-prep.py started (output data/results-gap/prep.log)"
+fi
 exit "$rc"

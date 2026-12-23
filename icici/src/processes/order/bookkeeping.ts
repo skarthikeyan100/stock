@@ -1,4 +1,5 @@
 import Log from '../../util/Log';
+import { savePaperClosedTrade } from './paperStore';
 import { ceilToTick, roundToTick } from '../../util/tick';
 import { randomUUID } from 'crypto';
 import { AsyncLocalStorage } from 'async_hooks';
@@ -1152,6 +1153,8 @@ class OrderBookkeeping {
     // mistake, just inside the shared risk gate instead of a strategy's own
     // config lookup.
     private static readonly CAPITAL_ONLY_EXEMPT_TYPES = ['ContinuousStrategy', 'SimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledOnceSimpleContinuousStrategy', 'DoubledAlwaysSimpleContinuousStrategy', 'AddOnStopSimpleContinuousStrategy', 'CombinedProfitSimpleContinuousStrategy', 'AveragingStrategy', 'ScaledHedgedStrategy', 'BulkPcrStrategy', 'HourlyStrategy', 'ExpiryStrategy', 'ExpiryRocStrategy',
+        // Stock-option strategies, capped by their own maxInvestment: the 10-lot limit guesses a NIFTY lot size for a stock.
+        'ResultsGapStrategy', 'TopStockOptionsOpeningGapStrategy',
         // The other LimitEntryStrategy types: sized by their own maxInvestment / quantity and freeze-split like ExpiryStrategy, so the default
         // 10-lot limit refused later parts (live 2026-12-08, GammaBurst-NIFTY part 7/7 at 136/10 lots).
         'GammaBurstStrategy', 'HighLowStrategy', 'BreakoutStrategy', 'EmaCrossoverStrategy', 'NextWeekStrategy', 'MomentumAtFixedTimeStrategy', 'NiftyChangeStrategy', 'OptimizedTradeStrategy', 'RecommendationStrategy'];
@@ -3750,7 +3753,7 @@ class OrderBookkeeping {
     // `closer` = the Sell fill that closed it (its order id is written as sellOrderId with the composite brokerOrderKey, so a closed-trade row is traceable to
     // the exact (broker, order); a short cover has no sell id).
     private async persistClosedTrade(trade: Trade, user: string, exitPrice: number, closer?: Trade): Promise<boolean> {
-        if (trade.broker === 'paper') return true; // paper trades live in memory only (this.closedTrades), never in Mongo
+        if (trade.broker === 'paper') { savePaperClosedTrade({ ...trade, user }); return true; } // its own collection, never the real ledger
         const id = randomUUID();
         const row = {
             _id: id,

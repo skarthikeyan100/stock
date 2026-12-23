@@ -12,6 +12,7 @@ export const MULTI_BROKER_TYPES: readonly string[] = [
     'TopStockOptionsOpeningGapStrategy', 'RecommendationStrategy', 'NiftyChangeStrategy', 'MomentumAtFixedTimeStrategy', 'OptimizedTradeStrategy',
     'NextWeekStrategy', 'BreakoutStrategy', 'EmaCrossoverStrategy', 'GammaBurstStrategy', 'ExpiryStrategy', 'ExpiryRocStrategy', 'HighLowStrategy',
     'WeeklyMomentumStrategy', // reads brokers / investment itself
+    'ResultsGapStrategy', // one instance, its own maxInvestment for the whole day
     'FrontendStrategy', // no brokers at all: never expanded
 ];
 

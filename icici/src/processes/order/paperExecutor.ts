@@ -10,9 +10,10 @@ import { DataLink } from '../../ipc/DataLink';
 import { BrokerExecutor, OptionExchange, OrderAlreadyFilledError, ResolvedContract, emptyExitTrade } from './BrokerExecutor';
 import type { CancelledListener } from './pendingOrderTracker';
 import { BUY_FILL_WAIT } from '../../util/fillWait';
+import { loadPaperState, savePaperBook, savePaperFill } from './paperStore';
 
-// The `paper` broker: not a real broker. Everything lives in this process's memory - orders, fills, positions - and nothing is read from
-// or written to Mongo (bookkeeping skips every Mongo write for broker 'paper'), so a restart forgets it all.
+// The `paper` broker: not a real broker. The book lives in this process's memory; fills, closed trades, open positions and resting orders are
+// also saved to their own Mongo collections (paperStore.ts) and restored at startup. Nothing is written to the real brokers' collections.
 //   Limit buy:   accepted at once (the caller has the order id first: the strategy and the reservation both need it). A moment later it is
 //                checked against the market like a real limit order: option price at or below the limit -> filled in full at the limit price;
 //                above it -> it RESTS in the in-memory book and is filled at the limit price by the first tick at or below it. It can be
@@ -45,10 +46,30 @@ const lastTickAt = new Map<string, number>(); // ANT token -> when that tick arr
 const FRESH_TICK_MS = 5000;                    // a tick younger than this is the market for a new limit buy; else ANT's quote is asked
 const subscribed = new Set<string>();         // tokens the book holds a tick subscription for
 const cancelledListeners: CancelledListener[] = [];
-const fills: PaperFill[] = [];             // one row per paper fill of the day, in fill order (the 'paperBook' read; lost on restart by design)
+const fills: PaperFill[] = [];             // one row per paper fill of the day, in fill order (the 'paperBook' read; restored from paperTrades)
 let seq = 0;
 
 const nextId = (): string => `PAPER-${Date.now()}-${++seq}`;
+
+// Saves the open positions and resting orders; call after anything that changes either.
+function persist(): void {
+    savePaperBook(bookkeeping.trades.filter((t) => t.broker === 'paper' && Number(t.quantity) > 0), [...orders.values()]);
+}
+
+// Startup: puts the saved paper book back (positions, resting orders with their tick subscriptions, fills, today's closed trades).
+export async function restorePaperBook(): Promise<void> {
+    const since = new Date(); since.setHours(0, 0, 0, 0);
+    const saved = await loadPaperState(since);
+    if (!saved) return;
+    fills.push(...saved.fills as PaperFill[]);
+    for (const p of saved.positions) {
+        if (!bookkeeping.trades.some((t) => t.broker === 'paper' && t.user === p.user && t.tsym === p.tsym)) bookkeeping.trades.push(Object.assign(new Trade(), p));
+    }
+    bookkeeping.closedTrades.push(...saved.closed.map((c) => Object.assign(new Trade(), c)));
+    for (const o of saved.orders as PaperOrder[]) { orders.set(o.orderId, o); holdTick(o); }
+    for (const p of saved.positions) dataSubscribe('subscribe', String(p.token), 'NFO'); // open positions need their ticks for P&L
+    Log.log(`[paper] restored ${saved.positions.length} open position(s), ${saved.orders.length} resting order(s), ${saved.fills.length} fill(s)`);
+}
 
 // Test hook: forgets every order, fill memory and price.
 export function resetPaperBook(): void {
@@ -60,7 +81,7 @@ export const PAPER_TRACKER = {
     find: (userId: string, tradingSymbol: string) => [...orders.values()].filter((o) => o.userId === userId && o.tradingSymbol === tradingSymbol)
         .map((o) => ({ orderId: o.orderId, action: o.action, quantity: o.quantity, exchange: o.exchange, price: o.price, lockPrice: o.lockPrice })),
     all: () => [...orders.values()].map((o) => ({ orderId: o.orderId, userId: o.userId, tradingSymbol: o.tradingSymbol, action: o.action, quantity: o.quantity, exchange: o.exchange })),
-    setLocked: (orderId: string, price: number): void => { const o = orders.get(orderId); if (o) { o.price = price; o.lockPrice = price; } },
+    setLocked: (orderId: string, price: number): void => { const o = orders.get(orderId); if (o) { o.price = price; o.lockPrice = price; persist(); } },
     load: async (): Promise<void> => undefined,
     poll: async (): Promise<void> => undefined,
     onCancelled: (listener: CancelledListener): void => { cancelledListeners.push(listener); },
@@ -82,7 +103,9 @@ function releaseTick(o: PaperOrder): void {
 }
 
 function fillTrade(o: PaperOrder, price: number): Trade {
-    fills.push({ orderId: o.orderId, user: o.userId, tsym: o.tradingSymbol, token: o.token, side: o.action, quantity: o.quantity, price, time: new Date().toISOString() });
+    const fill: PaperFill = { orderId: o.orderId, user: o.userId, tsym: o.tradingSymbol, token: o.token, side: o.action, quantity: o.quantity, price, time: new Date().toISOString() };
+    fills.push(fill);
+    savePaperFill(fill);
     const t = new Trade();
     t.tsym = o.tradingSymbol;
     t.token = o.token;
@@ -110,6 +133,7 @@ async function fillOrder(orderId: string, price: number): Promise<void> {
     } catch (e) {
         Log.log('[paper] ALERT: booking a paper fill failed:', o.orderId, o.tradingSymbol, e);
     }
+    persist();
 }
 
 // Read-only view of the in-memory paper book for GET /broker/paper/positions and /trades (IPC 'paperBook'): the open paper legs (bookkeeping's
@@ -194,6 +218,7 @@ async function placeLimit(action: 'Buy' | 'Sell', userId: string, tradingSymbol:
         o.quantity = Math.min(quantity, sellable);
     }
     orders.set(o.orderId, o);
+    persist();
     Log.log(`[paper] ${action} limit ${tradingSymbol} qty=${o.quantity} price=${price} for ${userId} (${o.orderId})`);
     if (action === 'Buy') {
         // Held in the book (and its ticks subscribed) from the start; whether the market already allows the fill is decided a moment later,
@@ -212,6 +237,7 @@ function cancelRestingSells(userId: string, tsym: string): void {
     for (const o of [...orders.values()]) {
         if (o.action === 'Sell' && o.userId === userId && o.tradingSymbol === tsym) { orders.delete(o.orderId); releaseTick(o); }
     }
+    persist();
 }
 
 async function marketSellOf(userId: string, tsym: string, token: string | undefined, quantity: number, exchange: OptionExchange): Promise<Trade> {
@@ -226,6 +252,7 @@ async function marketSellOf(userId: string, tsym: string, token: string | undefi
     const trade = fillTrade(o, price);
     Log.log(`[paper] Sell market ${tsym} qty=${qty} filled @ ${price} for ${userId}`);
     await bookkeeping.recordFill(trade);
+    persist();
     return trade;
 }
 
@@ -250,7 +277,7 @@ async function marketBuyOf(userId: string, tsym: string, token: string, quantity
         await new Promise((r) => setTimeout(r, 250));
     }
     const o = orders.get(orderId);
-    if (o) { orders.delete(orderId); releaseTick(o); bookkeeping.releaseReservationForOrder(orderId, 'paper'); }
+    if (o) { orders.delete(orderId); releaseTick(o); persist(); bookkeeping.releaseReservationForOrder(orderId, 'paper'); }
     throw new Error(`paper: buy ${tsym} @ ${price} (best bid) did not fill within ${BUY_FILL_WAIT.ms / 1000}s - cancelled`);
 }
 
@@ -278,6 +305,7 @@ export const PaperExecutor: BrokerExecutor = {
         const o = orders.get(orderId);
         if (!o) throw new Error(`paper: unknown order ${orderId}`);
         o.price = price;
+        persist();
         const seen = lastLtp.get(o.token);
         if (seen !== undefined && seen >= price) setTimeout(() => { void fillOrder(o.orderId, price); }, 0);
     },
@@ -291,6 +319,7 @@ export const PaperExecutor: BrokerExecutor = {
         }
         orders.delete(orderId);
         releaseTick(o);
+        persist();
         // The caller of an explicit cancel owns what happens next, like every other broker's tracker (no listener call).
         bookkeeping.releaseReservationForOrder(orderId, 'paper');
     },

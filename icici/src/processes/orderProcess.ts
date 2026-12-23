@@ -64,7 +64,7 @@ import { startMirrorBuy, undoMirrorBuy, onUserSell, mirrorSetTargetStopLoss, for
 import { isRealUser } from '../util/realUser';
 import * as prismExecutor from './order/prismExecutor';
 import { getBrokerExecutor, getExecutorByBroker } from './order/brokerExecutors';
-import { onPaperTick, paperBookSnapshot } from './order/paperExecutor';
+import { onPaperTick, paperBookSnapshot, restorePaperBook } from './order/paperExecutor';
 import { BrokerExecutor, withSellLock, OrderAlreadyFilledError, waitUntilNotResting } from './order/BrokerExecutor';
 import Kite from '../kite/Kite';
 import ANT from '../ant/ANT';
@@ -1740,6 +1740,7 @@ export async function startOrderProcess() {
     // Open positions are restored from Mongo alone, here, with no broker read and no login (user's design, 2026-11-11). Mongo is kept equal to
     // the brokers by the end-of-day sync and `npm run sync`, not by the restart. The strategies process then restores its own state from them.
     await runMongoRestore('startup').catch((e) => Log.log('[order] startup: restore from Mongo threw:', e));
+    await restorePaperBook().catch((e) => Log.log('[order] startup: restoring the paper book failed (continuing):', e));
     bookkeeping.enableForeignSellWatch(); // from here on a non-platform sell event / own booking / refusal / poll may trigger the booking
     exitMonitor.reconcileFromTrades(bookkeeping.trades);
 
