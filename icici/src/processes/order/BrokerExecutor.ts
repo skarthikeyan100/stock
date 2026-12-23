@@ -413,7 +413,7 @@ export interface BrokerExecutor {
     // expiry's own day use the next expiry, false = never, undefined = settings.skipNearestExpiryOnExpiryDay. Breeze honours it too: its tsym has no
     // expiry, so every later order on it resolves the expiry from the leg's ANT token (resolveBreezeContract), which carries the week.
     resolveContract(index: OptionIndex, strike: number, right: OptionRight, skipNearestExpiryDay?: boolean, expiryOffset?: number): Promise<ResolvedContract>;
-    getContractByPriceRange(underlyingLtp: number, optionType: 'CE' | 'PE', index: OptionIndex, minPremium: number, excludeStrikes: Set<number>, skipNearestExpiryDay?: boolean): Promise<any>;
+    getContractByPriceRange(underlyingLtp: number, optionType: 'CE' | 'PE', index: OptionIndex, minPremium: number, excludeStrikes: Set<number>, skipNearestExpiryDay?: boolean, maxPremium?: number): Promise<any>;
 
     // This broker's resting limit orders on one contract (the pending-order tracker's view).
     findPendingOrders(userId: string, tradingSymbol: string): { orderId: string; action: 'Buy' | 'Sell'; quantity: number; exchange: OptionExchange; seenFilled?: number }[];

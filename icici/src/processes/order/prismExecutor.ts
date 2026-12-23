@@ -541,14 +541,15 @@ export async function getContractByPriceRangeOnPrism(
     index: 'NIFTY' | 'SENSEX' = 'NIFTY',
     minPremium = 100,
     excludeStrikes: Set<number> = new Set(),
-    skipNearestExpiryDay?: boolean
+    skipNearestExpiryDay?: boolean,
+    maxPremium?: number
 ): Promise<{ tradingSymbol: string; instrumentToken: number; lotSize: number; exchange: 'NFO' | 'BFO'; strike: number; premium: number; antToken: string }> {
     assertPrismExchange('getContractByPriceRangeOnPrism', index === 'SENSEX' ? 'BFO' : 'NFO');
     return pickContractByPremium(underlyingLtp, optionType, index, minPremium, excludeStrikes, (strike) => {
         const prismRow = PrismContractMaster.getInstance().findNearestExpiryOption(index, strike, optionType, 0, skipNearestExpiryDay);
         const antRow = AntContractMaster.getInstance().findNearestExpiryOption({ symbol: index, exch: 'NFO', strike, optionType, expiryOffset: 0, skipNearestExpiryDay });
         return { tradingSymbol: prismRow.tradingSymbol, instrumentToken: Number(prismRow.token), lotSize: Number(antRow.lotSize), exchange: 'NFO' as const };
-    }, skipNearestExpiryDay);
+    }, skipNearestExpiryDay, maxPremium);
 }
 
 // Cancels and untracks - mirrors kiteExecutor.cancelOrderOnKite.

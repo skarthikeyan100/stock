@@ -560,8 +560,8 @@ class OrderClient {
         if (!res.ok) throw new Error(res.error);
     }
 
-    async getContractByPriceRangeBare(userId: string, underlyingLtp: number, optionType: 'CE' | 'PE', minPremium: number, index: 'NIFTY' | 'SENSEX' = 'NIFTY', excludeStrikes: number[] = [], broker?: BrokerName, skipNearestExpiryDay?: boolean): Promise<{ tradingSymbol: string; instrumentToken: number; lotSize: number; exchange: 'NFO' | 'BFO'; strike: number; premium: number; antToken: string }> {
-        return this.call('getContractByPriceRangeBare', userId, { underlyingLtp, optionType, minPremium, index, excludeStrikes, broker, skipNearestExpiryDay });
+    async getContractByPriceRangeBare(userId: string, underlyingLtp: number, optionType: 'CE' | 'PE', minPremium: number, index: 'NIFTY' | 'SENSEX' = 'NIFTY', excludeStrikes: number[] = [], broker?: BrokerName, skipNearestExpiryDay?: boolean, maxPremium?: number): Promise<{ tradingSymbol: string; instrumentToken: number; lotSize: number; exchange: 'NFO' | 'BFO'; strike: number; premium: number; antToken: string }> {
+        return this.call('getContractByPriceRangeBare', userId, { underlyingLtp, optionType, minPremium, index, excludeStrikes, broker, skipNearestExpiryDay, maxPremium });
     }
 
     async getPCR(userId: string, underlying: string, spot: number, window: number): Promise<number> {

@@ -1015,7 +1015,8 @@ export async function getContractByPriceRangeOnBreeze(
     index: 'NIFTY' | 'SENSEX' = 'NIFTY',
     minPremium = 100,
     excludeStrikes: Set<number> = new Set(),
-    skipNearestExpiryDay?: boolean
+    skipNearestExpiryDay?: boolean,
+    maxPremium?: number
 ): Promise<{ tradingSymbol: string; instrumentToken: string; lotSize: number; exchange: 'NFO' | 'BFO'; strike: number; premium: number; antToken: string }> {
     const strikeStep = strikeStepFor(breezeShortNameFor(index));
     const atmStrike = Math.round(underlyingLtp / strikeStep) * strikeStep;
@@ -1034,7 +1035,7 @@ export async function getContractByPriceRangeOnBreeze(
 
     for (const strike of candidateStrikes) {
         const data = premiumData.get(`${strike}_${optionType}`);
-        if (data == null || data.premium < minPremium) continue;
+        if (data == null || data.premium < minPremium || (maxPremium != null && data.premium > maxPremium)) continue;
         try {
             // The expiry of the ANT chain the premium came from (same skip argument), so the priced contract and the bought one are one.
             const a = AntContractMaster.getInstance().findByToken(String(data.antToken));

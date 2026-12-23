@@ -1369,7 +1369,7 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
             case 'getContractByPriceRangeBare': {
                 const executor = getBrokerExecutor(req.userId, req.payload.broker);
                 const excludeStrikes = new Set<number>(req.payload.excludeStrikes || []);
-                const result = await executor.getContractByPriceRange(req.payload.underlyingLtp, req.payload.optionType, req.payload.index, req.payload.minPremium, excludeStrikes, req.payload.skipNearestExpiryDay);
+                const result = await executor.getContractByPriceRange(req.payload.underlyingLtp, req.payload.optionType, req.payload.index, req.payload.minPremium, excludeStrikes, req.payload.skipNearestExpiryDay, req.payload.maxPremium);
                 return { kind: 'response', id: req.id, ok: true, result };
             }
 

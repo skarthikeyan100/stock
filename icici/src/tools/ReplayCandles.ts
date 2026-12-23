@@ -32,7 +32,8 @@ export default class ReplayCandles extends Candles {
 
     // Feeds a strategy's NIFTY ticks into this instance and makes the strategy read its candles from it.
     attach(strategy: any): void {
-        strategy.selection.candles = this;
+        if (strategy.selection) strategy.selection.candles = this;
+        else strategy.candles = this;
         const handle = strategy.processNiftyQuote.bind(strategy);
         strategy.processNiftyQuote = (quote: any) => { this.record(Number(quote.ltp), Number(quote.ltt)); return handle(quote); };
     }

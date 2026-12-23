@@ -13,6 +13,7 @@ export async function pickContractByPremium<T extends object>(
     excludeStrikes: Set<number>,
     resolve: (strike: number, antToken: string) => Promise<T> | T,
     skipNearestExpiryDay?: boolean,
+    maxPremium?: number, // ceiling of the premium range; unset = floor only
 ): Promise<T & { strike: number; premium: number; antToken: string }> {
     const strikeStep = index === 'SENSEX' ? 100 : 50;
     const atmStrike = Math.round(underlyingLtp / strikeStep) * strikeStep;
@@ -31,7 +32,7 @@ export async function pickContractByPremium<T extends object>(
 
     for (const strike of candidateStrikes) {
         const data = premiumData.get(`${strike}_${optionType}`);
-        if (data == null || data.premium < minPremium) continue;
+        if (data == null || data.premium < minPremium || (maxPremium != null && data.premium > maxPremium)) continue;
         try {
             const contract = await resolve(strike, data.antToken);
             return { ...contract, strike, premium: data.premium, antToken: data.antToken };
@@ -40,5 +41,5 @@ export async function pickContractByPremium<T extends object>(
         }
     }
 
-    throw new Error(`No ${index} ${optionType} contract found with premium >= ${minPremium} (underlyingLtp=${underlyingLtp})`);
+    throw new Error(`No ${index} ${optionType} contract found with premium >= ${minPremium}${maxPremium != null ? ` and <= ${maxPremium}` : ''} (underlyingLtp=${underlyingLtp})`);
 }

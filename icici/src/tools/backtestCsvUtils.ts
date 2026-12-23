@@ -185,7 +185,7 @@ export class BacktestOrderClient {
 
     async getContractByPriceRangeBare(
         _userId: string, underlyingLtp: number, optionType: 'CE' | 'PE', minPremium: number,
-        _index = 'NIFTY', excludeStrikes: number[] = []
+        _index = 'NIFTY', excludeStrikes: number[] = [], _broker?: unknown, _skipNearestExpiryDay?: boolean, maxPremium?: number
     ) {
         const strikeStep = 50;
         const atmStrike = Math.round(underlyingLtp / strikeStep) * strikeStep;
@@ -197,7 +197,7 @@ export class BacktestOrderClient {
             const contract = this.contractDirectory.get(key);
             if (!contract) return null;
             const premium = this.latestPrice.get(key);
-            if (premium == null || premium < minPremium) return null;
+            if (premium == null || premium < minPremium || (maxPremium != null && premium > maxPremium)) return null;
             // Single unified synthetic token space in this backtest (no real broker
             // divergence to model) - antToken is the same value the strategy now
             // reads instead of instrumentToken.

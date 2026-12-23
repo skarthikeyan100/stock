@@ -3,42 +3,36 @@ import Log from '../util/Log';
 import { Strategy } from './strategy';
 import { NiftyQuote, OptionQuote, Trade } from '../model/model';
 import configService from '../prism/ConfigService';
-import { CALL, PUT, MOCK_BROKER } from '../constants';
+import { CALL, PUT, MOCK_BROKER, INDEX_LOT_SIZE } from '../constants';
+import { resolveMaxInvestment } from '../prism/configVocabulary';
 import { LegManager, LegManagerConfig } from './LegManager';
 import { brokerLegOps } from './LegBrokerOps';
 import { holdTickBriefly } from './unconfirmedBuy';
-import { initSRState, processTick, SRConfig, SRState } from '../lib/supportResistance';
+import { breakoutOf, lastNLevels, pivotLevels } from '../lib/swingLevels';
+import Candles, { Candle, sessionOpenOf } from './Candles';
 import { fetchOpenTradesWithRetry } from './openTrades';
 
-// Trades NIFTY options on Kite off the dynamic support/resistance breach
-// detector (src/lib/supportResistance.ts, the same SEEKING/LOCKED/BREACH
-// state machine SupportResistanceHypothesisTest.ts validates offline): a
-// confirmed resistance breach buys a CALL, a confirmed support breach buys a
-// PUT, gated by the held-duration filter (only trust a breach if its range
-// stayed LOCKED for heldMinSec-heldMaxSec before breaching - see
-// config.yml's srHypothesis: block and
-// ~/.claude/plans/1-maxprofit-is-added-rustling-platypus.md for the full
-// rationale). Detector tuning (confirmWindowMin/maxJump/maxRangeWidth/
-// buffer/breachBuffer/breachConfirmSec/heldMinSec/heldMaxSec) is read from
-// the shared srHypothesis: config block - the same values
-// SupportResistanceHypothesisTest.ts uses offline are now also live/
-// backtest-facing here.
+// Trades NIFTY options off a candle breakout: a candle that closes above resistance buys a CALL, one that closes below support buys a PUT.
+// Block keys: levelMode 'pivot' (latest pivot high / low, pivotCandles on each side) or 'lastN' (highest high / lowest low of the previous
+// lookbackCandles), on candleMinutes candles (src/lib/swingLevels.ts). Nothing is held between candles: levels are recomputed from today's
+// candles each time.
 //
-// Self-monitored, like ContinuousStrategy (extracted 2026-09-11 into
-// LegManager.ts) - CE and PE legs share one LegManager instance (so
-// maxProfit is a single combined latch across both sides), each side spawns
-// hedge legs/averages on an adverse move and refills on a target hit exactly
-// like ContinuousStrategy's root legs do. No broker-side GTT bracket is
-// placed for these trades (self-monitored) - the strategy
-// owns the whole exit lifecycle itself via LegManager.
+// CE and PE legs share one LegManager instance (so maxProfit is a single combined latch across both sides): hedge legs / averages on an
+// adverse move and a refill on a target hit, as in ContinuousStrategy. No broker-side bracket is placed: the strategy owns the exits.
+const CANDLE_WAIT_MS = 8000;       // how long a just-closed candle is waited for from the candle service
+const LATE_CANDLE_SECONDS = 30;    // a candle is traded only if its close was seen within this many seconds
+const SESSION_SECONDS = 6.25 * 3600; // 09:15-15:30
+
 export default class SupportResistanceStrategy extends Strategy {
     name = 'SupportResistanceStrategy';
 
     private legManager: LegManager;
     legTokenFeed = 'ant' as const; // LegManager legs carry ANT tokens on every broker (see Strategy.legTokenFeed)
     private lastNiftyLtp = 0;
-    private srState: SRState = initSRState();
-    // Sides with a root-leg attempt in flight: two breach events in quick succession must not both pass the
+    candles: Candles = new Candles(); // the one source of index candles (replays swap it)
+    private handledCandle: string | null = null; // `<minutes>:<start>` of the last closed candle taken up
+    private alerted = new Set<string>();
+    // Sides with a root-leg attempt in flight: two breakouts in quick succession must not both pass the
     // hasOpenLegOfRight check before the first leg is registered (they would stack two same-side positions).
     private opening = new Set<string>();
     private lastEodAttempt = 0;
@@ -50,6 +44,7 @@ export default class SupportResistanceStrategy extends Strategy {
         this.legManager = new LegManager({
             userId: this.userId,
             ownerType: 'SupportResistanceStrategy',
+            averageOnlyIfHedged: true,
             strategyRef: this,
             getConfig: (): LegManagerConfig => this.cfg() as unknown as LegManagerConfig,
             getLastUnderlyingLtp: () => this.lastNiftyLtp,
@@ -63,21 +58,27 @@ export default class SupportResistanceStrategy extends Strategy {
         return this.instanceConfig();
     }
 
-    // Detector tuning lives in the shared srHypothesis: block (config.yml),
-    // not this strategy's own config - same source SupportResistanceHypothesisTest.ts
-    // reads, so live behavior and offline analysis stay in sync.
-    private srConfig(): SRConfig {
-        const sr = (configService.getConfig() as any).srHypothesis;
-        return {
-            confirmWindowMs: sr.confirmWindowMin * 60_000,
-            maxJump: sr.maxJump,
-            maxRangeWidth: sr.maxRangeWidth,
-            buffer: sr.buffer,
-            breachBuffer: sr.breachBuffer,
-            breachConfirmMs: sr.breachConfirmSec * 1000,
-        };
+    // A whole-number key of this block: absent = `dflt`; invalid = ALERT (once per value) and `dflt`.
+    private intKey(key: string, dflt: number): number {
+        const raw = (this.cfg() as any)[key];
+        if (raw === undefined || raw === null) return dflt;
+        if (Number.isInteger(raw) && raw >= 1 && raw <= 375) return raw;
+        this.alertOnce(`${key} ${JSON.stringify(raw)} must be a whole number from 1 to 375 - using ${dflt}`);
+        return dflt;
     }
 
+    private levelMode(): 'pivot' | 'lastN' {
+        const raw = (this.cfg() as any).levelMode;
+        if (raw === 'lastN' || raw === 'pivot') return raw;
+        if (raw !== undefined && raw !== null) this.alertOnce(`levelMode ${JSON.stringify(raw)} must be 'pivot' or 'lastN' - using pivot`);
+        return 'pivot';
+    }
+
+    private alertOnce(message: string): void {
+        if (this.alerted.has(message)) return;
+        this.alerted.add(message);
+        Log.log(`[SupportResistance] ALERT: ${message}`);
+    }
 
     receive(oldStats: any, newStats: any) {}
 
@@ -144,26 +145,63 @@ export default class SupportResistanceStrategy extends Strategy {
         if (this.legManager.isCapitalGateTripped() || this.legManager.isMaxProfitTripped() || this.legManager.isMaxLossTripped()) return;
         if (this.isPastEodCloseTime()) return;
 
-        // See Strategy.toMillis() - quote.ltt is ANT epoch seconds, not ms;
-        // confirmWindowMs/breachConfirmMs (below) are genuinely millisecond-
-        // scaled, so comparing raw seconds against them would need ~83 hours
-        // to ever confirm a breach instead of the configured seconds/minutes
-        // window (same class of bug fixed live in ContinuousStrategy 2026-09-18).
-        const { state, event } = processTick(this.srState, { ltp: quote.ltp, ltt: this.toMillis(quote.ltt) ?? Date.now() }, this.srConfig());
-        this.srState = state;
-        if (event.type !== 'BREACH') return;
+        await this.onCandleTick(quote);
+    }
 
-        const sr = (configService.getConfig() as any).srHypothesis;
-        const heldMs = event.heldMs;
-        const heldOk = heldMs >= sr.heldMinSec * 1000 && heldMs <= sr.heldMaxSec * 1000;
-        if (!heldOk) {
-            Log.log(`[SupportResistance] Breach ignored - held ${Math.round(heldMs / 1000)}s outside [${sr.heldMinSec}s, ${sr.heldMaxSec}s] window: ${event.direction} at ${event.ltp}`);
+    private entryBlocked(): boolean {
+        return !this.enabled || this.restoreFailed || this.legManager.isCapitalGateTripped()
+            || this.legManager.isMaxProfitTripped() || this.legManager.isMaxLossTripped() || this.isPastEodCloseTime();
+    }
+
+    // The first tick of a new candle takes up the one that just closed.
+    private async onCandleTick(quote: NiftyQuote): Promise<void> {
+        const ms = this.toMillis(quote.ltt);
+        if (!ms) return;
+        const ltt = Math.floor(ms / 1000);
+        const open = sessionOpenOf(ltt);
+        if (ltt < open || ltt >= open + SESSION_SECONDS) return;
+        const minutes = this.intKey('candleMinutes', 5);
+        const length = minutes * 60;
+        const forming = ltt - (ltt - open) % length;
+        const start = forming - length;
+        const id = `${minutes}:${start}`;
+        if (start < open || this.handledCandle === id) return;
+        this.handledCandle = id; // synchronous: later ticks must not take the same candle up again
+        if (ltt - forming > LATE_CANDLE_SECONDS) {
+            Log.log(`[SupportResistance] candle closed ${ltt - forming}s ago (more than ${LATE_CANDLE_SECONDS}s) - not traded late`);
             return;
         }
+        // The candle read and the buy may wait: the tick handler returns meanwhile, so the EOD close is not held up.
+        await holdTickBriefly(this.onCandleClosed(id, start, length, quote.ltp), '[SupportResistance]');
+    }
 
-        const right = event.direction === 'resistance' ? CALL : PUT;
-        // The buy may wait minutes for its fill: the tick handler returns meanwhile (`opening` holds the side), so the EOD close is not held up.
-        await holdTickBriefly(this.tryOpen(right, quote.ltp), '[SupportResistance]');
+    private async onCandleClosed(id: string, start: number, length: number, niftyLtp: number): Promise<void> {
+        let candles: Candle[];
+        try {
+            candles = await this.candles.getClosedCandles('NIFTY', length / 60, start, CANDLE_WAIT_MS);
+        } catch (e: any) {
+            Log.log(`[SupportResistance] ALERT: no trade, the candle service could not be read (${e?.message ?? e})`);
+            return;
+        }
+        if (this.handledCandle !== id || this.entryBlocked()) return; // a newer candle, or blocked while waiting
+        const last = candles[candles.length - 1];
+        const prev = candles[candles.length - 2];
+        if (last?.start !== start || !last.complete || !prev?.complete || prev.start !== start - length) return;
+        const history = candles.slice(0, -1);
+        const mode = this.levelMode();
+        const levels = mode === 'pivot'
+            ? pivotLevels(history, this.intKey('pivotCandles', 2), length)
+            : lastNLevels(history, this.intKey('lookbackCandles', 5), length);
+        const side = breakoutOf(prev.close, last.close, levels);
+        Log.log(`[SupportResistance] ${mode} candle ${new Date(start * 1000).toTimeString().slice(0, 5)} closed ${last.close} (previous ${prev.close}) resistance=${levels.resistance ?? 'none'} support=${levels.support ?? 'none'} -> ${side ? `${side} breakout` : 'no trade'}`);
+        if (side) await this.tryOpen(side === 'resistance' ? CALL : PUT, niftyLtp);
+    }
+
+    // The first leg takes firstLegPercent (default 50) of maxInvestment, in whole lots; the rest is left for its hedges and averages.
+    private firstLegQuantity(premium: number): number {
+        const budget = resolveMaxInvestment(this.cfg() as any) * this.intKey('firstLegPercent', 50) / 100;
+        const lot = INDEX_LOT_SIZE.NIFTY;
+        return premium > 0 && budget > 0 ? Math.floor(budget / (premium * lot)) * lot : 0;
     }
 
     private async tryOpen(right: string, niftyLtp: number): Promise<void> {
@@ -174,7 +212,7 @@ export default class SupportResistanceStrategy extends Strategy {
         this.opening.add(right);
         try {
             const leg = await this.legManager.openRootLeg({
-                right, underlyingLtp: niftyLtp, minPremium: config.minPremium ?? 50, quantity: config.quantity, entryLabel: 'Entry',
+                right, underlyingLtp: niftyLtp, minPremium: config.minPremium ?? 50, quantity: (premium) => this.firstLegQuantity(premium), entryLabel: 'Entry',
             });
             if (leg) this.recordTriggerTime();
         } catch (e) {
@@ -187,7 +225,7 @@ export default class SupportResistanceStrategy extends Strategy {
     reset(): void {
         super.reset();
         this.legManager.reset();
-        this.srState = initSRState();
+        this.handledCandle = null;
         // `opening` is not cleared: a buy still waiting for its fill keeps its side (tryOpen frees it).
         this.restoreFailed = false;
         this.ordered = false;

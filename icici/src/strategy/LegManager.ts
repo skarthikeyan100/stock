@@ -120,7 +120,8 @@ export interface LegManagerConfig {
     target?: number; // first-level (un-averaged) target = avg + this; default stop
     marketSentiment?: string;
     refillCancelDistance?: number; // default 50
-    minPremium?: number; // default 100
+    minPremium?: number;
+    maxPremium?: number; // ceiling of the premium range contracts are picked in; unset = floor only // default 100
     maxInvestment?: number; // per broker; falls back to DEFAULT_MAX_INVESTMENT when unset
     maxProfit?: number | null; // null/undefined disables the feature
     maxLoss?: number | null; // % of maxInvestment, mirrors maxProfit on the loss side; null/undefined disables the feature
@@ -184,6 +185,7 @@ export interface LegManagerDeps {
     // The broker this owner trades on (its `broker:` key); unset = kite. Used only to read the broker's live quantity of a contract when a sell
     // is refused as 'nothing sellable' (see onSellFailed).
     getBroker?: () => unknown;
+    averageOnlyIfHedged?: boolean; // average at a level only once that level's opposite-side hedge has filled
 }
 
 // A cancel that lost the race to a fill. The order process throws OrderAlreadyFilledError (name + filledQuantity), but
@@ -1102,22 +1104,27 @@ export class LegManager {
         right: string;
         underlyingLtp: number;
         minPremium: number;
-        quantity: number;
+        quantity: number | ((premium: number) => number); // a function sizes the order once the contract's premium is known
         entryLabel: string; // e.g. 'T1 entry' - used both as the capitalCheck logCtx and the success log line, so callers can preserve their own exact log wording
     }): Promise<Leg | null> {
         return this.withOpLock(async () => {
             if (this.newOrdersBlocked() || this.capitalGateTripped) return null;
             const optionType = params.right === CALL ? 'CE' : 'PE';
             const excludeStrikes = Array.from(this.openStrikesFor(params.right));
-            const contract = await this.currentOps(true).pickContract(this.deps.userId, params.underlyingLtp, optionType, params.minPremium, excludeStrikes, expiryDayOverrideOf(this.deps.getConfig()));
-            if (!(await this.capitalCheck(params.quantity, contract.premium, params.entryLabel))) {
+            const contract = await this.currentOps(true).pickContract(this.deps.userId, params.underlyingLtp, optionType, params.minPremium, excludeStrikes, expiryDayOverrideOf(this.deps.getConfig()), this.deps.getConfig().maxPremium);
+            const quantity = typeof params.quantity === 'function' ? params.quantity(contract.premium) : params.quantity;
+            if (quantity <= 0) {
+                Log.log(`[${this.deps.ownerType}] ${params.entryLabel}: the budget does not cover one lot of ${contract.tradingSymbol} at ${contract.premium} - not trading`);
+                return null;
+            }
+            if (!(await this.capitalCheck(quantity, contract.premium, params.entryLabel))) {
                 return null;
             }
             // ANT token, not Kite's instrumentToken - live option ticks are keyed by
             // ANT's own token (OptionQuote.fromAnt), so this leg's tick subscription and
             // canHandle matching (both keyed off this token) must use it too.
             const trade: Trade = await this.currentOps(true).buy(
-                this.deps.userId, contract.tradingSymbol, contract.token, params.quantity, contract.exchange, contract.premium
+                this.deps.userId, contract.tradingSymbol, contract.token, quantity, contract.exchange, contract.premium
             );
             // Defense-in-depth: the buy already executed on the broker by this
             // point, so this can't prevent a duplicate order - only stop it from
@@ -1293,7 +1300,9 @@ export class LegManager {
             if (level >= hedgeStartLevel && !leg.childByLevel.has(level)) {
                 await holdTickBriefly(this.countBuy(this.trySpawnLevel(leg, level)), `[${this.deps.ownerType}]`);
             }
-            if (!leg.averagedLevels.has(level)) {
+            const hedge = leg.childByLevel.get(level);
+            const hedged = hedge != null && hedge !== PENDING; // a hedge still waiting for its fill is retried on a later tick
+            if (!leg.averagedLevels.has(level) && (!this.deps.averageOnlyIfHedged || hedged)) {
                 await holdTickBriefly(this.countBuy(this.tryAverageLevel(leg, level, ltp)), `[${this.deps.ownerType}]`);
             }
         }
@@ -1349,7 +1358,7 @@ export class LegManager {
                 // cancel them first so capitalCheck below sees the freed capital.
                 await this.cancelChildRefills(leg, level);
                 const excludeStrikes = Array.from(this.openStrikesFor(oppositeRight));
-                const contract = await this.currentOps(true).pickContract(this.deps.userId, underlyingLtp, optionType, cfg.minPremium ?? 100, excludeStrikes, expiryDayOverrideOf(cfg));
+                const contract = await this.currentOps(true).pickContract(this.deps.userId, underlyingLtp, optionType, cfg.minPremium ?? 100, excludeStrikes, expiryDayOverrideOf(cfg), cfg.maxPremium);
                 if (!(await this.capitalCheck(spawnQty, contract.premium, `Level ${level} spawn (${leg.tsym})`))) {
                     leg.childByLevel.delete(level); // free the slot regardless - harmless even though the capital gate (now tripped) means it won't actually be retried
                     return;

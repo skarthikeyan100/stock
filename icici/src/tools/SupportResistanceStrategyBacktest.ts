@@ -8,12 +8,8 @@
  * the shared caveats (Strategy.isCooldownElapsed/recordTriggerTime use real
  * Date.now(), not simulated tick time; isTimeInRange()'s mock-mode bypass).
  *
- * Unlike ContinuousStrategyBacktest.ts, no `right`/PCR forcing is needed -
- * SupportResistanceStrategy's entry direction comes from the dynamic
- * support/resistance breach detector (src/lib/supportResistance.ts), driven
- * by the same NIFTY ticks this tool replays and config.yml's `srHypothesis:`
- * block (shared with SupportResistanceHypothesisTest.ts) - no CLI level
- * flags are needed or accepted.
+ * Entry direction comes from the candle breakout (levelMode in the config block, or --levelMode pivot|lastN), on candles built from the replayed
+ * NIFTY ticks. Legs are closed at settings.eodCloseTime, as live; the candle cooldown is off (it runs on the wall clock).
  *
  * Usage (single day):
  *   tsc && MOCK_BROKER=true node ./dist/tools/SupportResistanceStrategyBacktest.js \
@@ -27,6 +23,7 @@ import { NiftyQuote, OptionQuote, Trade } from '../model/model';
 import OrderClient from '../processes/strategies/OrderClient';
 import configService from '../prism/ConfigService';
 import SupportResistanceStrategy from '../strategy/SupportResistanceStrategy';
+import ReplayCandles from './ReplayCandles';
 import { CALL, PUT } from '../constants';
 import {
     getArg, getFlag, DEFAULT_ALL_DAYS_DIR, loadNiftyTicks, loadNiftyOptionTicks,
@@ -38,28 +35,34 @@ const NIFTY_FILE = getArg('niftyFile', '');
 const OPTION_FILE = getArg('optionFile', '');
 const ALL_DAYS_DIR = getArg('allDays', (NIFTY_FILE || OPTION_FILE) ? '' : DEFAULT_ALL_DAYS_DIR);
 const VERBOSE = getFlag('verbose');
+const LEVEL_MODE = getArg('levelMode', '');
+const JSON_OUT = getArg('json', '');
 
 // Force `enabled` (config.yml's `false` is a live-trading safety default -
 // a disabled strategy trivially produces zero trades). Everything else
 // (quantity, stop, completeStop, maxLevels, maxInvestment,
-// maxProfit, ..., plus the shared srHypothesis: detector-tuning block) is
+// maxProfit, ...) is
 // left exactly as config.yml has it.
 function setupConfig(): void {
     configService.config.strategies = (configService.config.strategies || []).map((s) =>
-        s.type === 'SupportResistanceStrategy' ? { ...s, enabled: true } : s
+        s.type === 'SupportResistanceStrategy' ? { ...s, enabled: true, cooldownSeconds: 0, ...(LEVEL_MODE ? { levelMode: LEVEL_MODE } : {}) } : s
     );
     const resolvedCfg = configService.getStrategyConfig('SupportResistanceStrategy');
-    const sr = (configService.getConfig() as any).srHypothesis;
     console.error(
         `Config (enabled forced, everything else from config.yml as-is): ` +
         `quantity=${resolvedCfg.quantity} stop=${resolvedCfg.stop} completeStop=${resolvedCfg.completeStop} ` +
         `maxLevels=${resolvedCfg.maxLevels} minPremium=${resolvedCfg.minPremium} maxInvestment=${resolvedCfg.maxInvestment} ` +
         `maxProfit=${resolvedCfg.maxProfit} cooldownSeconds=${resolvedCfg.cooldownSeconds}`
     );
-    console.error(
-        `srHypothesis (detector tuning): confirmWindowMin=${sr.confirmWindowMin} maxJump=${sr.maxJump} maxRangeWidth=${sr.maxRangeWidth} ` +
-        `buffer=${sr.buffer} breachBuffer=${sr.breachBuffer} breachConfirmSec=${sr.breachConfirmSec} heldMinSec=${sr.heldMinSec} heldMaxSec=${sr.heldMaxSec}`
-    );
+    const c: any = resolvedCfg;
+    console.error(`Levels: levelMode=${c.levelMode} candleMinutes=${c.candleMinutes} pivotCandles=${c.pivotCandles} lookbackCandles=${c.lookbackCandles}`);
+}
+
+/** The EOD close time of a tick's day, in epoch ms (settings.eodCloseTime, default 15:10 IST). */
+function eodCloseMs(ltt: number): number {
+    const [h, m] = String((configService.getConfig() as any).settings?.eodCloseTime ?? '15:10').split(':').map(Number);
+    const day = Math.floor((ltt + 19_800_000) / 86_400_000) * 86_400_000 - 19_800_000;
+    return day + (h * 60 + m) * 60_000;
 }
 
 interface DaySummary {
@@ -92,6 +95,9 @@ async function runBacktestForDay(niftyFile: string, optionFile: string, dayLabel
     (OrderClient as any).instance = mock;
 
     const strategy: any = new SupportResistanceStrategy('Backtest');
+    strategy.stateLoaded = true;
+    new ReplayCandles().attach(strategy);
+    const eod = eodCloseMs(niftyTicks[0].ltt);
 
     let i = 0;
     let j = 0;
@@ -99,13 +105,14 @@ async function runBacktestForDay(niftyFile: string, optionFile: string, dayLabel
         const nTick = niftyTicks[i];
         const oTick = optionTicks[j];
         const useNifty = oTick === undefined || (nTick !== undefined && nTick.ltt <= oTick.ltt);
+        if ((useNifty ? nTick!.ltt : oTick!.ltt) >= eod) break;
 
         if (useNifty) {
             mock.currentTime = nTick.ltt;
             const q = new NiftyQuote();
             q.ltp = nTick.ltp;
             q.token = 'NIFTY';
-            q.ltt = nTick.ltt;
+            q.ltt = nTick.ltt / 1000; // seconds, as the live feed
             await strategy.processNiftyQuote(q);
             i++;
         } else {
@@ -147,6 +154,9 @@ async function runBacktestForDay(niftyFile: string, optionFile: string, dayLabel
             j++;
         }
     }
+
+    mock.currentTime = eod;
+    await strategy.legManager.closeAllForEod();
 
     // --- report (full detail only when verbose - always computed either way) ---
 
@@ -277,6 +287,7 @@ async function main() {
             summaries.push(await runBacktestForDay(d.niftyFile, d.optionFile, d.day, VERBOSE));
         }
         printAggregateSummary(summaries);
+        if (JSON_OUT) require('fs').writeFileSync(JSON_OUT, JSON.stringify(summaries));
     } else {
         await runBacktestForDay(NIFTY_FILE, OPTION_FILE, 'single-day', true);
     }
