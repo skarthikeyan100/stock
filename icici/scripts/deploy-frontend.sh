@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_REPO="${DIST_REPO:-$HOME/work/nivedhatech-app-trading}"
 if [ "${1:-}" = "--build" ]; then (cd "$ROOT/frontend" && npm run build); shift; fi
-MSG="${1:-Frontend build $(date -u +%Y-%m-%dT%H:%MZ) from $(git -C "$ROOT" rev-parse --short HEAD)}"
+MSG="${1:-Frontend build $(date -u +%Y-%m-%dT%H:%MZ) from $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || hostname)}"
 if [ ! -d "$DIST_REPO/.git" ]; then git clone git@github.com:skarthikeyan100/nivedhatech-app-trading.git "$DIST_REPO"; fi
 cd "$DIST_REPO"
 git pull --ff-only 2>/dev/null || true
