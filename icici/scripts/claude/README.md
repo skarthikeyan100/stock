@@ -50,6 +50,7 @@ Run from the repo root.
 | `reset-strategy.js` | Resets every instance of a strategy type (or one `userId`) through the strategies process: clears the max-profit latch, re-opens the day's roots; strategy stays as enabled/disabled in config. Needs `npm run processes` running. `node scripts/claude/reset-strategy.js <StrategyType> [userId]` |
 | `yahoo-stock-download.py` | Downloads a stock's Yahoo history once (5m 60 days, 1h 730 days, results dates) into `~/tools/data/yahoo/<SYMBOL>/`, at most one request per second; existing files are not fetched again. `python3 scripts/claude/yahoo-stock-download.py TCS [--refresh]` |
 | `earnings-trend-backtest.py` | Post-results backtest on the saved Yahoo candles (no network): results-day evening direction, confirmed the next session by opening gap or first candles, exit at close (`--results-day-gap`: just follow that session's gap; with symbol `ALL`: every downloaded stock, plus `--moves` for per-event day moves and `--sl-target [--min-gap 2]` for a stop/target grid); stock % only, not option P&L. `python3 scripts/claude/earnings-trend-backtest.py TCS` |
+| `results-day-filters.py` | Compares stock filters (20-day traded value, volatility, gap relative to usual range) on the results-day gap rule, 2024-25 against 2026, from the saved Yahoo candles. `python3 scripts/claude/results-day-filters.py` |
 
 ## The backtest runner (`scripts/backtest/run.sh`)
 
