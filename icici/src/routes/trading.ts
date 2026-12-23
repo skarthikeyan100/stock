@@ -227,7 +227,7 @@ router.get('/order/trade-limit-status', requireAuth, async function (req: expres
         const { startedMs, waiting } = await tradesStartedToday(user);
         const h = hourlyLimit({ now, hours, startedMs, waiting });
         const outside = windowError(now, hours);
-        res.json({ outsideWindow: !!outside, ...(outside ? { windowMessage: outside } : {}), hourlyLimitReached: h.reached, maxTradesPerHour: hours.maxTradesPerHour, tradesThisHour: h.inHour, nextHourAt: h.nextHourAt, nextHour: h.nextHour, ...(h.error ? { message: h.error } : {}) });
+        res.json({ outsideWindow: !!outside, ...(outside ? { windowMessage: outside } : {}), hourlyLimitReached: h.reached, maxTradesPerHour: hours.maxTradesPerHour, tradesThisHour: h.inHour, nextHourAt: h.nextHourAt, nextHour: h.nextHour, closedForDay: h.closedForDay, ...(h.error ? { message: h.error } : {}) });
     } catch (e: any) {
         Log.log('[trade-limit-status]', e?.message ?? e);
         res.status(503).json({ error: 'The order service is not reachable' });

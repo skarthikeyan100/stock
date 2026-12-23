@@ -46,13 +46,15 @@ export function windowError(now: number, hours: TradingHours): string | undefine
  * The per-hour part of tradingHoursError alone (the trading window is not checked): the trades started this IST clock hour, whether that reaches
  * settings.maxTradesPerHour, and when the next hour starts. The Flash Trade panel reads it (GET /order/trade-limit-status) to block its buttons.
  */
-export function hourlyLimit(a: { now: number; hours: TradingHours; startedMs: number[]; waiting: number }): { reached: boolean; inHour: number; nextHourAt: number; nextHour: string; error?: string } {
+export function hourlyLimit(a: { now: number; hours: TradingHours; startedMs: number[]; waiting: number }): { reached: boolean; inHour: number; nextHourAt: number; nextHour: string; closedForDay: boolean; error?: string } {
     const { now, hours } = a;
     const thisHour = istHourKey(now);
     const inHour = a.startedMs.filter((ms) => istHourKey(ms) === thisHour).length + a.waiting;
     const nextHourAt = (thisHour + 1) * 3_600_000 - IST_OFFSET_MS;
     const nextHour = `${String((Math.floor(istMinuteOfDay(now) / 60) + 1) % 24).padStart(2, '0')}:00`;
-    if (inHour < hours.maxTradesPerHour) return { reached: false, inHour, nextHourAt, nextHour };
-    const error = `Trade limit reached: at most ${hours.maxTradesPerHour} trade${hours.maxTradesPerHour === 1 ? '' : 's'} per hour (${inHour} already this hour). Next hour starts at ${nextHour} IST`;
-    return { reached: true, inHour, nextHourAt, nextHour, error };
+    // The next clock hour starts at or after the window's end: no further trade can start today.
+    const closedForDay = (Math.floor(istMinuteOfDay(now) / 60) + 1) * 60 >= minutesOf(hours.end);
+    if (inHour < hours.maxTradesPerHour) return { reached: false, inHour, nextHourAt, nextHour, closedForDay };
+    const error = `Trade limit reached: at most ${hours.maxTradesPerHour} trade${hours.maxTradesPerHour === 1 ? '' : 's'} per hour (${inHour} already this hour). ${closedForDay ? 'Trading is closed for the day' : `Next hour starts at ${nextHour} IST`}`;
+    return { reached: true, inHour, nextHourAt, nextHour, closedForDay, error };
 }

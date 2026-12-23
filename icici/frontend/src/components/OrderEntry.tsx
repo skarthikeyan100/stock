@@ -209,7 +209,7 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
         wasLimited.current = reached;
         // Outside the trading window wins over the hourly limit (one panel, one message).
         setHourLimit(outside ? { title: 'Trading is closed', text: String(body.windowMessage ?? 'Outside the trading window') }
-          : reached ? { title: 'Hourly trade limit reached', text: body.nextHour ? `Your next trade can start at ${body.nextHour} IST.` : String(body.message ?? 'Hourly trade limit reached') } : null);
+          : reached ? { title: 'Hourly trade limit reached', text: body.closedForDay ? 'Trading is closed for the day.' : body.nextHour ? `Your next trade can start at ${body.nextHour} IST.` : String(body.message ?? 'Hourly trade limit reached') } : null);
         if (hourTimer) clearTimeout(hourTimer);
         const wait = Number(body?.nextHourAt) - Date.now();
         if (wait > 0 && wait < 3_700_000) hourTimer = setTimeout(load, wait + 1000);

@@ -25,4 +25,8 @@ assert(!hourlyLimit({ now: ist(11, 0), hours: h, startedMs: [ist(10, 59)], waiti
 assert(hourlyLimit({ now: ist(12, 30), hours: h, startedMs: [], waiting: 1 }).reached, 'a buy waiting to fill counts');
 assert(!hourlyLimit({ now: ist(12, 30), hours: { ...h, maxTradesPerHour: 2 }, startedMs: [ist(12, 1)], waiting: 0 }).reached, 'limit 2: one trade does not reach it');
 assert(hourlyLimit({ now: ist(14, 10), hours: h, startedMs: [ist(14, 0)], waiting: 0 }).nextHour === '15:00', 'next hour after 14:xx is 15:00');
+// The last slot of the window (14:00-15:00): there is no next slot today.
+const last = hourlyLimit({ now: ist(14, 10), hours: h, startedMs: [ist(14, 0)], waiting: 0 });
+assert(last.closedForDay === true && /closed for the day/i.test(last.error ?? '') && !/15:00/.test(last.error ?? ''), `last slot: closed for the day (${JSON.stringify(last)})`);
+assert(full.closedForDay === false, 'an earlier slot is not closed for the day');
 if (failed) console.log('FAILED'); else console.log('OK');
