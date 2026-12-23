@@ -7,6 +7,8 @@ Confirm on the trend day, same direction as the evening: 'gap' = open vs evening
 Result = stock move in % in the trade's direction (no option prices, no costs).
 Usage: earnings-trend-backtest.py SYMBOL
        earnings-trend-backtest.py SYMBOL --results-day-gap   (trend day only: follow the opening gap, open to close, no evening check, 1h data)
+       earnings-trend-backtest.py ALL --ranks 3 5   (TopStockOptionsOpeningGapStrategy's pick, as stock: each day the stocks ranked 3-5 by gap
+                                                 size, traded with the gap at the open; exits: close, +1% target, 2% stop / 3% target)
        earnings-trend-backtest.py ALL --investment [--min-gap 2.0]   (most positions open on one day and the money needed: results days
                                                  follow the gap, other days go against it; all positions close the same day)
        earnings-trend-backtest.py ALL --results-day-gap   (every downloaded symbol; trades saved to ~/tools/data/yahoo/gap_rule_trades.csv)
@@ -167,6 +169,47 @@ def investment():
         print(f"\n{n}: {len(per)} days with a trade; positions per day: median {per.n.median():.0f}, 95th percentile {per.n.quantile(.95):.0f}, max {per.n.max()} on {per.n.idxmax()}")
         print(f"  money needed: median day Rs {per.n.median():.0f} lakh, 95% of days within Rs {per.n.quantile(.95):.0f} lakh, max Rs {per.n.max()} lakh; with 1 share per stock max Rs {per.one.max():,.0f} on {per.one.idxmax()}")
         print("  busiest days: " + ", ".join(f"{k} ({v})" for k, v in per.n.nlargest(5).items()))
+
+def ranks():
+    a, b = (int(v) for v in sys.argv[sys.argv.index("--ranks") + 1:][:2])
+    rows = []
+    for d in sorted(p for p in root.iterdir() if p.is_dir()):
+        if not (d / "1h.csv").exists():
+            continue
+        c = pd.read_csv(d / "1h.csv", parse_dates=["Datetime"], index_col="Datetime").tz_convert("Asia/Kolkata").dropna(subset=["Open", "Close"])
+        days = {k: v for k, v in c.groupby(c.index.date)}
+        keys = sorted(days)
+        f = d / "results_dates.csv"
+        dates = [pd.Timestamp(x).tz_convert("Asia/Kolkata").date() for x in pd.read_csv(f)["Earnings Date"]] if f.exists() else []
+        after = {next((k for k in keys if k > r), None) for r in dates if keys[0] <= r}
+        for prev, k in zip(keys, keys[1:]):
+            day = days[k]
+            o, gap = day.Open.iloc[0], (day.Open.iloc[0] / days[prev].Close.iloc[-1] - 1) * 100
+            m = 100 if gap > 0 else -100
+            bars = [(((x.High if m > 0 else x.Low) / o - 1) * m, ((x.Low if m > 0 else x.High) / o - 1) * m, (x.Close / o - 1) * m)
+                    for x in day.itertuples()]
+            rows.append((k, d.name, gap, k in after, bars))
+    t = pd.DataFrame(rows, columns=["day", "symbol", "gap", "results", "bars"])
+    t["rank"] = t.gap.abs().groupby(t.day).rank(ascending=False, method="first")
+    t = t[t["rank"].between(a, b) & (t.gap != 0)]
+    print(f"ranks {a}-{b}: {len(t)} trades on {t.day.nunique()} days; median gap of the picks {t.gap.abs().median():.2f}%, "
+          f"{(t.gap.abs() >= 2).mean() * 100:.0f}% are 2% or more, {t.results.mean() * 100:.1f}% follow results")
+    def pnl(bars, sl, tg):
+        for best, worst, _ in bars:
+            if sl is not None and worst <= -sl:
+                return -sl
+            if tg is not None and best >= tg:
+                return tg
+        return bars[-1][2]
+    for n, x in [("all picks", t), ("gap up (buy)", t[t.gap > 0]), ("gap down (sell)", t[t.gap < 0]), ("follows results", t[t.results]), ("other days", t[~t.results])]:
+        print(f"\n{n}: {len(x)} trades")
+        for label, sl, tg in [("no stop or target", None, None), ("1% target, no stop", None, 1), ("2% stop / 3% target", 2, 3)]:
+            r = pd.Series([pnl(bars, sl, tg) for bars in x.bars], index=[k.year for k in x.day])
+            print(f"  {label:20} win {(r > 0).mean() * 100:4.1f}%  average {r.mean():+.2f}%  " + "  ".join(f"{y}: {v:+.2f}" for y, v in r.groupby(level=0).mean().items()))
+
+if sym == "ALL" and "--ranks" in sys.argv:
+    ranks()
+    sys.exit()
 
 if sym == "ALL" and "--investment" in sys.argv:
     investment()
