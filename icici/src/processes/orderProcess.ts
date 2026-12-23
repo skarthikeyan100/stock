@@ -57,7 +57,6 @@ import Prism from '../prism';
 import BreezeOrderNotifyStream from '../breeze/BreezeOrderNotifyStream';
 import { parseBrokerTime } from './order/timedFills';
 import AntOrderNotifyStream from '../ant/AntOrderNotifyStream';
-import KiteOrderNotifyStream from '../kite/KiteOrderNotifyStream';
 import { onRestingTick, requestCheck, startRestingWatch } from './order/restingWatch';
 import * as exitMonitor from './order/exitMonitor';
 import { startMirrorBuy, undoMirrorBuy, onUserSell, mirrorSetTargetStopLoss, forgetRestingMirror, type MirrorLeg, type MirrorHook } from './order/mirror';
@@ -212,8 +211,7 @@ BreezeOrderNotifyStream.onPush = (d) => {
 };
 bookkeeping.setPendingOrderSource((b) => TRACKERS[b].all());
 
-// A broker-owned exit (a Kite GTT) is booked by the GTT poll: run it at once when a tick reaches its level or Kite reports a completed sell that
-// is not a tracked order, not only every 60 s.
+// A broker-owned exit (a Kite GTT) is booked by the GTT poll: run it at once when a tick reaches its level, not only every 60 s.
 let lastGttPollAsked = 0;
 function pollGttSoon(): void {
     if (Date.now() - lastGttPollAsked < 2_000) return;
@@ -221,12 +219,6 @@ function pollGttSoon(): void {
     pollGttFills().catch((e) => Log.log('[order] early GTT poll failed:', e?.message ?? e));
 }
 exitMonitor.onBrokerExitLevel((_trade, broker) => { if (broker === 'kite') pollGttSoon(); });
-KiteOrderNotifyStream.onOrderUpdate = (o) => {
-    const orderId = String(o?.order_id ?? '');
-    if (!orderId || !(Number(o.filled_quantity) > 0 || ['COMPLETE', 'CANCELLED', 'REJECTED'].includes(String(o.status)))) return;
-    if (TRACKERS.kite.all().some((x) => x.orderId === orderId)) requestCheck('kite', orderId);
-    else if (o.transaction_type === 'SELL' && o.status === 'COMPLETE') pollGttSoon();
-};
 bookkeeping.onOutsideClose({ mark: markRestingSellTrim, run: runRestingSellTrim });
 
 function connectAntOrderNotifyIfSessionValid(context: string): void {
@@ -1238,7 +1230,6 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
                 const failedReloads: string[] = [];
                 const safely = (name: string, fn: () => void) => { try { fn(); } catch (e) { failedReloads.push(name); Log.log(`[order] reloadSession: ${name} failed (continuing with the others):`, e); } };
                 safely('kite', () => Kite.getInstance().reloadSession());
-                safely('kite order-notify', () => KiteOrderNotifyStream.connect());
                 safely('prism', () => NorenRestApi.reloadToken());
                 safely('ant', () => ANT.getInstance().reloadSession());
                 safely('ant order-notify', () => connectAntOrderNotifyIfSessionValid('reloadSession'));
@@ -1828,7 +1819,6 @@ export async function startOrderProcess() {
     });
 
     startRestingWatch();
-    try { KiteOrderNotifyStream.connect(); } catch (e) { Log.log('[order] Kite order-update stream not connected (the poll covers it):', e); }
     connectAntOrderNotifyIfSessionValid('startup');
     connectBreezeOrderNotifyIfSessionValid('startup').catch((e) => Log.log('[order] connectBreezeOrderNotifyIfSessionValid failed:', e));
 

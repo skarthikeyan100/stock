@@ -124,11 +124,6 @@ class Kite {
         return Kite.instance;
     }
 
-    /** For the order-update websocket (KiteOrderNotifyStream); null without a session. */
-    tickerCredentials(): { api_key: string; access_token: string } | null {
-        return this.accessToken ? { api_key: this.apiKey, access_token: this.accessToken } : null;
-    }
-
     // Public re-read hook: `order` calls this after `frontend` completes a fresh
     // OAuth login in a different process, so this already-running singleton picks
     // up the new token without a restart (see reloadSession in orderProcess.ts).
