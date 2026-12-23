@@ -466,6 +466,14 @@ export default class TopStockOptionsOpeningGapStrategy extends Strategy {
             return;
         }
 
+        // With `maxInvestment` set each selected stock gets an equal share of it (weekly picks included) and buys the whole lots that fit at the
+        // current premium; without it every leg buys `lots`.
+        const sized = await this.sizeLegs(resolvedLegs, lots, Number(config.maxInvestment) / selected.length);
+        if (sized.length === 0) {
+            Log.log(`[${this.userId}] no leg fits its share of maxInvestment, skipping`);
+            return;
+        }
+
         // Recorded only now - after every skip-worthy condition above (missing/
         // stale CSV, empty rank window) has already passed - not at the top of
         // processNiftyQuote. The 10:10-10:35 window exists specifically to
@@ -482,8 +490,8 @@ export default class TopStockOptionsOpeningGapStrategy extends Strategy {
         // recordFiredToday() above is already persisted, so processNiftyQuote's finally sees 'done' and a
         // restart cannot re-enter these legs. Aggregation/durablyDisable happen in the background.
         const tDispatch = Date.now();
-        const legPromises = resolvedLegs.map((leg) =>
-            this.enterLeg(leg, lots, logEnabled, marketProtectionPercent, targetAmount));
+        const legPromises = sized.map(({ leg, lots: legLots }) =>
+            this.enterLeg(leg, legLots, logEnabled, marketProtectionPercent, targetAmount));
         void Promise.allSettled(legPromises).then((results) => {
             Log.log(`[${this.userId}] timing all ${resolvedLegs.length} leg(s) settled: ${Date.now() - tDispatch}ms after dispatch (total ${Date.now() - tStart}ms since executeTrade start)`);
             // Counts by whether the buy actually filled (enterLeg's `entered`
@@ -506,6 +514,19 @@ export default class TopStockOptionsOpeningGapStrategy extends Strategy {
             if (enteredCount > 0) this.durablyDisable(`${enteredCount}/${selected.length} leg(s) entered`);
         }).catch((e: any) => {
             Log.log(`[${this.userId}] ALERT: leg aggregation failed: ${e?.message ?? e}`);
+        });
+    }
+
+    private async sizeLegs(legs: BrokerLeg[], lots: number, share: number): Promise<{ leg: BrokerLeg; lots: number }[]> {
+        if (!(share > 0)) return legs.map((leg) => ({ leg, lots }));
+        // instrumentToken is ANT's common token on every broker's leg, so one ANT quote call prices them all.
+        const premiums = await ANT.getInstance().getQuotes(legs.map((l) => ({ exchange: l.exchange, token: l.instrumentToken })));
+        return legs.flatMap((leg) => {
+            const premium = premiums.get(leg.instrumentToken);
+            const fit = premium! > 0 && leg.lotSize > 0 ? Math.floor(share / (premium! * leg.lotSize)) : 0;
+            if (fit >= 1) return [{ leg, lots: fit }];
+            Log.log(`[${this.userId}] ${leg.tradingSymbol}: ${premium! > 0 ? `one lot costs ${Math.round(premium! * leg.lotSize)}, over the ${Math.round(share)} share` : 'no price'} - skipped`);
+            return [];
         });
     }
 

@@ -1005,4 +1005,6 @@ Keys: `brokers: [paper]`, `maxInvestment`, `maxPositions`, `gapMultiple` (1.5), 
 Input `data/results-gap/today.json` is written by `scripts/results-gap-prep.py` (started by `login.sh`, ~2 minutes; log `data/results-gap/prep.log`); with no file dated today nothing is bought. Backtest: `docs/specs/SPEC-results-day-gap.md`.
 
 ## Paper broker storage
+`TopStockOptionsOpeningGapStrategy` with `maxInvestment` set splits it equally over the stocks selected that day and buys the whole lots that fit (`lots` is used only without it).
+
 Paper fills (`paperTrades`), closed trades (`paperClosedTrades`) and the open book (`paperBook`) are kept in Mongo and restored when the order process starts.
