@@ -601,7 +601,7 @@ strategies:
     entryUsesPcr: false
     brokers:
       - kite
-    initialQuantity: 65
+    initialQuantity: 130
     skipNearestExpiryOnExpiryDay: false
     onePositionPerSide: true
     grid: true
