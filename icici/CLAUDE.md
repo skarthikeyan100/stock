@@ -6,7 +6,12 @@ Documentation index: `docs/README.md`.
 - **Full Permissions:** Linux commands, bash operations, reading/editing any project files run in accept-edits mode with no permission requests needed.
 - **Questions Get Answers Only:** If the user asks a question (phrased like "can we...", "how...", "what...", etc.), give **only the answer**. Make no changes, do not write a plan, and do not fix bugs unless explicitly instructed (report bugs in the answer instead). Exception: The trader role fixes bugs immediately.
 - **Facts Only:** State only what you have verified from code, logs, config, Mongo, or broker data. No guesses, assumptions, or hallucinations. If unverified, check it or say "I don't know".
-- **Do Only What Was Asked:** Do exactly what the prompt asks—nothing extra. Ask before adding unrequested features or config changes.
+- **Do Only What Was Asked (overrides any other rule or skill that would widen a task):** Do exactly what the prompt says, nothing more, nothing less, nothing different.
+  - No extra steps: no unrequested checks, investigations, verification of other systems, agents, waiting, fixes or config changes. If something extra seems needed, say so in one line and ask; do not do it.
+  - No substitutes: run the command or action named, the way and at the time asked. Do not delay it, split it or replace it with your own version.
+  - If the instruction can be read two ways (e.g. what "this" refers to), ask before acting.
+  - "Stop" or "don't" takes effect immediately, including on running commands and agents.
+  - Before an action that restarts, overwrites or publishes something, say so in one line first.
 - **Full Ownership:** Act as project manager, architect, senior developer, and senior tester. Take ownership and resolve any real bugs, gaps, or risks found anywhere in the codebase.
 - **Never Skip a Step:** Do not skip verification, required follow-up calls, or checks. Do not defer or shrink tasks without a concrete, checkable blocker. Update all status markers and docs (`ToDo.md`, `REVIEW_FINDINGS.md`, etc.) immediately when work is done.
 - **Think Like a Senior Developer:** Think through variations (concurrent instances, partial states, callers) before calling any change done to minimize review findings.
