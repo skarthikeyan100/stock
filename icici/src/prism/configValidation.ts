@@ -80,7 +80,7 @@ function targetStopPairs(label: string): [string, string][] {
     return pairs;
 }
 
-const HEDGE_TYPES = ['SimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledOnceSimpleContinuousStrategy', 'DoubledAlwaysSimpleContinuousStrategy', 'AddOnStopSimpleContinuousStrategy', 'ScaledHedgedStrategy', 'ProposedScaledStrategy'];
+const HEDGE_TYPES = ['SimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledOnceSimpleContinuousStrategy', 'DoubledAlwaysSimpleContinuousStrategy', 'AddOnStopSimpleContinuousStrategy', 'CombinedProfitSimpleContinuousStrategy', 'ScaledHedgedStrategy', 'ProposedScaledStrategy'];
 // ContinuousStrategy family and BulkPcr: their old slDistance was the hedge / averaging trigger (now `stop`), not a full stop.
 const STOP_DISTANCE_TYPES = ['ContinuousStrategy', 'SupportResistanceStrategy', 'BulkPcrStrategy', 'BulkPcrAutoStartStrategy'];
 // Types whose target / stop / completeStop are plain option points: a "N%" would read as NaN and silently drop the exit.
@@ -115,7 +115,7 @@ function renamedKeyErrors(label: string, obj: Record<string, any>): string[] {
 // maxInvestment may be quoted in YAML ("100000"): a plain numeric string is
 // accepted and converted to a number. Anything else (e.g. "1,00,000") is left
 // as-is so validation rejects it.
-const START_TIME_BLOCKS = ['SimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledOnceSimpleContinuousStrategy', 'DoubledAlwaysSimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'AddOnStopSimpleContinuousStrategy', 'ScaledHedgedStrategy'];
+const START_TIME_BLOCKS = ['SimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledOnceSimpleContinuousStrategy', 'DoubledAlwaysSimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'AddOnStopSimpleContinuousStrategy', 'CombinedProfitSimpleContinuousStrategy', 'ScaledHedgedStrategy'];
 
 export function coerceMaxInvestment(v: unknown): unknown {
     if (typeof v === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(v)) return Number(v);
@@ -435,7 +435,7 @@ export function validateConfigFile(parsed: any): string[] {
         }
         // Same reasoning for the other strategies that size a live order from their own config: a missing quantity used to fall back to a
         // hidden 65 (a NIFTY lot) - wrong for a SENSEX Butterfly (lot 20) and for any size the operator never chose.
-        const requiredByType: Record<string, string[]> = { HourlyStrategy: ['quantity'], ButterflyStrategy: ['quantity', 'target', 'completeStop'], SimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], SizedByNeedSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], SteppedSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], DoubledOnceSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], DoubledAlwaysSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], AddOnStopSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], AveragingStrategy: ['initialQuantity', 'maxInvestment', 'target', 'maxLoss'], ScaledHedgedStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'] };
+        const requiredByType: Record<string, string[]> = { HourlyStrategy: ['quantity'], ButterflyStrategy: ['quantity', 'target', 'completeStop'], SimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], SizedByNeedSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], SteppedSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], DoubledOnceSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], DoubledAlwaysSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], AddOnStopSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], CombinedProfitSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'stop', 'cycleProfit'], AveragingStrategy: ['initialQuantity', 'maxInvestment', 'target', 'maxLoss'], ScaledHedgedStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'] };
         // Strategies that take their target and stop from the global exits: each must be set in the block or in settings (a value or 'none').
         // An absent key is refused rather than read as "no stop" (strategies/exitRules.ts).
         if (s.type === 'RuleBasedStrategy' || s.type === 'MomentumAtFixedTimeStrategy' || s.type === 'OptimizedTradeStrategy' || s.type === 'NextWeekStrategy' || s.type === 'BreakoutStrategy' || s.type === 'EmaCrossoverStrategy' || s.type === 'HighLowStrategy' || (s.type === 'ExpiryStrategy' || s.type === 'ExpiryRocStrategy')) {
@@ -541,12 +541,12 @@ export function validateConfigFile(parsed: any): string[] {
         }
         // maxProfit is an AMOUNT in rupees for SimpleContinuous (the other strategies' maxProfit is a percent of maxInvestment): a '%' string
         // or a non-positive number is rejected, and the key is required (no default in code).
-        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'SizedByNeedSimpleContinuousStrategy' || s.type === 'SteppedSimpleContinuousStrategy' || s.type === 'DoubledOnceSimpleContinuousStrategy' || s.type === 'DoubledAlwaysSimpleContinuousStrategy' || s.type === 'AddOnStopSimpleContinuousStrategy' || s.type === 'AveragingStrategy' || s.type === 'ScaledHedgedStrategy' || (s.type === 'ExpiryStrategy' || s.type === 'ExpiryRocStrategy')) && s.maxProfit !== undefined && !(typeof s.maxProfit === 'number' && Number.isFinite(s.maxProfit) && s.maxProfit > 0)) {
+        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'SizedByNeedSimpleContinuousStrategy' || s.type === 'SteppedSimpleContinuousStrategy' || s.type === 'DoubledOnceSimpleContinuousStrategy' || s.type === 'DoubledAlwaysSimpleContinuousStrategy' || s.type === 'AddOnStopSimpleContinuousStrategy' || s.type === 'CombinedProfitSimpleContinuousStrategy' || s.type === 'AveragingStrategy' || s.type === 'ScaledHedgedStrategy' || (s.type === 'ExpiryStrategy' || s.type === 'ExpiryRocStrategy')) && s.maxProfit !== undefined && !(typeof s.maxProfit === 'number' && Number.isFinite(s.maxProfit) && s.maxProfit > 0)) {
             errors.push(`${s.type}.maxProfit must be a positive number of rupees, not a percent (got ${JSON.stringify(s.maxProfit)})`);
         }
         // (ExpiryStrategy: the block's maxProfit is the rupee cap the global monitor uses instead of settings.maxProfit; optional there.)
         // Their maxProfit is the block's own value, or else settings.maxProfit (one number of rupees) must be set: one error per block.
-        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'SizedByNeedSimpleContinuousStrategy' || s.type === 'SteppedSimpleContinuousStrategy' || s.type === 'DoubledOnceSimpleContinuousStrategy' || s.type === 'DoubledAlwaysSimpleContinuousStrategy' || s.type === 'AddOnStopSimpleContinuousStrategy' || s.type === 'AveragingStrategy' || s.type === 'ScaledHedgedStrategy') && s.maxProfit === undefined) {
+        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'SizedByNeedSimpleContinuousStrategy' || s.type === 'SteppedSimpleContinuousStrategy' || s.type === 'DoubledOnceSimpleContinuousStrategy' || s.type === 'DoubledAlwaysSimpleContinuousStrategy' || s.type === 'AddOnStopSimpleContinuousStrategy' || s.type === 'CombinedProfitSimpleContinuousStrategy' || s.type === 'AveragingStrategy' || s.type === 'ScaledHedgedStrategy') && s.maxProfit === undefined) {
             const g = parsed.settings?.maxProfit;
             if (!(typeof g === 'number' && Number.isFinite(g) && g > 0)) errors.push(`${s.type}.maxProfit is not set in the block and settings.maxProfit is not a positive number of rupees`);
         }
@@ -560,18 +560,18 @@ export function validateConfigFile(parsed: any): string[] {
             else if (!(isNum(s.trailPoints) && s.trailPoints > 0)) errors.push(`${s.type}.trailPoints must be a positive number of option points (got ${JSON.stringify(s.trailPoints)})`);
         }
         // sellDrift (points): a leg is sold at market once its resting sell is that far above its price. Absent = off; a typo must not silently disable it.
-        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'SizedByNeedSimpleContinuousStrategy' || s.type === 'SteppedSimpleContinuousStrategy' || s.type === 'DoubledOnceSimpleContinuousStrategy' || s.type === 'DoubledAlwaysSimpleContinuousStrategy' || s.type === 'AddOnStopSimpleContinuousStrategy' || s.type === 'AveragingStrategy' || s.type === 'ScaledHedgedStrategy') && s.sellDrift !== undefined && s.sellDrift !== null && !(isNum(s.sellDrift) && s.sellDrift > 0)) {
+        if ((s.type === 'SimpleContinuousStrategy' || s.type === 'SizedByNeedSimpleContinuousStrategy' || s.type === 'SteppedSimpleContinuousStrategy' || s.type === 'DoubledOnceSimpleContinuousStrategy' || s.type === 'DoubledAlwaysSimpleContinuousStrategy' || s.type === 'AddOnStopSimpleContinuousStrategy' || s.type === 'CombinedProfitSimpleContinuousStrategy' || s.type === 'AveragingStrategy' || s.type === 'ScaledHedgedStrategy') && s.sellDrift !== undefined && s.sellDrift !== null && !(isNum(s.sellDrift) && s.sellDrift > 0)) {
             errors.push(`${s.type}.sellDrift must be a positive number of option points (got ${JSON.stringify(s.sellDrift)})`);
         }
         // entryUsesPcr: absent / true = the root entry needs PCR too; false = the order-book surplus alone. Only the continuous hedge types read it.
         if (s.entryUsesPcr !== undefined && s.entryUsesPcr !== null) {
-            if (s.type !== 'SimpleContinuousStrategy' && s.type !== 'SizedByNeedSimpleContinuousStrategy' && s.type !== 'SteppedSimpleContinuousStrategy' && s.type !== 'DoubledOnceSimpleContinuousStrategy' && s.type !== 'DoubledAlwaysSimpleContinuousStrategy' && s.type !== 'AddOnStopSimpleContinuousStrategy' && s.type !== 'AveragingStrategy' && s.type !== 'ScaledHedgedStrategy') errors.push(`${s.type}.entryUsesPcr is read only by the continuous hedge strategies (SimpleContinuous, SizedByNeed, Stepped, Doubled, ScaledHedged) - remove it`);
+            if (s.type !== 'SimpleContinuousStrategy' && s.type !== 'SizedByNeedSimpleContinuousStrategy' && s.type !== 'SteppedSimpleContinuousStrategy' && s.type !== 'DoubledOnceSimpleContinuousStrategy' && s.type !== 'DoubledAlwaysSimpleContinuousStrategy' && s.type !== 'AddOnStopSimpleContinuousStrategy' && s.type !== 'CombinedProfitSimpleContinuousStrategy' && s.type !== 'AveragingStrategy' && s.type !== 'ScaledHedgedStrategy') errors.push(`${s.type}.entryUsesPcr is read only by the continuous hedge strategies (SimpleContinuous, SizedByNeed, Stepped, Doubled, ScaledHedged) - remove it`);
             else if (typeof s.entryUsesPcr !== 'boolean') errors.push(`${s.type}.entryUsesPcr must be true or false (got ${JSON.stringify(s.entryUsesPcr)})`);
         }
         // grid (default false = off): fixes the LIMIT PRICE of a hedge / follow-up buy the strategy has already decided on: the first buy of the right plus multiples of `stop`
         // (ContinuousHedgeBase gridLimit). It never decides when to buy. The Averaging ladder has its own step distances, so `grid: true` is refused there.
         if (s.grid !== undefined && s.grid !== null) {
-            const gridTypes = ['SimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledOnceSimpleContinuousStrategy', 'DoubledAlwaysSimpleContinuousStrategy', 'AddOnStopSimpleContinuousStrategy', 'ScaledHedgedStrategy'];
+            const gridTypes = ['SimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledOnceSimpleContinuousStrategy', 'DoubledAlwaysSimpleContinuousStrategy', 'AddOnStopSimpleContinuousStrategy', 'CombinedProfitSimpleContinuousStrategy', 'ScaledHedgedStrategy'];
             if (typeof s.grid !== 'boolean') errors.push(`${s.type}.grid must be true or false (got ${JSON.stringify(s.grid)})`);
             else if (s.grid === true && !gridTypes.includes(s.type)) errors.push(`${s.type}.grid is read only by SimpleContinuous, SizedByNeed, Stepped, Doubled, ModifiedDoubled, AddOnStop and ScaledHedged - remove it`);
             else if (s.grid === true && !(isNum(s.stop) && s.stop > 0)) errors.push(`${s.type}.grid needs stop > 0 (the grid spacing) (got stop ${JSON.stringify(s.stop)})`);

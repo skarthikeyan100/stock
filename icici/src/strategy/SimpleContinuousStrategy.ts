@@ -114,6 +114,12 @@ export default class SimpleContinuousStrategy extends ContinuousHedgeBase {
     };
 
 
+    // The size of the hedge bought for `leg`; ladderQty: initialQuantity after a completeStop restart.
+    protected hedgeQuantity(leg: SimpleLeg): number {
+        return leg.ladderQty ?? leg.qty;
+    }
+
+
     protected async runHedge(leg: SimpleLeg, reason: string, same: boolean): Promise<void> {
         if (leg.hedged || this.busy.has(leg.id) || !this.enabled || this.isStopped()) return;
         if (leg.status === 'open' && !this.hedgePriceMet(leg)) return; // every path that buys for an open leg passes here (header 3)
@@ -143,7 +149,7 @@ export default class SimpleContinuousStrategy extends ContinuousHedgeBase {
         this.hedging.add(leg.id);
         leg.levelReset = undefined;
         this.save();
-        const qty = leg.ladderQty ?? leg.qty; // ladderQty: initialQuantity after a completeStop restart
+        const qty = this.hedgeQuantity(leg);
         try {
             const ops = brokerLegOps(() => this.cfg()?.broker);
             // The hedge is the opposite option at the strike nearest the money (pickContract walks ATM first, then out of / in the money). The

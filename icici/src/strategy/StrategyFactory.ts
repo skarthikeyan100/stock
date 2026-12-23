@@ -11,6 +11,7 @@ import SimpleContinuousStrategy from './SimpleContinuousStrategy';
 import SteppedSimpleContinuousStrategy from './SteppedSimpleContinuousStrategy';
 import SizedByNeedSimpleContinuousStrategy from './SizedByNeedSimpleContinuousStrategy';
 import DoubledOnceSimpleContinuousStrategy from './DoubledOnceSimpleContinuousStrategy';
+import CombinedProfitSimpleContinuousStrategy from './CombinedProfitSimpleContinuousStrategy';
 import DoubledAlwaysSimpleContinuousStrategy from './DoubledAlwaysSimpleContinuousStrategy';
 import AddOnStopSimpleContinuousStrategy from './AddOnStopSimpleContinuousStrategy';
 import AveragingStrategy from './AveragingStrategy';
@@ -66,6 +67,7 @@ STRATEGY_REGISTRY.set('SizedByNeedSimpleContinuousStrategy', SizedByNeedSimpleCo
 STRATEGY_REGISTRY.set('DoubledOnceSimpleContinuousStrategy', DoubledOnceSimpleContinuousStrategy);
 STRATEGY_REGISTRY.set('DoubledAlwaysSimpleContinuousStrategy', DoubledAlwaysSimpleContinuousStrategy);
 STRATEGY_REGISTRY.set('AddOnStopSimpleContinuousStrategy', AddOnStopSimpleContinuousStrategy);
+STRATEGY_REGISTRY.set('CombinedProfitSimpleContinuousStrategy', CombinedProfitSimpleContinuousStrategy);
 STRATEGY_REGISTRY.set('AveragingStrategy', AveragingStrategy);
 STRATEGY_REGISTRY.set('ScaledHedgedStrategy', ScaledHedgedStrategy);
 STRATEGY_REGISTRY.set('FrontendStrategy', FrontendStrategy);

@@ -117,6 +117,8 @@ export interface State {
     legs: Record<string, SimpleLeg>;
     seq: number;
     pnlStarted?: boolean;
+    cycleBase?: number; // CombinedProfit: realizedPnl when the current cycle began
+    cycleClosing?: boolean; // CombinedProfit: the cycle target was reached, its legs are being sold
     realizedPnl: number;
     profitTripped: boolean;
     lossTripped?: boolean; // AveragingStrategy: maxLoss was reached: every leg closed, no new order until reset()
@@ -248,6 +250,12 @@ export default abstract class ContinuousHedgeBase extends Strategy {
     protected targetGap(): number {
         return Number(this.cfg()?.target);
     }
+
+    // What ends a leg at a profit is configured: without it no new root is bought.
+    protected profitRuleSet(): boolean {
+        return this.targetGap() > 0;
+    }
+
 
     // stop (points): NOT an exit. The hedge trigger (entry - stop), the hedge level unit and the hedge size divisor.
     protected stopGap(): number {
@@ -896,7 +904,7 @@ export default abstract class ContinuousHedgeBase extends Strategy {
         const cfg = this.cfg();
         const qty = Number(cfg.initialQuantity);
         const maxInvestment = this.maxInvestmentCap();
-        if (!(maxInvestment > 0) || !(this.targetGap() > 0) || !(this.stopGap() > 0) || !(this.maxProfit() > 0)) { this.gateLog.log('maxInvestment / target / stop / maxProfit not set'); return; }
+        if (!(maxInvestment > 0) || !this.profitRuleSet() || !(this.stopGap() > 0) || !(this.maxProfit() > 0)) { this.gateLog.log('maxInvestment / target / stop / maxProfit not set'); return; }
         // One root per day: after it, every order is a hedge. Adopted legs count (reconcile gives them role 'root').
         // A root whose profit ended the first-order cycle (`restarted`) does not count: the selection starts over.
         if (this.state.rootNoFunds) { this.gateLog.log('root buy refused for insufficient funds - not retried today (reset re-arms)'); return; }
