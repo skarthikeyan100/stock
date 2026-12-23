@@ -5,7 +5,8 @@ Evening direction: 5m data = 15:00 to close; 1h data = 14:15 to close.
 Confirm on the trend day, same direction as the evening: 'gap' = open vs evening close, entry at open;
 'first' = first candle block (15 min on 5m, first hour on 1h), entry at its close. Exit at the trend day's close.
 Result = stock move in % in the trade's direction (no option prices, no costs).
-Usage: earnings-trend-backtest.py SYMBOL"""
+Usage: earnings-trend-backtest.py SYMBOL
+       earnings-trend-backtest.py SYMBOL --results-day-gap   (on the results date itself: follow the opening gap, open to close, 1h data)"""
 import sys
 from pathlib import Path
 import pandas as pd
@@ -29,6 +30,26 @@ def trade(eve, day, evening_from, first_n, rule):
         conf = side(entry - day.Open.iloc[0])
     pnl = (day.Close.iloc[-1] / entry - 1) * 100 * ev if ev and ev == conf else None
     return name[ev], name[conf], pnl
+
+if "--results-day-gap" in sys.argv:
+    c = pd.read_csv(d / "1h.csv", parse_dates=["Datetime"], index_col="Datetime").tz_convert("Asia/Kolkata")
+    days = {k: v for k, v in c.groupby(c.index.date)}
+    keys = sorted(days)
+    got, other = [], []
+    print("results day  gap%    result%")
+    for prev, k in zip(keys, keys[1:]):
+        o, pc = days[k].Open.iloc[0], days[prev].Close.iloc[-1]
+        if o == pc:
+            continue
+        pnl = (days[k].Close.iloc[-1] / o - 1) * 100 * side(o - pc)
+        if k in results:
+            print(f"{k}   {(o / pc - 1) * 100:+.2f}   {pnl:+.2f}")
+            got.append(pnl)
+        else:
+            other.append(pnl)
+    print(f"results days: {sum(p > 0 for p in got)} profitable of {len(got)}")
+    print(f"all other days, same rule: {sum(p > 0 for p in other)} profitable of {len(other)}")
+    sys.exit()
 
 for tf, evening_from, first_n in [("5m", "15:00", 3), ("1h", "14:15", 1)]:
     c = pd.read_csv(d / f"{tf}.csv", parse_dates=["Datetime"], index_col="Datetime").tz_convert("Asia/Kolkata")
