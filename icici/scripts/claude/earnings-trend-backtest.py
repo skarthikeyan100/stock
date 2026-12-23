@@ -7,6 +7,8 @@ Confirm on the trend day, same direction as the evening: 'gap' = open vs evening
 Result = stock move in % in the trade's direction (no option prices, no costs).
 Usage: earnings-trend-backtest.py SYMBOL
        earnings-trend-backtest.py SYMBOL --results-day-gap   (trend day only: follow the opening gap, open to close, no evening check, 1h data)
+       earnings-trend-backtest.py ALL --investment [--min-gap 2.0]   (most positions open on one day and the money needed: results days
+                                                 follow the gap, other days go against it; all positions close the same day)
        earnings-trend-backtest.py ALL --results-day-gap   (every downloaded symbol; trades saved to ~/tools/data/yahoo/gap_rule_trades.csv)
        earnings-trend-backtest.py ALL --moves   (per results event: previous day's close-open; results day = the session after the announcement: gap, close-open,
                                                  high-open, open-low; saved to results_day_moves.csv)
@@ -143,6 +145,32 @@ def sl_target():
     print(f"{'other days' if other else 'results days'}, gap >= {min_gap}%{' ' + only if only else ''}, {'against' if fade else 'with'} the gap: {len(events)} trades; 'both' = stop and target in the same 1h candle (counted as stop); year columns = average % per trade")
     out = pd.DataFrame(rows).sort_values("average", ascending=False)
     print(out.to_string(index=False, float_format=lambda v: f"{v:.2f}"))
+
+def investment():
+    min_gap = float(sys.argv[sys.argv.index("--min-gap") + 1]) if "--min-gap" in sys.argv else 2.0
+    rows = []
+    for d in sorted(p for p in root.iterdir() if p.is_dir()):
+        if not ((d / "1h.csv").exists() and (d / "results_dates.csv").exists()):
+            continue
+        c = pd.read_csv(d / "1h.csv", parse_dates=["Datetime"], index_col="Datetime").tz_convert("Asia/Kolkata")
+        g = c.groupby(c.index.date).agg(o=("Open", "first"), c=("Close", "last")).dropna()
+        keys = list(g.index)
+        gap = (g.o / g.c.shift() - 1) * 100
+        dates = [pd.Timestamp(x).tz_convert("Asia/Kolkata").date() for x in pd.read_csv(d / "results_dates.csv")["Earnings Date"]]
+        after = {next((k for k in keys if k > r), None) for r in dates if keys[0] <= r}
+        for k in g.index[gap.abs() >= min_gap]:
+            rows.append((d.name, k, "results" if k in after else "other", g.o[k]))
+    t = pd.DataFrame(rows, columns=["symbol", "day", "kind", "price"])
+    print(f"gap >= {min_gap}%, {len(t)} trades; Rs 1,00,000 per position, no margin")
+    for n, x in [("results days (follow)", t[t.kind == "results"]), ("other days (against)", t[t.kind == "other"]), ("both together", t)]:
+        per = x.groupby("day").agg(n=("symbol", "size"), one=("price", "sum"))
+        print(f"\n{n}: {len(per)} days with a trade; positions per day: median {per.n.median():.0f}, 95th percentile {per.n.quantile(.95):.0f}, max {per.n.max()} on {per.n.idxmax()}")
+        print(f"  money needed: median day Rs {per.n.median():.0f} lakh, 95% of days within Rs {per.n.quantile(.95):.0f} lakh, max Rs {per.n.max()} lakh; with 1 share per stock max Rs {per.one.max():,.0f} on {per.one.idxmax()}")
+        print("  busiest days: " + ", ".join(f"{k} ({v})" for k, v in per.n.nlargest(5).items()))
+
+if sym == "ALL" and "--investment" in sys.argv:
+    investment()
+    sys.exit()
 
 if sym == "ALL" and "--sl-target" in sys.argv:
     sl_target()
