@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Pre-results trend-day backtest on saved Yahoo candles (yahoo-stock-download.py). No network.
-Trend day = last session before the results date (IST); evening = the session before that.
+"""Post-results trend-day backtest on saved Yahoo candles (yahoo-stock-download.py). No network.
+Evening = the results date (IST; last session on or before it); trend day = the next session.
 Evening direction: 5m data = 15:00 to close; 1h data = 14:15 to close.
 Confirm on the trend day, same direction as the evening: 'gap' = open vs evening close, entry at open;
 'first' = first candle block (15 min on 5m, first hour on 1h), entry at its close. Exit at the trend day's close.
 Result = stock move in % in the trade's direction (no option prices, no costs).
 Usage: earnings-trend-backtest.py SYMBOL
-       earnings-trend-backtest.py SYMBOL --results-day-gap   (on the results date itself: follow the opening gap, open to close, 1h data)"""
+       earnings-trend-backtest.py SYMBOL --results-day-gap   (trend day only: follow the opening gap, open to close, no evening check, 1h data)"""
 import sys
 from pathlib import Path
 import pandas as pd
@@ -35,19 +35,20 @@ if "--results-day-gap" in sys.argv:
     c = pd.read_csv(d / "1h.csv", parse_dates=["Datetime"], index_col="Datetime").tz_convert("Asia/Kolkata")
     days = {k: v for k, v in c.groupby(c.index.date)}
     keys = sorted(days)
+    trend = {next((k for k in keys if k > r), None): r for r in results}
     got, other = [], []
-    print("results day  gap%    result%")
+    print("trend day    results      gap%    result%")
     for prev, k in zip(keys, keys[1:]):
         o, pc = days[k].Open.iloc[0], days[prev].Close.iloc[-1]
         if o == pc:
             continue
         pnl = (days[k].Close.iloc[-1] / o - 1) * 100 * side(o - pc)
-        if k in results:
-            print(f"{k}   {(o / pc - 1) * 100:+.2f}   {pnl:+.2f}")
+        if k in trend:
+            print(f"{k}   {trend[k]}   {(o / pc - 1) * 100:+.2f}   {pnl:+.2f}")
             got.append(pnl)
         else:
             other.append(pnl)
-    print(f"results days: {sum(p > 0 for p in got)} profitable of {len(got)}")
+    print(f"days after results: {sum(p > 0 for p in got)} profitable of {len(got)}")
     print(f"all other days, same rule: {sum(p > 0 for p in other)} profitable of {len(other)}")
     sys.exit()
 
@@ -57,9 +58,9 @@ for tf, evening_from, first_n in [("5m", "15:00", 3), ("1h", "14:15", 1)]:
     keys = sorted(days)
     event = {}
     for r in results:
-        before = [k for k in keys if k < r]
-        if len(before) >= 2 and r <= keys[-1]:
-            event[before[-1]] = r
+        after = [k for k in keys if k > r]
+        if after and keys[0] <= r:
+            event[after[0]] = r
     for rule in ("gap", "first"):
         print(f"\n== {tf} data, confirm={rule}\ntrend day    results      evening  confirm  result%")
         got = []
@@ -74,5 +75,5 @@ for tf, evening_from, first_n in [("5m", "15:00", 3), ("1h", "14:15", 1)]:
                 got.append(pnl)
         other = [t[2] for i, k in enumerate(keys) if i and k not in event
                  for t in [trade(days[keys[i - 1]], days[k], evening_from, first_n, rule)] if t and t[2] is not None]
-        print(f"results trend days: {sum(p > 0 for p in got)} profitable of {len(got)} trades ({len(event)} events)")
+        print(f"days after results: {sum(p > 0 for p in got)} profitable of {len(got)} trades ({len(event)} events)")
         print(f"all other days, same rule: {sum(p > 0 for p in other)} profitable of {len(other)} trades")
