@@ -40,6 +40,7 @@ rsync -avz --progress \
   --exclude '*.log' \
   --exclude '.git' \
   --exclude '.*_session*.json' \
+  --exclude '.env' \
   --exclude 'userToken.txt' \
   --exclude '*.pem' \
   --exclude '.bulkpcr_armed_slots.*' \
