@@ -294,13 +294,13 @@ strategies:
     rankCount: 3
     lots: 1
     targetAmount: 1000
-    maxInvestment: 500000
+    maxInvestment: 300000
     logEnabled: true
   - type: ResultsGapStrategy
     enabled: true
     brokers:
       - paper
-    maxInvestment: 200000
+    maxInvestment: 500000
     maxPositions: 5
     gapMultiple: 1.5
     entryTime: '09:16'
