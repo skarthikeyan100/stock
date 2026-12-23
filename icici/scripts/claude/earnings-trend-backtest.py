@@ -73,7 +73,9 @@ def moves():
             up = t.o > p.c
             ho, ol = pct(t.h, t.o, t.o), pct(t.o, t.l, t.o)
             rows.append(dict(symbol=d.name, previous_day=keys[i - 1], results_day=keys[i], previous_close_open=pct(p.c, p.o, p.o),
-                             gap=pct(t.o, p.c, p.c), close_open=pct(t.c, t.o, t.o), high_open=ho, open_low=ol, with_gap=ho if up else ol, against_gap=ol if up else ho,
+                             gap=pct(t.o, p.c, p.c), close_open=pct(t.c, t.o, t.o), high_open=ho, open_low=ol,
+                             open_near="high" if ho < ol else "low" if ol < ho else "middle",
+                             matches_gap="yes" if (ho < ol if up else ol < ho) else "no", with_gap=ho if up else ol, against_gap=ol if up else ho,
                              ended="with" if (t.c > t.o) == up and t.c != t.o else "against"))
     m = pd.DataFrame(rows)
     m.sort_values(["results_day", "symbol"]).to_csv(root / "results_day_moves.csv", index=False, float_format="%.2f")
@@ -81,6 +83,8 @@ def moves():
         print(f"\n{n}: {len(x)}   median move with gap {x.with_gap.median():.2f}%, against {x.against_gap.median():.2f}%")
         print("  reached from open, with the gap:    " + "   ".join(f">={v}%: {(x.with_gap >= v).mean() * 100:.0f}%" for v in (0.25, 0.5, 1, 2)))
         print("  reached from open, against the gap: " + "   ".join(f">={v}%: {(x.against_gap >= v).mean() * 100:.0f}%" for v in (0.25, 0.5, 1, 2)))
+    y = (m.matches_gap == "yes").sum()
+    print(f"\nopen matches gap (gap up: near high; gap down: near low): {y} of {len(m)} = {y / len(m) * 100:.1f}%")
     print("\nTCS")
     print(m[m.symbol == "TCS"].drop(columns=["symbol", "with_gap", "against_gap"]).to_string(index=False, float_format=lambda v: f"{v:+.2f}"))
 
