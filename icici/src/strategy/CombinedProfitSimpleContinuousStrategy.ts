@@ -8,10 +8,13 @@ import { SimpleLeg,HEDGE_MULTIPLIER } from './ContinuousHedgeBase';
 //   1. No target: nothing rests. No completeStop, trailPoints or sellDrift either (whatever the config says): a leg is never sold on its own.
 //   2. A leg down `stop` with no open opposite leg is hedged with 2 x its quantity (root 65 -> 130). Always one leg per side, so a cycle holds at most
 //      a CE and a PE.
-//   3. When the cycle's P&L (realized since the cycle began plus the open legs) reaches `cycleProfit`, every open leg is sold at market and the root
-//      selection runs again for a fresh root. It is evaluated once each open leg has had a tick in this process.
+//   3. Root not losing: when the root ALONE is up `cycleProfit` rupees (price >= entry + cycleProfit / quantity) only the root is sold. The leg left open
+//      becomes the root and 2 x its quantity is bought at once on the sold side (no `stop` condition): 65 CE + 130 PE, CE sold -> PE is the root, 260 CE.
+//      With no other leg open the cycle is over and the root selection runs again.
+//   4. Root losing (price below entry): the cycle's P&L (realized since the cycle began plus the open legs) reaching `cycleProfit` sells every open leg at
+//      market and a fresh root is selected. Both rules wait until each open leg has had a tick in this process and no buy is in flight.
 // `maxProfit` (day, per broker) and the EOD close work as in SimpleContinuousStrategy.
-// Config type: CombinedProfitSimpleContinuousStrategy. State file .CombinedProfitSimpleContinuousStrategy.<userId>.json (cycleBase, cycleClosing).
+// Config type: CombinedProfitSimpleContinuousStrategy. State file .CombinedProfitSimpleContinuousStrategy.<userId>.json (cycleBase, cycleClosing, legs' rootExit / hedgeDue).
 export default class CombinedProfitSimpleContinuousStrategy extends SimpleContinuousStrategy {
 
     name = 'CombinedProfitSimpleContinuousStrategy';
@@ -35,16 +38,69 @@ export default class CombinedProfitSimpleContinuousStrategy extends SimpleContin
     }
 
 
+    protected hedgePriceMet(leg: SimpleLeg): boolean {
+        return !!leg.hedgeDue || super.hedgePriceMet(leg);
+    }
+
+
+    private rootLeg(): SimpleLeg | undefined {
+        return this.openLegs().find((l) => l.role === 'root');
+    }
+
+
+    private buyInFlight(): boolean {
+        return this.pendingSides.size > 0 || this.hedging.size > 0 || !!this.state.pendingRoot || Object.values(this.state.legs).some((l) => !!l.pendingHedge);
+    }
+
+
     protected async legTick(leg: SimpleLeg, ltp: number): Promise<void> {
         const target = Number(this.cfg()?.cycleProfit);
         const open = this.openLegs();
-        if (!this.state.cycleClosing && target > 0 && open.every((l) => this.ticks.has(l)) && this.cycleProfitNow() >= target) {
-            this.state.cycleClosing = true; // synchronous, before any await
-            this.save();
-            Log.log(`${this.tag} cycle profit ${Math.round(this.cycleProfitNow())} >= ${target}: selling ${open.map((l) => l.tsym).join(', ')}`);
+        const root = this.rootLeg();
+        if (!this.state.cycleClosing && target > 0 && !root?.rootExit && !this.buyInFlight() && open.every((l) => this.ticks.has(l))) {
+            const price = Number(root?.lastLtp);
+            if (root && price >= root.entry) {
+                const gain = (price - root.entry) * this.remaining(root);
+                if (gain >= target) {
+                    root.rootExit = true; // synchronous, before any await
+                    this.save();
+                    Log.log(`${this.tag} root ${root.tsym} is up ${Math.round(gain)} >= ${target}: selling it alone`);
+                }
+            } else if (this.cycleProfitNow() >= target) {
+                this.state.cycleClosing = true;
+                this.save();
+                Log.log(`${this.tag} cycle profit ${Math.round(this.cycleProfitNow())} >= ${target} with the root losing: selling ${open.map((l) => l.tsym).join(', ')}`);
+            }
         }
         if (this.state.cycleClosing) { await this.sellCycle(); return; }
+        if (root?.rootExit) { await this.exits.run(this.exitHost(), root, { label: 'CYCLE TARGET', detail: `root ${root.tsym}` }); return; }
+        if (leg.hedgeDue && this.needsHedge(leg)) { await this.hedge(leg, 'root sold at a profit'); return; }
         await super.legTick(leg, ltp);
+    }
+
+
+    protected addLeg(...args: Parameters<SimpleContinuousStrategy['addLeg']>): SimpleLeg {
+        const parent = args[5] ? this.state.legs[args[5]] : undefined;
+        if (parent) parent.hedgeDue = false; // its hedge is bought
+        return super.addLeg(...args);
+    }
+
+
+    // The root was sold at its own profit: the leg left open (if any) is the root now and is owed a hedge. State only, no order.
+    private promoteSurvivor(sold: SimpleLeg): SimpleLeg | undefined {
+        this.endFollowUp(sold);
+        sold.restarted = true;
+        sold.exiting = undefined;
+        const survivor = this.openLegs()[0];
+        if (survivor) {
+            survivor.role = 'root';
+            survivor.hedged = false;
+            survivor.hedgeWaiting = false;
+            survivor.hedgeDue = true;
+            Log.log(`${this.tag} ${sold.tsym} sold at a profit: ${survivor.tsym} is the root now, ${this.hedgeQuantity(survivor)} of the other side is bought for it`);
+        }
+        this.save();
+        return survivor;
     }
 
 
@@ -88,16 +144,25 @@ export default class CombinedProfitSimpleContinuousStrategy extends SimpleContin
 
 
     protected async afterLegClosed(leg: SimpleLeg): Promise<void> {
-        if (!this.state.cycleClosing) { await super.afterLegClosed(leg); return; }
+        if (!this.state.cycleClosing && !leg.rootExit) { await super.afterLegClosed(leg); return; }
         this.busy.delete(leg.id);
         await this.checkMaxProfit();
         if (this.isStopped()) return;
+        if (!this.state.cycleClosing) {
+            const survivor = this.promoteSurvivor(leg);
+            if (survivor) { await this.hedge(survivor, 'root sold at a profit'); return; }
+            this.state.cycleClosing = true; // nothing else is open: the cycle is over
+        }
         this.finishCycle();
     }
 
 
+    // A root sold alone whose follow-up a restart lost: the survivor is promoted here and hedged from its own ticks (a reconcile places no order).
     protected scheduleLostFollowUp(): void {
-        if (!this.state.cycleClosing) super.scheduleLostFollowUp();
+        if (this.state.cycleClosing) return;
+        const sold = Object.values(this.state.legs).find((l) => l.status === 'closed' && l.rootExit && !l.restarted);
+        if (!sold) { super.scheduleLostFollowUp(); return; }
+        if (!this.promoteSurvivor(sold)) { this.state.cycleClosing = true; this.finishCycle(); }
     }
 
 

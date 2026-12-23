@@ -19,7 +19,7 @@ import OrderClient from '../../processes/strategies/OrderClient';
 import { BacktestOrderClient, ContractInfo, PcrRow, contractKey } from '../backtestCsvUtils';
 import { CALL, PUT } from '../../constants';
 import { NOT_PLACED_TAG } from '../../ipc/orderProtocol';
-import { BUY_FILL_WAIT } from '../../util/fillWait';
+import { BUY_FILL_WAIT, HEDGE_BUY_FILL_WAIT } from '../../util/fillWait';
 
 interface RestingSell { orderId: string; tsym: string; token: string; quantity: number; price: number; broker: string; lot?: Lot }
 // One buy fill still held: a contract can hold several (an add of AddOnStop / Averaging is its own order); each is closed by the sell bound to it.
@@ -27,7 +27,7 @@ interface Lot { qty: number; px: number; at: number; reason: string; bound: numb
 
 // A limit buy waiting for its price until a tick reaches the limit or the wait ends. A buyContractBare caller's promise stays open meanwhile
 // (resolve / reject); a placeLimitBuyBare order only has its fill pushed.
-interface RestingBuy { orderId: string; tsym: string; token: string; quantity: number; broker: string; limit: number; expiresAt: number; reason: string; resolve?: (t: Trade) => void; reject?: (e: Error) => void }
+interface RestingBuy { orderId: string; tsym: string; token: string; quantity: number; broker: string; limit: number; expiresAt: number; atMarket?: boolean; reason: string; resolve?: (t: Trade) => void; reject?: (e: Error) => void }
 
 const LOT = 65;
 
@@ -95,17 +95,18 @@ export class StrategyBroker extends BacktestOrderClient {
     }
 
     private rest(r: Omit<RestingBuy, 'expiresAt' | 'reason'>): void {
-        this.restingBuys.push({ ...r, expiresAt: this.currentTime + BUY_FILL_WAIT.ms, reason: this.reason() });
+        this.restingBuys.push({ ...r, expiresAt: this.currentTime + (r.atMarket ? HEDGE_BUY_FILL_WAIT.ms : BUY_FILL_WAIT.ms), reason: this.reason() });
     }
 
-    async buyContractBare(_userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, _exchange: 'NFO' | 'BFO', _price?: number, broker?: string, opts?: { limitPrice?: number }): Promise<Trade> {
+    async buyContractBare(_userId: string, tradingSymbol: string, instrumentToken: string, quantity: number, _exchange: 'NFO' | 'BFO', _price?: number, broker?: string, opts?: { limitPrice?: number; hedgeMarket?: boolean }): Promise<Trade> {
         this.legsBought++; // counts attempts, refused buys included
         const px = this.priceOf(tradingSymbol, instrumentToken);
         const limit = opts?.limitPrice;
         const rests = limit != null && px > limit;
         quantity = this.capped(tradingSymbol, quantity, rests ? limit : px);
         const order = { orderId: this.nextId(), tsym: tradingSymbol, token: instrumentToken, quantity, broker: broker ?? this.broker };
-        if (rests) return new Promise<Trade>((resolve, reject) => this.rest({ ...order, limit, resolve, reject }));
+        const atMarket = opts?.hedgeMarket === true && (order.broker === 'kite' || order.broker === 'breeze'); // as chunkedOrder
+        if (rests) return new Promise<Trade>((resolve, reject) => this.rest({ ...order, limit, atMarket, resolve, reject }));
         return this.book(order.tsym, order.token, quantity, px, order.broker, order.orderId, this.reason());
     }
 
@@ -152,8 +153,13 @@ export class StrategyBroker extends BacktestOrderClient {
     }
 
     // Cancels the buys whose fill wait is over at the simulated time; true if any was.
+    // A hedge buy (atMarket) is bought at the market then instead, as live does after HEDGE_BUY_FILL_WAIT.
     expireRestingBuys(): boolean {
-        return this.dropRestingBuys((r) => this.currentTime >= r.expiresAt, 'did not fill in the wait - cancelled');
+        const late = this.restingBuys.filter((r) => r.atMarket && this.currentTime >= r.expiresAt);
+        this.restingBuys = this.restingBuys.filter((r) => !late.includes(r));
+        for (const r of late) r.resolve?.(this.book(r.tsym, r.token, r.quantity, this.priceOf(r.tsym, r.token), r.broker, r.orderId, r.reason));
+        const dropped = this.dropRestingBuys((r) => this.currentTime >= r.expiresAt, 'did not fill in the wait - cancelled');
+        return late.length > 0 || dropped;
     }
 
     // The strategy cancels the buys it is waiting on (EOD, max profit).

@@ -72,6 +72,8 @@ export interface SimpleLeg {
     hedged: boolean; // a hedge has been bought for this leg (or this leg is one)
     doubled?: boolean; // LEGACY (double-up removed 2026-11-13): only read from old state files, never written or used
     status: 'open' | 'closed';
+    rootExit?: boolean; // CombinedProfit: this root reached its own profit and is being sold alone
+    hedgeDue?: boolean; // CombinedProfit: this leg became the root after the other was sold at a profit: its hedge is bought at once
     sellQty: number; // quantity currently resting as a limit sell
     sellShortfall?: number; // quantity of the leg with NO resting sell although others rest (a placement the broker clamped, or a restart that found fewer resting sells than the leg holds): placed from the leg's ticks
     sellPrice: number;

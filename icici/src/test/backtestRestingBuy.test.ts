@@ -3,7 +3,7 @@
  * Run: npx tsc, then: node ./dist/test/backtestRestingBuy.test.js
  */
 import { StrategyBroker } from '../tools/backtest/mockBroker';
-import { BUY_FILL_WAIT } from '../util/fillWait';
+import { BUY_FILL_WAIT, HEDGE_BUY_FILL_WAIT } from '../util/fillWait';
 
 function assert(condition: boolean, message: string) {
     console.log(`  ${condition ? 'PASS' : 'FAIL'}: ${message}`);
@@ -44,5 +44,17 @@ async function main() {
     const third = buy().then(() => '', (e) => String(e.message));
     await b.cancelRestingLimitBuys('U', { tradingSymbol: 'X' });
     assert((await third).includes('was cancelled'), 'a cancel request ends the wait');
+
+    // A hedge buy (hedgeMarket) waits 30 s only, then is bought at the market.
+    HEDGE_BUY_FILL_WAIT.ms = 500;
+    b.currentTime = 2000;
+    let hedge: any;
+    const fourth = b.buyContractBare('U', 'X', 'OPT_25000_CE', 65, 'NFO', 120, 'kite', { limitPrice: 110, hedgeMarket: true } as any).then((t) => { hedge = t; });
+    b.currentTime = 2499;
+    assert(!b.expireRestingBuys(), 'hedge still resting inside its wait');
+    b.currentTime = 2500;
+    assert(b.expireRestingBuys(), 'its wait is over');
+    await fourth;
+    assert(Number(hedge.price) === 120, 'bought at the market price');
 }
 main().then(() => process.exit(process.exitCode ?? 0));

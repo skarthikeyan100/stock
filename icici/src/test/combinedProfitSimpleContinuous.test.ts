@@ -47,7 +47,25 @@ const tick = (s: any, token: string, ltp: number) => s.processOptionQuote({ toke
     await tick(s, '1', 115); // +975
     assert(s.exitCalls.length === 0, '975 < 1000');
     await tick(s, '1', 115.4); // +1001
-    assert(s.exitCalls.join() === 'L1' && s.state.cycleClosing === true, 'cycle closes');
+    assert(s.exitCalls.join() === 'L1' && s.state.legs.L1.rootExit === true, 'root sold');
+
+    console.log('root recovered: it is sold alone, the other leg becomes root and 2 x of it is bought at once');
+    s = make('R', [leg('L1', 'PE', '1', { entry: 167.4, hedged: true }), leg('L2', 'CE', '2', { role: 'hedge', qty: 130, entry: 178 })]);
+    await tick(s, '2', 120);
+    await tick(s, '1', 183); // +1014 on the root alone, the pair is far below 1000
+    assert(s.exitCalls.join() === 'L1' && !s.state.cycleClosing, 'only the root is sold');
+    const bought: any[] = [];
+    s.hedge = async (l: any) => { bought.push([l.id, s.hedgeQuantity(l), s.hedgePriceMet(l)]); };
+    Object.assign(s.state.legs.L1, { status: 'closed', soldQty: 65, soldValue: 65 * 183 });
+    await s.afterLegClosed(s.state.legs.L1);
+    assert(s.state.legs.L2.role === 'root' && s.state.legs.L1.restarted === true && s.rootTaken() === true, 'CE is the root');
+    assert(JSON.stringify(bought) === '[["L2",260,true]]', '260 PE at once, no stop condition');
+
+    console.log('the combined rule does not apply while the root is winning');
+    s = make('W', [leg('L1', 'CE', '1', { hedged: true }), leg('L2', 'PE', '2', { role: 'hedge', qty: 130 })]);
+    await tick(s, '1', 105); // root +325
+    await tick(s, '2', 110); // combined 1625
+    assert(s.exitCalls.length === 0, 'neither rule fires');
 
     console.log('CE + PE: combined P&L decides, both are sold');
     s = make('B', [leg('L1', 'CE', '1', { hedged: true }), leg('L2', 'PE', '2', { role: 'hedge', qty: 130, entry: 100 })]);
