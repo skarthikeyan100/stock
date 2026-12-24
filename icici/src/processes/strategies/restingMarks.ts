@@ -14,7 +14,8 @@ export const contractKey = (t: { user: string; broker?: unknown; tsym: string })
 
 // Read BEFORE the trade snapshot it is applied to: a sell that fills in between then shows as closed in the snapshot (an order leaves the pending
 // list only after its fill is booked), never as an open row with no cover.
-export async function restingByContract(openRows: any[]): Promise<Map<string, RestingSell[]>> {
+// `skip`: sells that are not the counted owner's (the admin's mirrored copies, util/copyTrades.ts) - they cap nothing.
+export async function restingByContract(openRows: any[], skip?: (broker: string, orderId: string) => boolean): Promise<Map<string, RestingSell[]>> {
     const out = new Map<string, RestingSell[]>();
     for (const t of openRows) {
         const key = contractKey(t);
@@ -24,7 +25,7 @@ export async function restingByContract(openRows: any[]): Promise<Map<string, Re
             out.set(key, rows);
             try {
                 const pending: any = await OrderClient.getInstance().getPendingSells(t.user, String(t.broker || 'kite'), t.tsym);
-                if (Array.isArray(pending)) for (const p of pending) rows.push({ qty: num(p.quantity), price: num(p.price) });
+                if (Array.isArray(pending)) for (const p of pending) if (!skip?.(String(t.broker || 'kite'), String(p.orderId))) rows.push({ qty: num(p.quantity), price: num(p.price) });
             } catch (e) {
                 alert.report(`${key}:pending`, `[max-profit] could not read the resting sells of ${t.tsym} (${t.user}, ${String(t.broker || 'kite')}) - valued at the live price: ${(e as any)?.message ?? e}`);
             }

@@ -55,6 +55,9 @@ export async function combinedPnl(stats: { trades: any[]; closedTrades: any[] },
 /** The order process's stats without the admin's mirrored copy trades (util/copyTrades.ts). Throws when they cannot be told apart. */
 export const countedStats = async (orderClient: OrderClient) => ownStats(await orderClient.stats(), await loadCopyBook(Mongo.getInstance()?.db));
 
+/** Which resting sells are mirrored copies: they are left out of the resting-sell valuation. */
+export const copySellTest = async () => (await loadCopyBook(Mongo.getInstance()?.db)).isCopyOrder;
+
 const latchKey = () => ({ ownerType: COMBINED_MAX_PROFIT_OWNER, userId: 'ALL', scope: 'all', day: localDayKey() });
 // Today's trip under either name.
 export const trippedLatchFilter = () => ({ ...latchKey(), ownerType: { $in: [COMBINED_MAX_PROFIT_OWNER, LEGACY_COMBINED_MAX_PROFIT_OWNER] }, tripped: true });
@@ -90,7 +93,7 @@ export async function checkCombinedMaxProfit(orderClient: OrderClient): Promise<
             let total = await combinedPnl(stats);
             // About to trip: judged again with the quantity covered by a resting sell valued at no more than its price (the sells are read first, then a fresh snapshot).
             if (Number.isFinite(total) && total >= cap) {
-                const resting = await restingByContract(countedOpen(stats, frontendUsers(configService.getConfig().strategies)));
+                const resting = await restingByContract(countedOpen(stats, frontendUsers(configService.getConfig().strategies)), await copySellTest());
                 total = await combinedPnl(await countedStats(orderClient), resting);
             }
             if (!Number.isFinite(total)) { nonFiniteAlert.report('combined:total', `[CombinedMaxProfit] total is ${String(total)} - NOT tripping`); return; }
