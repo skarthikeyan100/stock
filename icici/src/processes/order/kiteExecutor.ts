@@ -1099,17 +1099,15 @@ function adoptUntrackedGtts(liveGtts: any[]): void {
     }
     for (const t of bookkeeping.trades.filter(needsGttAdoption)) {
         gttAdoptTried.add(adoptKey(t));
-        let matches = liveGtts.filter((g: any) => g?.condition?.tradingsymbol === t.tsym && g.status === 'active' // a fired GTT is never live: the platform's own fired ones (earlier cycles) are booked by the poll / handed over
-            && !owned.has(g.id) && !handedOverGtts.has(g.id) && Number(g.orders?.[0]?.quantity) === t.quantity);
-        if (matches.length > 1 && t.targetPrice != null && t.stopLossPrice != null) {
-            // Two users on one contract with the same quantity (a mirror pair) is normal: tell the GTTs apart by this leg's own stop/target pair.
-            const want = [Number(t.stopLossPrice), Number(t.targetPrice)].sort((a, b) => a - b);
-            const exact = matches.filter((g: any) => {
-                const tv = (g.condition?.trigger_values ?? []).map(Number).sort((a: number, b: number) => a - b);
-                return tv.length === 2 && Math.abs(tv[0] - want[0]) <= 0.05 && Math.abs(tv[1] - want[1]) <= 0.05;
-            });
-            if (exact.length === 1) matches = exact;
-        }
+        // A GTT placed by hand in the broker's app is never taken over (it would later be modified or deleted): besides contract and quantity, both of its
+        // trigger prices must be this position's own stop and target, which is what every GTT the platform places carries.
+        const want = [Number(t.stopLossPrice), Number(t.targetPrice)].sort((a, b) => a - b);
+        const matches = liveGtts.filter((g: any) => {
+            if (g?.condition?.tradingsymbol !== t.tsym || g.status !== 'active') return false; // a fired GTT is never live: the platform's own fired ones (earlier cycles) are booked by the poll / handed over
+            if (owned.has(g.id) || handedOverGtts.has(g.id) || Number(g.orders?.[0]?.quantity) !== t.quantity) return false;
+            const tv = (g.condition?.trigger_values ?? []).map(Number).sort((a: number, b: number) => a - b);
+            return t.stopLossPrice != null && t.targetPrice != null && tv.length === 2 && Math.abs(tv[0] - want[0]) <= 0.05 && Math.abs(tv[1] - want[1]) <= 0.05;
+        });
         if (matches.length !== 1) {
             if (matches.length > 1) Log.log(`[order] ALERT: ${matches.length} live GTTs fit ${t.tsym} (${t.user}) qty ${t.quantity} - not adopting any; check the broker's GTT list by hand`);
             continue;
