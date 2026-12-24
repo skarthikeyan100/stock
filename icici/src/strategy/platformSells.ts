@@ -86,6 +86,16 @@ export function allocatePlatformSells(sells: PlatformSell[], seen: SeenSells, le
 
 export interface ReconcileLeg { id: string; tsym: string; qty: number; soldQty: number; status: string }
 
+// reconcile(): a partly sold leg that stays open takes the held quantity as its new quantity and forgets what was sold of it, so the outcome and the
+// P&L line of the sold part are recorded here (realizedPnl already holds it, booked by the fill events or bookPlatformSoldLegs).
+export function settleSoldPart(tag: string, leg: { tsym: string; entry: number; soldQty: number; soldValue: number }, record: (outcome: 'win' | 'loss', pnl: number) => void): void {
+    if (!(leg.soldQty > 0)) return;
+    const avgSell = leg.soldValue / leg.soldQty;
+    const pnl = (avgSell - leg.entry) * leg.soldQty;
+    record(pnl >= 0 ? 'win' : 'loss', pnl);
+    Log.log(`${tag} ${leg.tsym} closed qty=${leg.soldQty} entry=${leg.entry.toFixed(2)} sell=${avgSell.toFixed(2)} pnl=${Math.round(pnl)} (part of the leg)`);
+}
+
 /**
  * Called from a strategy's reconcile() for the open legs the order side no longer holds, BEFORE they are closed neutral. Per contract: reads the
  * platform's own sells, and books what they cover through `book` (the strategy's own realized-P&L / leg-closing code, no order, no follow-up action).

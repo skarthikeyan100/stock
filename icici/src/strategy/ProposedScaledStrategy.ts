@@ -12,7 +12,7 @@ import { brokerLegOps, chunkedLegSell, LegContract } from './LegBrokerOps';
 import ContractSelection, { PCR_RECHECK_MS } from './ContractSelection';
 import { isUnconfirmedBuyError } from './LegManager';
 import { resolveUnconfirmedBuy as resolveUnconfirmedBuyShared, UnconfirmedBuyResolution, holdTickBriefly, buyStillWaiting, cancelBuysInFlight } from './unconfirmedBuy';
-import { bookPlatformSoldLegs } from './platformSells';
+import { bookPlatformSoldLegs, settleSoldPart } from './platformSells';
 import { carryOver, reportCarried, CarriedBatch, CarriedInput } from './dayRollover';
 import { lostFollowUp, lostExitFollowUp } from './chainFollowUp';
 import { LegExits, ExitHost, ExitReason, pointsRule, sellDriftReason, stepStopReason, stepTargetDistance } from './legExit';
@@ -452,12 +452,19 @@ export default class ProposedScaledStrategy extends Strategy {
         await this.rolloverCheck; // the earlier days' leftovers are reported before today's reconcile
         const byKey = new Map<string, Trade>();
         for (const t of openTrades) byKey.set(String(t.token), t);
-        // A leg the broker no longer holds that the platform's OWN order sold (a lock-profits sell that filled while this strategy was disabled and so
-        // was not told) is booked as a normal close here; only what no platform sell explains is closed outside the platform below.
+        // What the broker no longer holds of a leg, wholly or in part (one chunk of a sell above the freeze quantity filled, the next not yet), that the
+        // platform's OWN order sold (a lock-profits sell that filled while this strategy was disabled and so was not told) is booked as a normal sell
+        // here; only what no platform sell explains is treated as sold outside the platform below.
+        const heldOf = (leg: { tsym: string }): number => {
+            const t = byKey.get((leg as SimpleLeg).token) ?? openTrades.find((x) => x.tsym === leg.tsym);
+            return t && Number(t.quantity) > 0 ? Number(t.quantity) : 0;
+        };
         await bookPlatformSoldLegs({
             tag: this.helperTag, userId: this.userId, broker: this.brokerOrKite(),
             legs: Object.values(this.state.legs),
-            gone: this.openLegs().filter((leg) => { const t = byKey.get(leg.token) ?? openTrades.find((x) => x.tsym === leg.tsym); return !t || !(Number(t.quantity) > 0); }),
+            // A partly held leg only when it is the contract's one open leg (which of several sold cannot be told).
+            gone: this.openLegs().filter((leg) => { const held = heldOf(leg); return held === 0 || (held < this.remaining(leg) && this.openLegs().filter((l) => l.tsym === leg.tsym).length === 1); }),
+            held: heldOf,
             seenIds: this.state.sellIdsTracked ? new Set(this.state.seenSells ?? []) : null, partQty: this.state.sellQtys,
             markSeen: (ids) => this.noteSeenSells(ids),
             book: (leg, qty, price) => this.bookPlatformSell(leg, qty, price),
@@ -483,6 +490,7 @@ export default class ProposedScaledStrategy extends Strategy {
                 this.watch(leg);
                 continue;
             }
+            settleSoldPart(this.tag, leg, (outcome, pnl) => this.recordOutcome(outcome, pnl));
             leg.qty = Number(t.quantity);
             leg.soldQty = 0;
             leg.soldValue = 0;
