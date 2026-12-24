@@ -6,8 +6,10 @@ import { TRIP_FILL_WAIT_MS } from './maxProfitLock';
 import { ExitReason } from './legExit';
 import SimpleContinuousStrategy from './SimpleContinuousStrategy';
 import { SimpleLeg,HEDGE_MULTIPLIER,opposite } from './ContinuousHedgeBase';
+import { INDEX_LOT_SIZE } from '../constants';
 
-// CombinedProfitSimpleContinuousStrategy (config keys: initialQuantity, maxInvestment, stop, cycleProfit (rupees), maxProfit, target (points, optional)): SimpleContinuousStrategy
+// CombinedProfitSimpleContinuousStrategy (config keys: initialQuantity, maxInvestment, stop, cycleProfit (rupees), maxProfit, target (points, optional),
+// maxHedgeQuantity, hedgeRangeMinutes (both optional)): SimpleContinuousStrategy
 // with these changes (2026-12-23, user's rules):
 //   1. No completeStop, trailPoints or sellDrift (whatever the config says). `target` (2026-12-24, user's rule; absent / 0 = none: nothing ever rests): a LONE
 //      UNHEDGED leg (the only open leg, no buy in flight, no hedge owed, not down `stop`) has a resting limit sell at entry + target, and rule 3 does not sell it.
@@ -20,6 +22,10 @@ import { SimpleLeg,HEDGE_MULTIPLIER,opposite } from './ContinuousHedgeBase';
 //      With no other leg open the cycle is over and the root selection runs again.
 //   4. Root losing (price below entry): the cycle's P&L (realized since the cycle began plus the open legs) reaching `cycleProfit` sells every open leg at
 //      market and a fresh root is selected. Both rules wait until each open leg has had a tick in this process and no buy is in flight.
+//   5. Hedge size limits (2026-12-24, user's rules): no hedge is above `maxHedgeQuantity` (whole lots; absent / 0 / below a lot: no limit).
+//      `hedgeRangeMinutes` = N (absent / 0: off): the hedge of a leg down `stop` is 1 x it while Nifty is inside the high / low of the last N completed
+//      minutes, and 2 x once Nifty breaks out against the leg (CE: below the low, PE: above the high). Less than N minutes of Nifty seen (start, restart):
+//      2 x. The hedge of rule 3 (after a root sold at a profit) is not range tested.
 // `maxProfit` (day, per broker) and the EOD close work as in SimpleContinuousStrategy.
 // Config type: CombinedProfitSimpleContinuousStrategy. State file .CombinedProfitSimpleContinuousStrategy.<userId>.json (cycleBase, cycleClosing, legs' rootExit / hedgeDue).
 export default class CombinedProfitSimpleContinuousStrategy extends SimpleContinuousStrategy {
@@ -64,8 +70,43 @@ export default class CombinedProfitSimpleContinuousStrategy extends SimpleContin
     protected onePerSide(): boolean { return true; }
 
     protected hedgeQuantity(leg: SimpleLeg): number {
-        if (!(this.targetGap() > 0) || leg.status !== 'open') return leg.qty * HEDGE_MULTIPLIER;
-        return Math.min(this.remaining(leg), this.heldCap.get(leg.id) ?? Infinity) * HEDGE_MULTIPLIER; // part of it may have sold at the target
+        // With a target, part of an open leg may have sold at it.
+        const held = this.targetGap() > 0 && leg.status === 'open' ? Math.min(this.remaining(leg), this.heldCap.get(leg.id) ?? Infinity) : leg.qty;
+        const qty = held * (this.insideRange(leg) ? 1 : HEDGE_MULTIPLIER);
+        const lot = INDEX_LOT_SIZE.NIFTY;
+        const cap = Math.floor(Number(this.cfg()?.maxHedgeQuantity) / lot) * lot;
+        return cap > 0 ? Math.min(qty, cap) : qty;
+    }
+
+
+    // Nifty high / low per minute, for header 5's range test. In memory only.
+    private niftyMinutes = new Map<number, { high: number; low: number }>();
+    private niftyNow?: { minute: number; ltp: number };
+
+
+    private recordNifty(quote: NiftyQuote): void {
+        const window = Number(this.cfg()?.hedgeRangeMinutes);
+        if (!(window > 0) || !(quote.ltp > 0)) return;
+        const minute = Math.floor((this.toMillis(quote.ltt) ?? Date.now()) / 60_000);
+        this.niftyNow = { minute, ltp: quote.ltp };
+        const bar = this.niftyMinutes.get(minute);
+        this.niftyMinutes.set(minute, { high: Math.max(quote.ltp, bar?.high ?? quote.ltp), low: Math.min(quote.ltp, bar?.low ?? quote.ltp) });
+        // One bar older than the window is kept: it shows the whole window has been watched.
+        const older = [...this.niftyMinutes.keys()].filter((m) => m < minute - window).sort((a, b) => b - a);
+        for (const m of older.slice(1)) this.niftyMinutes.delete(m);
+    }
+
+
+    private insideRange(leg: SimpleLeg): boolean {
+        const window = Number(this.cfg()?.hedgeRangeMinutes);
+        const now = this.niftyNow;
+        if (!(window > 0) || !now || leg.status !== 'open' || leg.hedgeDue) return false;
+        const from = now.minute - window;
+        const all = [...this.niftyMinutes.entries()];
+        if (!all.some(([m]) => m <= from)) return false;
+        const bars = all.filter(([m]) => m >= from && m < now.minute).map(([, bar]) => bar);
+        if (bars.length === 0) return false;
+        return leg.right === 'CE' ? now.ltp >= Math.min(...bars.map((b) => b.low)) : now.ltp <= Math.max(...bars.map((b) => b.high));
     }
 
 
@@ -174,6 +215,7 @@ export default class CombinedProfitSimpleContinuousStrategy extends SimpleContin
 
     async processNiftyQuote(quote: NiftyQuote): Promise<void> {
         this.ensureLoaded();
+        this.recordNifty(quote);
         if (this.state.cycleClosing && this.enabled && !this.isStopped()) {
             await this.sellCycle();
             this.finishCycle();

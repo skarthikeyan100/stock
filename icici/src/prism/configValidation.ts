@@ -23,7 +23,7 @@ const NON_NEGATIVE_FIELDS: string[] = [
     'target', 'stop', 'completeStop', 'targetPrice', 'completeStopPrice', 'entryPrice', 'manualTarget', 'manualCompleteStop', 'coverOrderCompleteStop',
     'minPrice', 'maxPrice', 'trailingDistance',
     'cooldownSeconds', 'lossCooldownSeconds', 'profitCooldownSeconds',
-    'hedgeTargetStep', 'hedgeReduceMinSurplus', 'hedgeReduceSurplusRatio', 'maxHedgeQuantity', 'hedgeTrailDistance', 'hedgeTargetFraction', 'postAverageTargetDistance', 'minPremium', 'refillCancelDistance',
+    'hedgeTargetStep', 'hedgeReduceMinSurplus', 'hedgeReduceSurplusRatio', 'maxHedgeQuantity', 'hedgeRangeMinutes', 'hedgeTrailDistance', 'hedgeTargetFraction', 'postAverageTargetDistance', 'minPremium', 'refillCancelDistance',
     'pointsThreshold', 'accelerationThreshold', 'numberOfDatapointsReceived',
     'maxHoldTimeMinutes', 'gapReversalThreshold',
     'averageThreshold', 'threshold', 'loopCount', 'activateIntermittentCount',
@@ -521,7 +521,7 @@ export function validateConfigFile(parsed: any): string[] {
             if (!(typeof g === 'number' && Number.isFinite(g) && g > 0)) errors.push(`${s.type}.maxProfit is not set in the block and settings.maxProfit is not a positive number of rupees`);
         }
         // maxHedgeQuantity: 0 / absent = no limit. Anything else below one lot would be ignored at runtime, so it is refused.
-        if ((s.type === 'SizedByNeedSimpleContinuousStrategy' || s.type === 'SteppedSimpleContinuousStrategy' || s.type === 'DoubledOnceSimpleContinuousStrategy' || s.type === 'DoubledAlwaysSimpleContinuousStrategy') && s.maxHedgeQuantity !== undefined && s.maxHedgeQuantity !== null && s.maxHedgeQuantity !== 0 && !(isNum(s.maxHedgeQuantity) && s.maxHedgeQuantity >= INDEX_LOT_SIZE.NIFTY)) {
+        if ((s.type === 'SizedByNeedSimpleContinuousStrategy' || s.type === 'SteppedSimpleContinuousStrategy' || s.type === 'DoubledOnceSimpleContinuousStrategy' || s.type === 'DoubledAlwaysSimpleContinuousStrategy' || s.type === 'CombinedProfitSimpleContinuousStrategy') && s.maxHedgeQuantity !== undefined && s.maxHedgeQuantity !== null && s.maxHedgeQuantity !== 0 && !(isNum(s.maxHedgeQuantity) && s.maxHedgeQuantity >= INDEX_LOT_SIZE.NIFTY)) {
             errors.push(`${s.type}.maxHedgeQuantity must be 0 or a quantity of at least one lot (${INDEX_LOT_SIZE.NIFTY}) (got ${JSON.stringify(s.maxHedgeQuantity)})`);
         }
         // trailPoints (points): trailing exit instead of the resting sell (src/strategy/TrailExit.ts). Absent = off; not read by Averaging / ScaledHedged, so it is refused there.

@@ -629,6 +629,8 @@ strategies:
     maxProfit: 5000
     cycleProfit: 1000
     stop: 10
+    maxHedgeQuantity: 520
+    hedgeRangeMinutes: 30
   - type: DoubledOnceSimpleContinuousStrategy
     enabled: false
     startTime: '10:20'

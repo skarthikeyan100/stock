@@ -93,6 +93,38 @@ const tick = (s: any, token: string, ltp: number) => s.processOptionQuote({ toke
     await s.processNiftyQuote({ ltp: 25900 });
     assert(entered === 1, 'entry is not blocked by the missing target');
 
+    console.log('maxHedgeQuantity caps the hedge (absent / below a lot: no limit)');
+    s = make('Q', [leg('L1', 'CE', '1', { qty: 520 })]);
+    assert(s.hedgeQuantity(s.state.legs.L1) === 1040, 'no cap: 2 x');
+    s.cfg = () => ({ stop: 10, cycleProfit: 1000, maxHedgeQuantity: 520 });
+    assert(s.hedgeQuantity(s.state.legs.L1) === 520, 'capped at 520');
+    s.cfg = () => ({ stop: 10, cycleProfit: 1000, maxHedgeQuantity: 10 });
+    assert(s.hedgeQuantity(s.state.legs.L1) === 1040, 'below one lot is ignored');
+
+    console.log('range test: 1 x inside the last N minutes of Nifty, 2 x once it breaks against the leg');
+    const T0 = new Date(2026, 11, 24, 10, 0, 0).getTime();
+    const nifty = async (st: any, minute: number, ltp: number) => st.processNiftyQuote({ ltp, ltt: new Date(T0 + minute * 60_000) });
+    const ranged = async (id: string, right: 'CE' | 'PE', minutes: number) => {
+        const st = make(id, [leg('L1', right, '1')]);
+        st.cfg = () => ({ stop: 10, cycleProfit: 1000, hedgeRangeMinutes: 30 });
+        st.isTimeInRange = () => false; // only the range is recorded here
+        for (let m = 0; m < minutes; m++) await nifty(st, m, m % 2 ? 25450 : 25400);
+        return st;
+    };
+    const qtyAt = async (st: any, ltp: number) => { await nifty(st, 31, ltp); return st.hedgeQuantity(st.state.legs.L1); };
+    s = await ranged('CE', 'CE', 31);
+    assert((await qtyAt(s, 25415)) === 65, 'CE, inside: 1 x');
+    assert((await qtyAt(s, 25390)) === 130, 'CE, below the low: 2 x');
+    assert((await qtyAt(s, 25460)) === 65, 'CE, above the high is not against it: 1 x');
+    s.state.legs.L1.hedgeDue = true;
+    assert((await qtyAt(s, 25415)) === 130, 'the hedge after a root sold at a profit stays 2 x');
+    s = await ranged('PE', 'PE', 31);
+    assert((await qtyAt(s, 25460)) === 130, 'PE, above the high: 2 x');
+    assert((await qtyAt(s, 25415)) === 65, 'PE, inside: 1 x');
+    s = await ranged('SHORT', 'CE', 0);
+    await nifty(s, 20, 25400);
+    assert((await qtyAt(s, 25400)) === 130, 'less than N minutes seen (restart): 2 x');
+
     for (const f of fs.readdirSync('/tmp')) if (f.startsWith('combined-profit-test-') && f.endsWith(`-${process.pid}.json`)) fs.unlinkSync(`/tmp/${f}`);
     process.exit(process.exitCode ?? 0);
 })();
