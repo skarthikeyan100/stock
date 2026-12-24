@@ -14,8 +14,9 @@ import { exitRulesFrom, ExitRules } from './exitRules';
 // `rangeMinutes` after it. It is in memory only: a restart, or a hole of 2 or more minutes in the ticks, starts the collection again. No entry
 // from 15:00. The one trade of the day is durable (state file): an entry that is refused or never filled still uses it.
 //
-// Exit: the block's `target` / `stop` (points or "N%" of the fill; settings.completeStop is not read); `maxProfit` (rupees, per broker) through the global profit monitor; EOD close.
-// Config: rangeMinutes, startTime, maxInvestment (per broker), maxProfit, target, stop, brokers.
+// Exit: the block's `target` / `stop` (points or "N%" of the fill; settings.completeStop is not read); EOD close. No max-profit limit
+// (NO_MAX_PROFIT_TYPES): settings.combinedMaxProfit still counts it.
+// Config: rangeMinutes, startTime, maxInvestment (per broker), target, stop, brokers.
 const LAST_ENTRY_MINUTE = 15 * 60;
 
 export default class RangeBreakoutStrategy extends CandleEntryStrategy {

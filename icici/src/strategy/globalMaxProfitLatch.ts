@@ -13,10 +13,10 @@ export const GLOBAL_MAX_PROFIT_OWNER = 'GlobalMaxProfit';
 
 // The paper broker has no global max-profit latch at all: it is never latched, never written, never read (the monitor skips it).
 
-// Strategy types no max-profit limit applies to (user's rule: Recommendation, and GoodMorning which buys once a day on a broker bracket), neither a block maxProfit nor settings.maxProfit: the monitor never
+// Strategy types no max-profit limit applies to (user's rule: Recommendation, GoodMorning which buys once a day on a broker bracket, and RangeBreakout which leaves at its own target / stop), neither a block maxProfit nor settings.maxProfit: the monitor never
 // judges them (no trip, no lock sell, no latch) and a latch row stored for one is not read (no entry block, no cancel of a resting buy).
 // settings.combinedMaxProfit is a separate platform-wide limit and still counts them.
-export const NO_MAX_PROFIT_TYPES: ReadonlySet<string> = new Set(['RecommendationStrategy', 'GoodMorningStrategy']);
+export const NO_MAX_PROFIT_TYPES: ReadonlySet<string> = new Set(['RecommendationStrategy', 'GoodMorningStrategy', 'RangeBreakoutStrategy']);
 
 // Is `userId` the instance id of a configured block of such a type?
 export function isMaxProfitExempt(userId: string): boolean {

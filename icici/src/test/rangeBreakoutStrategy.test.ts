@@ -8,8 +8,7 @@ import RangeBreakoutStrategy from '../strategy/RangeBreakoutStrategy';
 import configService from '../prism/ConfigService';
 import { settingFor } from '../prism/configVocabulary';
 import { validateConfigFile } from '../prism/configValidation';
-import { formatPercentFields } from '../prism/percentConfig';
-import { capForBlock } from '../processes/strategies/globalMaxProfit';
+import { NO_MAX_PROFIT_TYPES } from '../strategy/globalMaxProfitLatch';
 (configService.getConfig().settings as any).eodCloseTime = '23:59';
 (configService.getConfig().settings as any).completeStop = 5; // the global key: this strategy must not read it
 
@@ -32,7 +31,7 @@ const fake: any = new Proxy({}, {
 });
 (OrderClient as any).getInstance = () => fake;
 
-const block = (userId: string, extra: any = {}) => ({ type: 'RangeBreakoutStrategy', userId, enabled: true, rangeMinutes: 30, startTime: '10:00', stop: 20, target: 20, maxInvestment: 100000, maxProfit: 5000, brokers: ['kite'], ...extra });
+const block = (userId: string, extra: any = {}) => ({ type: 'RangeBreakoutStrategy', userId, enabled: true, rangeMinutes: 30, startTime: '10:00', stop: 20, target: 20, maxInvestment: 100000, brokers: ['kite'], ...extra });
 const at = (hhmm: string, seconds = 0) => { const [h, m] = hhmm.split(':').map(Number); const d = new Date(); d.setHours(h, m, seconds, 0); return d.getTime(); };
 const stateFile = (userId: string) => `/tmp/range-breakout-test-${userId}-${process.pid}.json`;
 
@@ -128,8 +127,7 @@ const buys = () => calls.filter((c) => c.fn === 'placeLimitBuyBare');
     console.log('  config');
     assert(validateConfigFile({ settings: {}, strategies: [block('RB-cfg')] }).length === 0, `the block is valid (${validateConfigFile({ settings: {}, strategies: [block('RB-cfg')] }).join('; ')})`);
     assert(validateConfigFile({ settings: {}, strategies: [block('RB-cfg', { rangeMinutes: 0 })] }).length === 1, 'rangeMinutes must be positive');
-    assert(formatPercentFields(block('RB-cfg')).maxProfit === 5000, 'a config write keeps maxProfit in rupees');
-    assert(capForBlock(block('RB-cfg')) === 5000, 'the block maxProfit is the rupee cap of the profit monitor');
+    assert(NO_MAX_PROFIT_TYPES.has('RangeBreakoutStrategy'), 'no max-profit limit: neither settings.maxProfit nor a block value locks before the target');
 
     for (const id of ['RB-up', 'RB-ce', 'RB-pe', 'RB-roll', 'RB-gap', 'RB-late', 'RB-stop']) fs.rmSync(stateFile(id), { force: true });
     process.exit(process.exitCode ?? 0);

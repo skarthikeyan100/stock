@@ -482,7 +482,6 @@ strategies:
     stop: 20
     target: 20
     maxInvestment: 100000
-    maxProfit: 5000
     index: NIFTY
     brokers:
       - kite

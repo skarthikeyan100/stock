@@ -864,7 +864,7 @@ One trade a day off the rolling Nifty range: the high / low of the last `rangeMi
 
 - The range is collected from `startTime` (10:00), or from when the block is enabled if later, so the first possible trade is 30 minutes after that. It is in memory only: a restart or a hole of 2 or more minutes in the ticks starts the collection again. No entry from 15:00.
 - The day's trade is kept in the state file: an entry that is refused or never filled still uses it. A strategy reset allows another.
-- Size: `maxInvestment` per broker. Exit: `target` 20 and `stop` 20 (points), `maxProfit` (rupees per broker, through the global profit monitor) and the EOD close.
+- Size: `maxInvestment` per broker. Exit: `target` 20 and `stop` 20 (points) and the EOD close. No max-profit limit (`NO_MAX_PROFIT_TYPES`), so `settings.maxProfit` does not lock it before the target; `settings.combinedMaxProfit` still counts it.
 
 ### CandleEntryStrategy (`CandleEntryStrategy.ts`) — shared base of NextWeek, Breakout, GammaBurst and HighLow, not a strategy
 Extends `LimitEntryStrategy`: fixed `quantity` sizing (overrides `sizeOrder`; the validator requires a positive multiple of the NIFTY lot size 65 per broker for these two
