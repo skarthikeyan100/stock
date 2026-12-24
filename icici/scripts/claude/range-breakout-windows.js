@@ -59,11 +59,12 @@ async function main() {
     const key = (d) => MONTH[d.slice(0, 3)] * 100 + Number(d.slice(4));
     const days = [], results = VARIANTS.map(() => []);
     for (const d of U.discoverDayFolders(baseDir).sort((a, b) => key(a.day) - key(b.day))) {
-        const cut = new Map();
+        const cut = new Map(), built = new Map();
         let hooked = false;
         const out = await runDay({ ...d, strategyType: 'RangeBreakoutStrategy', Strategy: Variant, variants: VARIANTS.map((v) => ({
             userId: `RB-${v.id}`, overrides: v.o,
-            setup: () => {
+            setup: (strategy) => {
+                built.set(v.id, strategy);
                 if (hooked) return;
                 hooked = true;
                 const Log = dist('util/Log').default, log = Log.log;
@@ -74,21 +75,23 @@ async function main() {
         days.push({ day: d.day, to: ist(out.to) });
         out.variants.forEach((r, i) => {
             const row = { day: d.day, trades: r.trades, pnl: sum(r.trades), cut: cut.get(VARIANTS[i].id) || '' };
+            const w = built.get(VARIANTS[i].id).range; // fixed windows only: the live rule's range rolls
+            row.width = w && !w.gap ? (w.high - w.low).toFixed(2) : '';
             results[i].push(row);
-            console.log(`ROW ${d.day} ${VARIANTS[i].name}: trades=${r.trades.length} pnl=${row.pnl.toFixed(0)} ${r.trades.map((t) => `${ist(t.entryAt)} ${t.why}`).join(', ')}${row.cut ? ' CUT ' + row.cut : ''}`);
+            console.log(`ROW ${d.day} ${VARIANTS[i].name}: width=${row.width} trades=${r.trades.length} pnl=${row.pnl.toFixed(0)} ${r.trades.map((t) => `${ist(t.entryAt)} ${t.why}`).join(', ')}${row.cut ? ' CUT ' + row.cut : ''}`);
         });
     }
     const stats = VARIANTS.map((v, i) => ({ v, i, up: results[i].filter((r) => r.pnl > 0).length, down: results[i].filter((r) => r.pnl < 0).length,
         none: results[i].filter((r) => !r.trades.length && !r.cut).length, cut: results[i].filter((r) => r.cut).length })).sort((a, b) => b.up - a.up || a.down - b.down);
     for (const s of stats) console.log(`SUMMARY ${s.v.name}: profitable=${s.up} losing=${s.down} notrade=${s.none} missingdata=${s.cut}`);
     const summary = stats.map((s) => `<tr><td>${s.v.name}</td><td>${s.up}</td><td>${s.down}</td><td>${s.none}</td><td>${s.cut}</td></tr>`);
-    const dayRows = days.map((d, x) => `<tr><td>${d.day}</td><td>${d.to}</td>${stats.map((s) => { const r = results[s.i][x]; return r.cut ? '<td>missing data</td>' : r.trades.length ? rs(r.pnl) : '<td>no trade</td>'; }).join('')}</tr>`);
+    const dayRows = days.map((d, x) => `<tr><td>${d.day}</td><td>${d.to}</td>${stats.map((s) => { const r = results[s.i][x]; return (r.cut ? '<td>missing data</td>' : r.trades.length ? rs(r.pnl) : '<td>no trade</td>') + (s.v.o.windowStart ? `<td>${r.width}</td>` : ''); }).join('')}</tr>`);
     const details = stats.map((s) => `<details><summary>${s.v.name}</summary>${table(['Day', 'Contract', 'Buy time', 'Buy', 'Sell time', 'Sell', 'Qty', 'P&L', 'Exit'], results[s.i].flatMap((r) => r.trades.map((t) => `<tr><td>${r.day}</td><td>${t.tsym}</td><td>${ist(t.entryAt)}</td><td>${t.entry.toFixed(2)}</td><td>${ist(t.exitAt)}</td><td>${t.exit.toFixed(2)}</td><td>${t.qty}</td>${rs(t.pnl)}<td>${t.why}</td></tr>`)))}</details>`);
     fs.writeFileSync(OUT, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>RangeBreakout windows</title><style>
 body{font:14px system-ui,sans-serif;margin:24px;color:#1a1a1a}table{border-collapse:collapse;margin:8px 0 20px}th,td{border:1px solid #ccc;padding:4px 8px;text-align:right}th{background:#f2f2f2}td:first-child,th:first-child{text-align:left}.p{color:#0a7a2f}.n{color:#b3261e}.w{overflow-x:auto}summary{cursor:pointer;margin:8px 0;font-weight:600}</style></head><body>
 <h1>RangeBreakout: fixed range windows, one trade a day</h1><p>Range from the half hour shown; the one trade is the first breakout after it, up to 15:00. Target ${TARGET || 20}, stop 20. Gross rupees: <b>no brokerage, taxes or slippage</b>.</p>
 <h2>Summary</h2>${table(['Window', 'Profitable days', 'Losing days', 'No trade', 'Missing data'], summary)}
-<h2>By day (P&L)</h2>${table(['Day', 'Data ends', ...stats.map((s) => s.v.name)], dayRows)}<h2>Trades</h2>${details.join('')}</body></html>`);
+<h2>By day (P&L)</h2>${table(['Day', 'Data ends', ...stats.flatMap((s) => s.v.o.windowStart ? [s.v.name, 'Range width'] : [s.v.name])], dayRows)}<h2>Trades</h2>${details.join('')}</body></html>`);
     console.log('wrote ' + OUT);
     process.exit(0);
 }
