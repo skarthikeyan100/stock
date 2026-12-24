@@ -29,6 +29,8 @@ Without asking:
 - Delegate code fixes ("Fixing code"); never edit `src/`.
 - Start `npm run processes` when stopped (user's rule: never ask, never tell the user to). Restart or hot-restart it per "Restart checklist", even with open legs.
 
+Never touch (user's rule): manual trades (placed outside the platform), employee trades and copy trades - no sell, cancel, GTT change or lock, by trader or code; `combinedMaxProfit` / `combinedMaxLoss` never count them. Report only.
+
 Require explicit user instruction first:
 - `POST /order/lock-profits` (sells every open position at last price).
 - Placing, cancelling or amending an order by hand, changing GTTs, closing a position at market.
