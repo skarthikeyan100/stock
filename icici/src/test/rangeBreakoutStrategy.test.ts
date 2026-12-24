@@ -35,8 +35,8 @@ const block = (userId: string, extra: any = {}) => ({ type: 'RangeBreakoutStrate
 const at = (hhmm: string, seconds = 0) => { const [h, m] = hhmm.split(':').map(Number); const d = new Date(); d.setHours(h, m, seconds, 0); return d.getTime(); };
 const stateFile = (userId: string) => `/tmp/range-breakout-test-${userId}-${process.pid}.json`;
 
-function make(userId: string): any {
-    const cfg = block(userId);
+function make(userId: string, extra: any = {}): any {
+    const cfg = block(userId, extra);
     const s: any = new RangeBreakoutStrategy(userId);
     s.enabled = true;
     s.cfg = () => cfg;
@@ -141,6 +141,32 @@ const buys = () => calls.filter((c) => c.fn === 'placeLimitBuyBare');
     await tick(s, '15:00', 22100);
     assert(buys().length === 0, 'breakout at 15:00 is not traded');
 
+    console.log('  maxNumberOfTrades');
+    s = make('RB-max', { maxNumberOfTrades: 1 });
+    calls = [];
+    await watch(s, '09:15', '09:45');
+    await tick(s, '09:45', 22100);
+    Object.assign(s.state.legs.kite, { status: 'cancelled', entryCancelled: true });
+    await tick(s, '09:47', 22200);
+    await tick(s, '09:47', 22210, 1);
+    assert(buys().length === 2, 'an entry that filled nothing is not a trade');
+    Object.assign(s.state.legs.kite, { status: 'closed', filledQty: 975, soldQty: 975 });
+    await tick(s, '09:49', 22300);
+    assert(buys().length === 2, 'limit of 1 reached: no further buy that day');
+    s = make('RB-max', { maxNumberOfTrades: 1 });
+    await watch(s, '10:00', '10:30');
+    await tick(s, '10:30', 22100);
+    assert(buys().length === 2, 'the count survives a restart');
+
+    s = make('RB-two', { maxNumberOfTrades: 2 });
+    calls = [];
+    await watch(s, '09:15', '09:45');
+    for (const [hhmm, ltp] of [['09:45', 22100], ['09:47', 22200], ['09:49', 22300]] as [string, number][]) {
+        await tick(s, hhmm, ltp);
+        Object.assign(s.state.legs.kite, { status: 'closed', filledQty: 975, soldQty: 975 });
+    }
+    assert(buys().length === 2, `limit of 2: two trades (got ${buys().length})`);
+
     console.log('  stop and target');
     s = make('RB-stop');
     assert(s.exitFor(100).stop === 80 && s.exitFor(100).target === 120, 'stop 20 points under the fill, target 20 above it');
@@ -148,8 +174,10 @@ const buys = () => calls.filter((c) => c.fn === 'placeLimitBuyBare');
     console.log('  config');
     assert(validateConfigFile({ settings: {}, strategies: [block('RB-cfg')] }).length === 0, `the block is valid (${validateConfigFile({ settings: {}, strategies: [block('RB-cfg')] }).join('; ')})`);
     assert(validateConfigFile({ settings: {}, strategies: [block('RB-cfg', { rangeMinutes: 0 })] }).length === 1, 'rangeMinutes must be positive');
+    assert(validateConfigFile({ settings: {}, strategies: [block('RB-cfg', { maxNumberOfTrades: 1 })] }).length === 0, 'maxNumberOfTrades 1 is valid');
+    for (const bad of [0, 1.5, '1']) assert(validateConfigFile({ settings: {}, strategies: [block('RB-cfg', { maxNumberOfTrades: bad })] }).length === 1, `maxNumberOfTrades ${JSON.stringify(bad)} is refused`);
     assert(NO_MAX_PROFIT_TYPES.has('RangeBreakoutStrategy'), 'no max-profit limit: neither settings.maxProfit nor a block value locks before the target');
 
-    for (const id of ['RB-up', 'RB-ce', 'RB-unfilled', 'RB-pe', 'RB-roll', 'RB-gap', 'RB-late', 'RB-stop']) fs.rmSync(stateFile(id), { force: true });
+    for (const id of ['RB-up', 'RB-ce', 'RB-unfilled', 'RB-pe', 'RB-roll', 'RB-gap', 'RB-late', 'RB-stop', 'RB-max', 'RB-two']) fs.rmSync(stateFile(id), { force: true });
     process.exit(process.exitCode ?? 0);
 })();

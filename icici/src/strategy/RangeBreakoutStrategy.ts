@@ -10,14 +10,14 @@ import { exitRulesFrom, ExitRules } from './exitRules';
 // below the low the ATM PE (current expiry); inside the range (high and low included) nothing happens.
 //
 // The range is collected from the first tick from 09:15 (or from when the block is enabled), so the first possible trade is `rangeMinutes` later.
-// One position at a time: once it is sold, the next tick outside the range of the minutes before that moment buys again, with no limit on the
-// number of trades. An entry cancelled with nothing filled is followed the same way; one the broker refused (or whose outcome is unknown, or
+// One position at a time: once it is sold, the next tick outside the range of the minutes before that moment buys again, up to `maxNumberOfTrades`
+// a day (absent = no limit; an entry that filled nothing is not counted). An entry cancelled with nothing filled is followed the same way; one the broker refused (or whose outcome is unknown, or
 // that could not be started) ends the day, so it is not repeated on every tick. The range is in memory only: a restart, or a hole of 2 or more
 // minutes in the ticks, starts the collection again. No entry from 15:00.
 //
 // Exit: the block's `target` / `stop` (points or "N%" of the fill; settings.completeStop is not read); EOD close. No max-profit limit
 // (NO_MAX_PROFIT_TYPES): settings.combinedMaxProfit still counts it.
-// Config: rangeMinutes, maxInvestment (per broker), target, stop, brokers.
+// Config: rangeMinutes, maxInvestment (per broker), target, stop, maxNumberOfTrades, brokers.
 const MARKET_OPEN_MINUTE = 9 * 60 + 15;
 const LAST_ENTRY_MINUTE = 15 * 60;
 
@@ -81,8 +81,12 @@ export default class RangeBreakoutStrategy extends CandleEntryStrategy {
         // Recorded above while a position is open too, so the range is ready the moment it is sold.
         if (this.legs().some((l) => this.isActive(l) || this.entryOpen(l))) return;
         const today = localDayKey(date);
-        const entries = this.state.keys.filter((k) => k.startsWith(today)).length;
+        const entries = this.state.keys.filter((k) => k.startsWith(`${today} range `)).length;
         if (entries > 0 && (this.legs().length === 0 || this.legs().some((l) => l.status === 'failed'))) return;
+        // The last entry filled nothing: not a trade. Saved with the keys (once per entry), so a restart keeps the count.
+        if (entries > 0 && this.legs().every((l) => l.filledQty === 0)) this.markCycle(`${today} unfilled ${entries}`);
+        const trades = entries - this.state.keys.filter((k) => k.startsWith(`${today} unfilled `)).length;
+        if (cfg.maxNumberOfTrades !== undefined && !(trades < Number(cfg.maxNumberOfTrades))) return;
         const done = [...this.bars].filter(([at]) => at < minute).map(([, b]) => b);
         if (done.length === 0) return;
         const high = Math.max(...done.map((b) => b.high));

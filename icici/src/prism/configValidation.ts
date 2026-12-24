@@ -418,6 +418,7 @@ export function validateConfigFile(parsed: any): string[] {
             if (!isNum(s.maxInvestment)) errors.push(`${s.type}.maxInvestment is required for an enabled strategy`);
             for (const key of ['target', 'stop']) if (!(isNum(s[key]) && s[key] > 0)) errors.push(`${s.type}.${key} must be a positive number of points (got ${JSON.stringify(s[key])})`);
             if (!(isNum(s.rangeMinutes) && Number.isInteger(s.rangeMinutes) && s.rangeMinutes > 0)) errors.push(`${s.type}.rangeMinutes must be a positive whole number of minutes (got ${JSON.stringify(s.rangeMinutes)})`);
+            if (s.maxNumberOfTrades !== undefined && !(Number.isInteger(s.maxNumberOfTrades) && s.maxNumberOfTrades > 0)) errors.push(`${s.type}.maxNumberOfTrades must be a positive whole number (got ${JSON.stringify(s.maxNumberOfTrades)})`);
         }
         if (s.type === 'MomentumAtFixedTimeStrategy') {
             // Sized at runtime from maxInvestment (per broker); a quantity key is not read and must not be set.
