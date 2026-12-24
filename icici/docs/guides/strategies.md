@@ -858,6 +858,14 @@ The ExpiryStrategy cycle engine with a rate-of-change entry instead of PCR + ord
 Config: `rocSeconds`, `rocThreshold` (positive numbers, validator), `right` (required by the shared validator, not used), `maxInvestment` (per broker), `target`, `completeStop`, `driftPoints`, `index`, `brokers`. Shipped values (both `enabled: false`, broker `paper`): NIFTY 60 s / 12 points / target 5 / stop 10; SENSEX 60 s / 20 points / target 25 / stop 50, `maxInvestment` 200000. They are the best of one-day sweeps (NIFTY expiry Dec-08, SENSEX expiry Dec-03), so in-sample: no other expiry day was tested.
 Backtest: `src/tools/ExpiryRocBacktest.ts` (`MOCK_BROKER=true node dist/tools/ExpiryRocBacktest.js --day Dec-03 --index SENSEX --rocSeconds 60 --rocThreshold 20 --target 25 --completeStop 50`; when the ATM strike has no stored price the nearest priced strike is bought). Test: `node dist/test/expiryRocStrategy.test.js`.
 
+### RangeBreakoutStrategy (`RangeBreakoutStrategy.ts`, on `CandleEntryStrategy` -> `LimitEntryStrategy`) — config: `enabled: false`, multi-broker
+
+One trade a day off the rolling Nifty range: the high / low of the last `rangeMinutes` (30) completed minutes. The first tick above the high buys the ATM CE, the first below the low the ATM PE, current expiry; inside the range (high and low included) nothing happens.
+
+- The range is collected from `startTime` (10:00), or from when the block is enabled if later, so the first possible trade is 30 minutes after that. It is in memory only: a restart or a hole of 2 or more minutes in the ticks starts the collection again. No entry from 15:00.
+- The day's trade is kept in the state file: an entry that is refused or never filled still uses it. A strategy reset allows another.
+- Size: `maxInvestment` per broker. Exit: `target` 10 and `completeStop` 10 (points), `maxProfit` (rupees per broker, through the global profit monitor) and the EOD close.
+
 ### CandleEntryStrategy (`CandleEntryStrategy.ts`) — shared base of NextWeek, Breakout, GammaBurst and HighLow, not a strategy
 Extends `LimitEntryStrategy`: fixed `quantity` sizing (overrides `sizeOrder`; the validator requires a positive multiple of the NIFTY lot size 65 per broker for these two
 types, and `maxInvestment` is not read), and the target / completeStop exit copied from MomentumAtFixedTime (`placeExit`, `topUpExit`). MomentumAtFixedTime was left on its

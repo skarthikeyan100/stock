@@ -474,6 +474,18 @@ strategies:
     index: NIFTY
     brokers:
       - kite
+  - type: RangeBreakoutStrategy
+    enabled: false
+    userId: RangeBreakout-NIFTY
+    startTime: '10:00'
+    rangeMinutes: 30
+    completeStop: 10
+    target: 10
+    maxInvestment: 100000
+    maxProfit: 5000
+    index: NIFTY
+    brokers:
+      - kite
   - type: HighLowStrategy
     enabled: false
     userId: HighLow-NIFTY

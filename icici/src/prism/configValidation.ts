@@ -104,7 +104,7 @@ function renamedKeyErrors(label: string, obj: Record<string, any>): string[] {
 // maxInvestment may be quoted in YAML ("100000"): a plain numeric string is
 // accepted and converted to a number. Anything else (e.g. "1,00,000") is left
 // as-is so validation rejects it.
-const START_TIME_BLOCKS = ['SimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledOnceSimpleContinuousStrategy', 'DoubledAlwaysSimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'AddOnStopSimpleContinuousStrategy', 'CombinedProfitSimpleContinuousStrategy', 'ScaledHedgedStrategy'];
+const START_TIME_BLOCKS = ['SimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledOnceSimpleContinuousStrategy', 'DoubledAlwaysSimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'AddOnStopSimpleContinuousStrategy', 'CombinedProfitSimpleContinuousStrategy', 'ScaledHedgedStrategy', 'RangeBreakoutStrategy'];
 
 export function coerceMaxInvestment(v: unknown): unknown {
     if (typeof v === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(v)) return Number(v);
@@ -408,11 +408,16 @@ export function validateConfigFile(parsed: any): string[] {
         const requiredByType: Record<string, string[]> = { HourlyStrategy: ['quantity'], ButterflyStrategy: ['quantity', 'target', 'completeStop'], SimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], SizedByNeedSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], SteppedSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], DoubledOnceSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], DoubledAlwaysSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], AddOnStopSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'], CombinedProfitSimpleContinuousStrategy: ['initialQuantity', 'maxInvestment', 'stop', 'cycleProfit'], AveragingStrategy: ['initialQuantity', 'maxInvestment', 'target', 'maxLoss'], ScaledHedgedStrategy: ['initialQuantity', 'maxInvestment', 'target', 'stop'] };
         // Strategies that take their target and stop from the global exits: each must be set in the block or in settings (a value or 'none').
         // An absent key is refused rather than read as "no stop" (strategies/exitRules.ts).
-        if (s.type === 'RuleBasedStrategy' || s.type === 'MomentumAtFixedTimeStrategy' || s.type === 'OptimizedTradeStrategy' || s.type === 'NextWeekStrategy' || s.type === 'BreakoutStrategy' || s.type === 'EmaCrossoverStrategy' || s.type === 'HighLowStrategy' || (s.type === 'ExpiryStrategy' || s.type === 'ExpiryRocStrategy')) {
+        if (s.type === 'RuleBasedStrategy' || s.type === 'MomentumAtFixedTimeStrategy' || s.type === 'OptimizedTradeStrategy' || s.type === 'NextWeekStrategy' || s.type === 'BreakoutStrategy' || s.type === 'EmaCrossoverStrategy' || s.type === 'HighLowStrategy' || s.type === 'RangeBreakoutStrategy' || (s.type === 'ExpiryStrategy' || s.type === 'ExpiryRocStrategy')) {
             for (const key of ['target', 'completeStop', ...(s.type === 'RuleBasedStrategy' ? ['maxHoldTimeMinutes'] : [])]) {
                 const set = (o: any) => o?.[key] !== undefined && o?.[key] !== null;
                 if (!set(s) && !set(parsed.settings)) errors.push(`${s.type}.${key} is not set in the block or in settings (give a value, or 'none')`);
             }
+        }
+        if (s.type === 'RangeBreakoutStrategy') {
+            if (!isNum(s.maxInvestment)) errors.push(`${s.type}.maxInvestment is required for an enabled strategy`);
+            if (!(isNum(s.rangeMinutes) && Number.isInteger(s.rangeMinutes) && s.rangeMinutes > 0)) errors.push(`${s.type}.rangeMinutes must be a positive whole number of minutes (got ${JSON.stringify(s.rangeMinutes)})`);
+            if (s.maxProfit !== undefined && !(isNum(s.maxProfit) && s.maxProfit > 0)) errors.push(`${s.type}.maxProfit must be a positive number of rupees, not a percent (got ${JSON.stringify(s.maxProfit)})`);
         }
         if (s.type === 'MomentumAtFixedTimeStrategy') {
             // Sized at runtime from maxInvestment (per broker); a quantity key is not read and must not be set.
