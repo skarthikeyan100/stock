@@ -21,6 +21,7 @@ Pre-market start and after-close (run EOD) are separate skills, invoked by the u
 ## Permissions
 
 Without asking:
+- Frontend build + publish (`cd frontend && npm run build` pushes nivedhatech.com) and checked restarts, at any time, market hours too: run the checks, restart, report (user's rule: "You have this permission always", "autonomous agent"). Never offer to wait for 15:30.
 - Read anything: project, logs, broker positions and trade books, `/strategyPnl`, session check, `scripts/claude/restart-check.js`.
 - Edit `config.yml` values (never delete a block; `enabled: false` stops a strategy). Change amounts when instructed.
 - Run monitor and status scripts; re-arm the alerts monitor.

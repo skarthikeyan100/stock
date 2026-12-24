@@ -8,7 +8,7 @@ Where each of the things in spec section 0 lived then. Nothing below is changed 
 |---|---|
 | Google login, session | `src/routes/auth.ts` (`POST /auth/login` upserts any verified Google email via `getOrCreateUser`, `src/user.ts`), `src/routes/session.ts` (signed `session` cookie `email|issuedAt`, 30-day server expiry, `sessionsValidAfter` revocation, act-as cookie). Frontend `context/AuthContext.tsx`, `pages/LoginPage.tsx`. |
 | Signup | Open: any verified Google account becomes a `user` (role `admin` if in `ADMIN_EMAILS`). No allowlist, invite or cap. |
-| Levels | `proficiencyLevel` on `users`; `src/levelRules.ts` (config `settings.levelRules`), `levelGate.ts`, `levelTable.ts`, `levelUpgrade.ts`, `capitalRequests.ts`, `successfulWeeks.ts`, `routes/levels.ts`. Frontend `AccountLevelCard`, `LevelsPage`, `LevelTable`, `LevelRequestsPanel` (Admin tab). |
+| Levels | `proficiencyLevel` on `users`; `src/levelRules.ts` (config `settings.levelRules`), `levelGate.ts`, `levelTable.ts`, `levelUpgrade.ts`, `capitalRequests.ts`, `successfulWeeks.ts`, `routes/levels.ts`. Frontend `AccountLevelCard`, `LevelsPage`, `LevelTable`. |
 | GSTIN capture | `PATCH/POST /users/:email/company-profile` (`routes/users.ts`); format check only; makes the user Advanced. |
 | Flash Trade, Search & Buy | `POST /order/buy` (`routes/trading.ts`), frontend `OrderEntry`, `FlashSettingsModal`, `TradingPage`. |
 | Capital, loss limits, forfeiture | `src/processes/order/bookkeeping.ts` (drawdown, account close), `src/payout.ts` (`computeDrawdownForfeiture`). |

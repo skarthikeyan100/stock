@@ -12,7 +12,7 @@ import { getExecutorByBroker } from './brokerExecutors';
 import { BrokerExecutor, OrderAlreadyFilledError, cancelRestingSellsAheadOfExit, waitUntilNotResting, withSellLock } from './BrokerExecutor';
 import { defaultFreezeQty, squareOffLimitChunked } from './chunkedOrder';
 import { gttIdsOf, persistGttTriggerId, isReprotecting } from './kiteExecutor';
-import { removeGtts, saveExitRecord, userExitsCol as col, today, ExitRow, withGttSellLock, kiteSellOpen, placeSplitGtts, addGttIds } from './gttRelease';
+import { removeGtts, saveExitRecord, userExitsCol as col, today, ExitRow, withGttSellLock, kiteSellOpen, kiteSellBusy, coverWithGtts, placeSplitGtts, addGttIds } from './gttRelease';
 import { placeLimitSellBareOnAnt } from './antExecutor';
 import { LockedBroker, isLockedBroker, registerLockedOrder, allLockedOrders, kickPoll, notifyUser } from './lockedOrders';
 
@@ -206,7 +206,7 @@ export async function sweepUserExits(now: number = Date.now()): Promise<void> {
     const records = (await c.find({}).toArray()) as unknown as ExitRow[];
     for (const r of records) {
         const filter = filterOf(r.userId, r.broker, r.tsym);
-        if (r.day !== today()) { await c.deleteOne(filter); continue; } // a day order does not outlive its day; the position is restored with the in-app monitor
+        if (r.day !== today() && !r.split) { await c.deleteOne(filter); continue; } // a day order does not outlive its day; the position is restored with the in-app monitor
         const key = keyOf(r.broker, r.userId, r.tsym);
         if (bookkeeping.pendingSquareOffs.has(key)) { nothingRestingSince.delete(key); continue; }
         const row = bookkeeping.trades.find((t) => t.user === r.userId && t.tsym === r.tsym && (t.broker ?? 'kite') === r.broker && t.quantity > 0);
@@ -223,7 +223,11 @@ export async function sweepUserExits(now: number = Date.now()): Promise<void> {
         const since = nothingRestingSince.get(key);
         if (since === undefined) { nothingRestingSince.set(key, now); continue; }
         if (now - since < RESTORE_AFTER_MS) continue;
-        if (r.broker === 'kite' && r.hadGtt && gttIdsOf(row).length === 0 && bookkeeping.getUserUseGTT(r.userId)) {
+        if (r.split) {
+            if (kiteSellBusy(r.userId, r.tsym) || isReprotecting(r.userId, r.tsym)) continue;
+            // True: the whole position is under GTT again. False: coverWithGtts has handed it to the in-app monitor (and ALERTed).
+            if (await coverWithGtts(r.userId, r.tsym)) row.hardStopPrice = undefined;
+        } else if (r.broker === 'kite' && r.hadGtt && gttIdsOf(row).length === 0 && bookkeeping.getUserUseGTT(r.userId)) {
             bookkeeping.pendingSquareOffs.add(key);
             try {
                 if (!(await restoreGtt(r, row))) continue;
@@ -240,7 +244,7 @@ export async function sweepUserExits(now: number = Date.now()): Promise<void> {
         // Whatever ends here, the open position is watched as it now stands (watch-only beside a GTT, else the in-app monitor exits it).
         if (row.token && (row.targetPrice != null || row.stopLossPrice != null)) exitMonitor.registerTrade(row, exchangeForTsym(row.tsym), r.broker, gttIdsOf(row).length > 0 || !!row.antOrderNo);
         const protection = gttIdsOf(row).length > 0 ? 'Its target / stop is back at the broker.' : row.targetPrice != null || row.stopLossPrice != null ? 'The platform watches its target / stop.' : 'It has no target / stop.';
-        if ((r.orders ?? []).length > 0) notifyUser(r.userId, `Your limit sell of ${r.tsym} is no longer resting and ${row.quantity} is still open. ${protection}`);
+        if ((r.orders ?? []).length > 0 && !r.split) notifyUser(r.userId, `Your limit sell of ${r.tsym} is no longer resting and ${row.quantity} is still open. ${protection}`);
     }
 }
 

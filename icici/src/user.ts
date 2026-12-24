@@ -1,3 +1,4 @@
+import { ADMIN_EMAILS } from './util/adminEmails';
 import Log from './util/Log';
 import Mongo from './tools/mongo';
 import configService from './prism/ConfigService';
@@ -216,9 +217,6 @@ export interface UserContext {
 }
 
 // Admin emails - can be configured via environment variable or default list
-const ADMIN_EMAILS = process.env.ADMIN_EMAILS
-    ? process.env.ADMIN_EMAILS.split(',').map(e => e.trim().toLowerCase()).filter(Boolean)
-    : ['skarthikeyan100@gmail.com'];
 
 // The admin account that mirrors frontend users' trades (settings.mirrorPercentage): the first ADMIN_EMAILS entry.
 export function primaryAdminEmail(): string {

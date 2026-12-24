@@ -293,8 +293,14 @@ export async function enterPosition(
     const product = antEntryProduct(tradingSymbol);
     // ANT's bracket and cover orders are INTRADAY only. A contract already held carry-forward gets no bracket (it would split the position over
     // two products): the target / stop are watched in-app instead.
-    const useBracket = !useCover && !inAppExit && targetPoints > 0 && stopLossPoints > 0 && bookkeeping.getUserUseGTT(userId)
+    const wantsBracket = !useCover && !inAppExit && targetPoints > 0 && stopLossPoints > 0 && bookkeeping.getUserUseGTT(userId)
         && !bookkeeping.trades.some((t) => t.broker === 'ant' && t.tsym === tradingSymbol && t.quantity > 0 && t.product === 'LONGTERM');
+    // ANT refuses BO/CO orders on BFO (EC817, live 2026-12-24). There the bracket's place is taken by a plain INTRADAY buy (the broker still squares it off
+    // at the end of the day, as it would a bracket) with target / stop held by the in-app exit monitor. The points also go on the pending order, so a fill
+    // booked by the poll (restart mid-wait, unconfirmed buy) gets its exits too.
+    const bracketRefused = wantsBracket && exchange === 'BFO';
+    const useBracket = wantsBracket && !bracketRefused;
+    const entryProduct: AntProduct = bracketRefused ? 'INTRADAY' : product;
 
     let orderNo: string;
     if (useCover) {
@@ -340,7 +346,7 @@ export async function enterPosition(
         // a market order would from the caller's point of view.
         const limitPrice = (fixedLimitPrice != null ? roundDownToTick(fixedLimitPrice) : undefined) ?? await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token: instrumentId, exchange, broker: 'ant' });
         quantity = fitToBudget(tradingSymbol, quantity, limitPrice, maxCost);
-        Log.log(`[order] Buying ${tradingSymbol} qty=${quantity} for ${userId} via ANT regular order (limit=${limitPrice} at the best bid)`);
+        Log.log(`[order] Buying ${tradingSymbol} qty=${quantity} for ${userId} via ANT regular order (limit=${limitPrice} at the best bid)${bracketRefused ? ` - no bracket orders on ${exchange}: target=${targetPoints} sl=${stopLossPoints} are watched in-app` : ''}`);
         ({ orderNo } = await ant.placeOrder({
             exchange,
             instrumentId,
@@ -348,10 +354,10 @@ export async function enterPosition(
             quantity,
             transactionType: 'BUY',
             price: limitPrice,
-            product,
+            product: entryProduct,
         }));
     }
-    const orderProduct: AntProduct = useBracket || useCover ? 'INTRADAY' : product;
+    const orderProduct: AntProduct = useBracket || useCover ? 'INTRADAY' : entryProduct;
 
     // Push-based, not polled - resolves as soon as the order-notify websocket
     // delivers a COMPLETE status for this order (see AntOrderNotifyStream.ts).
@@ -389,7 +395,7 @@ export async function enterPosition(
                 // (awaitAntBuy), so a strategy's cancelRestingLimitBuys finds it (a failed cancel must not read as "nothing rests" and be bought
                 // again) and a late fill is booked. Not a bracket / cover parent: the poller would book it without its broker-side legs.
                 if (e?.orderMayBeLive && !useBracket && !useCover) {
-                    Log.log(`[order] ALERT: ANT buy ${orderNo} (${tradingSymbol}, ${userId}) may still be live - left on the pending poller (a late fill is booked without target / stop), check the broker`);
+                    Log.log(`[order] ALERT: ANT buy ${orderNo} (${tradingSymbol}, ${userId}) may still be live - left on the pending poller (a late fill is booked ${bracketRefused ? 'with' : 'without'} target / stop), check the broker`);
                 }
                 throw e;
             });
@@ -493,7 +499,8 @@ export async function enterPosition(
     };
     // Bracket / cover parents are not put on the pending list: the poller would book them without their broker-side legs.
     if (useBracket || useCover) return settle();
-    return awaitAntBuy({ orderId: orderNo, userId, tradingSymbol, instrumentId, quantity, exchange, product: orderProduct }, settle);
+    return awaitAntBuy({ orderId: orderNo, userId, tradingSymbol, instrumentId, quantity, exchange, product: orderProduct,
+        ...(bracketRefused ? { targetPoints, stopLossPoints } : {}) }, settle);
 }
 
 // ButterflyStrategy's narrow sell-to-open exception ONLY. `enterPosition` above hardcodes
@@ -647,7 +654,9 @@ export async function buyIndexOnAnt(req: BuyIndexRequest): Promise<Trade> {
         ? AntContractMaster.getInstance().findExactOption({ symbol: index, strike: req.strike, expiry: req.expiry, optionType })
         : AntContractMaster.getInstance().findATMOption(AntContractMaster.getInstance().entryStrike(req.niftyLtp, optionType, index), optionType, index);
 
-    if (req.maxInvestment !== undefined) return placeBracketsAndForget(req, contract, targetPoints, stopLossPoints);
+    if (req.maxInvestment !== undefined) {
+        return contract.exch === 'BFO' ? buyByBudgetTracked(req, contract, targetPoints, stopLossPoints) : placeBracketsAndForget(req, contract, targetPoints, stopLossPoints);
+    }
 
     req.mirror?.({ userId: req.userId, broker: 'ant', tsym: contract.tradingSymbol, token: contract.token, exchange: contract.exch as 'NFO' | 'BFO', quantity: req.quantity,
         place: (adminId, qty) => enterPosition(adminId, contract.tradingSymbol, contract.token, qty, contract.exch as 'NFO' | 'BFO', targetPoints, stopLossPoints) });
@@ -660,6 +669,26 @@ export async function buyIndexOnAnt(req: BuyIndexRequest): Promise<Trade> {
         targetPoints,
         stopLossPoints
     );
+}
+
+// A buy by maxInvestment where ANT has no bracket orders (BFO): the same sizing at one order price, placed as plain orders (split at the freeze quantity) that are
+// waited for and booked; the in-app exit monitor holds target / stop on the whole position (enterPosition, bracketRefused).
+async function buyByBudgetTracked(req: BuyIndexRequest, contract: { token: string; exch: string; tradingSymbol: string; lotSize: string }, targetPoints: number, stopLossPoints: number): Promise<Trade> {
+    const { tradingSymbol, token } = contract;
+    const exchange = contract.exch as 'NFO' | 'BFO';
+    if (!(targetPoints > 0) || !(stopLossPoints > 0)) throw markNotPlaced(new Error(`${tradingSymbol}: a target and a stop are needed - not placed`));
+    const price = await orderPriceOf({ side: 'BUY', tsym: tradingSymbol, token, exchange, broker: 'ant' });
+    const quantity = ordersForBudget(req.maxInvestment!, price, Number(contract.lotSize), defaultFreezeQty(tradingSymbol, exchange)).reduce((s, q) => s + q, 0);
+    if (!(quantity > 0)) throw markNotPlaced(new Error(`${tradingSymbol}: one lot (${contract.lotSize}) at ${price} does not fit in maxInvestment ${req.maxInvestment} - not placed`));
+    return manualBuyChunked({
+        broker: 'ant', label: 'buyByBudgetTracked', userId: req.userId, tradingSymbol, exchange, quantity,
+        placeOne: async (qty) => {
+            const fill = await enterPosition(req.userId, tradingSymbol, token, qty, exchange, targetPoints, stopLossPoints, 'bracket', undefined, undefined, false, undefined, price);
+            holdLatestLevels(req.userId, tradingSymbol, token, exchange, fill);
+            return fill;
+        },
+        onBooked: () => exitMonitor.watchAggregate(req.userId, tradingSymbol, token, exchange, 'ant'),
+    });
 }
 
 // A buy by maxInvestment (GoodMorning): bracket order(s), split at the freeze quantity, placed and forgotten. The broker owns entry,
@@ -677,7 +706,7 @@ async function placeBracketsAndForget(req: BuyIndexRequest, contract: { token: s
         for (const quantity of orders) {
             await throttleOrderPlacement('ant');
             try {
-                const { orderNo } = await ANT.getInstance().placeBracketOrder({ exchange, instrumentId: token, tradingSymbol, quantity, transactionType: 'BUY', price, targetPoints, stopLossPoints });
+                const { orderNo } = await ANT.getInstance().placeBracketOrder({ exchange, instrumentId: token, tradingSymbol, quantity, transactionType: 'BUY', price, targetPoints, stopLossPoints, untracked: true });
                 Log.log(`[order] ${req.userId}: ANT bracket order ${orderNo} ${tradingSymbol} qty=${quantity} limit=${price} target=${targetPoints} sl=${stopLossPoints} (not tracked)`);
             } catch (e) {
                 Log.log(`[order] ALERT: ${req.userId}: ${tradingSymbol} bracket order failed after ${placed} of ${orders.reduce((s, q) => s + q, 0)} were placed - the rest is not sent`);

@@ -34,6 +34,7 @@ import { ORDER_SOCKET_PATH, NOT_PLACED_TAG, ORDER_MAY_BE_LIVE_TAG, OrderRequest,
 import bookkeeping, { MongoRestoreResult, EodBrokerReport } from './order/bookkeeping';
 import { onEntryFill, onEntryCancelled } from './order/entryExits';
 import { sweepWaitedBuys, cancelWaitedBuysOf, WaitedBuyCanceller } from './order/waitedBuys';
+import { loadKeptGttSells } from './order/splitSell';
 import { lockedBuyOnBroker, loadLockedEntries, LockedBuyResult } from './order/lockedEntry';
 import { squareOffAtPrice, sweepUserExits, onExitFill, loadUserExits } from './order/lockedSquareOff';
 import { userOrderState, pendingLockedOrders, cancelLockedOrder, onLockedFill, onLockedTrackerCancel, sweepPartialBuys, setLockedCanceller } from './order/lockedOrders';
@@ -1745,6 +1746,7 @@ export async function startOrderProcess() {
         await TRACKERS[name].load().catch((e) => Log.log(`[order] startup: restoring pending ${name} limit orders failed (continuing):`, e));
     }
     await loadLockedEntries().catch((e) => Log.log('[order] startup: restoring the resting locked-price buys failed (continuing):', e));
+    await loadKeptGttSells().catch((e) => Log.log('[order] startup: restoring the own-lot sells beside copies failed (continuing):', e));
     await loadUserExits().catch((e) => Log.log('[order] startup: restoring the resting square-off sells failed (continuing):', e));
     // Resting sells left behind by a close made outside the platform (the trackers must be restored first).
     await startRestingSellTrims((broker, order, token, quantity) =>

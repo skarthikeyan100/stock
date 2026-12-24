@@ -12,12 +12,13 @@ import OrderClient from './OrderClient';
 import { markPrice } from './markPrice';
 import { restingByContract, cappedMarks } from './restingMarks';
 import type { RestingSell } from '../../strategy/restingCover';
+import { loadCopyBook, ownStats } from '../../util/copyTrades';
 
 // settings.combinedMaxProfit (rupees, optional, absent = off): when the COMBINED day P&L of every strategy on every real broker (realized + open positions at
 // the last tick price, markPrice.ts, trades opened today; the paper broker is not counted) reaches it, the lock-profits action runs once - every strategy is disabled in
 // config.yml and every open long of a strategy is limit-sold at its locked price (disableAllAndLockProfits, the same code as POST /order/lock-profits).
-// The frontend users listed on the FrontendStrategy block count as a strategy: their realized and open P&L is counted (the admin's mirrored
-// shares are booked under the admin's email, so a listed admin's include them) and the lock sells their positions. Every other real user's
+// The admin listed on the FrontendStrategy block counts as a strategy: the realized and open P&L of the admin's OWN trades is counted (never
+// the mirrored copies of other users' trades booked under the admin's email, util/copyTrades.ts) and the lock sells those. Every other real user's
 // trades (util/realUser.ts) are no part of it: not counted, not sold, their resting orders not cancelled.
 // One trip per day, durable in Mongo (strategyLatches, ownerType 'CombinedMaxProfit'): re-enabling strategies afterwards does not trip it again
 // the same day. A trip whose lock failed, or left anything open (leftUnlocked; stored on the latch as `unlocked`), keeps `locked` false and is retried
@@ -51,6 +52,9 @@ export async function combinedPnl(stats: { trades: any[]; closedTrades: any[] },
     return realized + open.reduce((s, t) => s + (values.get(t)! - num(t.price)) * num(t.quantity), 0);
 }
 
+/** The order process's stats without the admin's mirrored copy trades (util/copyTrades.ts). Throws when they cannot be told apart. */
+export const countedStats = async (orderClient: OrderClient) => ownStats(await orderClient.stats(), await loadCopyBook(Mongo.getInstance()?.db));
+
 const latchKey = () => ({ ownerType: COMBINED_MAX_PROFIT_OWNER, userId: 'ALL', scope: 'all', day: localDayKey() });
 // Today's trip under either name.
 export const trippedLatchFilter = () => ({ ...latchKey(), ownerType: { $in: [COMBINED_MAX_PROFIT_OWNER, LEGACY_COMBINED_MAX_PROFIT_OWNER] }, tripped: true });
@@ -82,12 +86,12 @@ export async function checkCombinedMaxProfit(orderClient: OrderClient): Promise<
     try {
         const latch = await readLatch();
         if (!latch) {
-            const stats = await orderClient.stats();
+            const stats = await countedStats(orderClient);
             let total = await combinedPnl(stats);
             // About to trip: judged again with the quantity covered by a resting sell valued at no more than its price (the sells are read first, then a fresh snapshot).
             if (Number.isFinite(total) && total >= cap) {
                 const resting = await restingByContract(countedOpen(stats, frontendUsers(configService.getConfig().strategies)));
-                total = await combinedPnl(await orderClient.stats(), resting);
+                total = await combinedPnl(await countedStats(orderClient), resting);
             }
             if (!Number.isFinite(total)) { nonFiniteAlert.report('combined:total', `[CombinedMaxProfit] total is ${String(total)} - NOT tripping`); return; }
             if (!(total >= cap)) return;

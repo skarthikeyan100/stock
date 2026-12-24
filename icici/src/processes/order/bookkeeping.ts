@@ -368,6 +368,9 @@ class OrderBookkeeping {
     private readonly gttFiredOrders = new Map<string, number>();
     /** Ids of GTTs the platform saw fire (this process): never untracked broker GTTs. */
     firedGttIds(): number[] { return Array.from(this.gttFiredOrders.values()); }
+    // Sells of the admin's own lots beside a mirrored copy (splitSell.ts): booking one leaves the position's GTT (the copy's) alive.
+    private keepGttSells = new Set<string>();
+    keepGttsOn(broker: string, orderId: string | number): void { this.keepGttSells.add(this.fk(broker, orderId)); }
     markGttExit(broker: string, orderId: string | number, gttId: number): void { const k = this.fk(broker, orderId); this.brokerOwnedExitOrderIds.add(k); this.gttFiredOrders.set(k, gttId); }
     isBrokerOwnedExit(broker: string | undefined, orderId: string | number | undefined): boolean { return orderId != null && orderId !== '' && this.brokerOwnedExitOrderIds.has(this.fk(broker, orderId)); }
     // Kite GTT support injected by kiteExecutor (this module cannot import it): the order ids that triggered GTTs of the platform's open rows placed
@@ -1785,6 +1788,7 @@ class OrderBookkeeping {
                 // exits and stay live while lots remain (releasing them handed those lots to the in-app monitor, and a fired-but-unbooked one was lost).
                 // Nothing left: whatever is still live must go (it would sell a flat account short).
                 if (tradeEvent.brokerOrderId && this.gttFiredOrders.has(this.fk(tradeEvent.broker, tradeEvent.brokerOrderId)) && buyTrade.quantity > 0) gttsToRelease = [];
+                if (tradeEvent.brokerOrderId && this.keepGttSells.has(this.fk(tradeEvent.broker, tradeEvent.brokerOrderId)) && buyTrade.quantity > 0) gttsToRelease = [];
                 if (gttsToRelease.length > 0) {
                     buyTrade.gttTriggerId = undefined as any;
                     buyTrade.extraGttTriggerIds = undefined;

@@ -8,6 +8,7 @@ import bookkeeping from './bookkeeping';
 import { getBrokerExecutor } from './brokerExecutors';
 import { setTargetStopLoss } from './kiteExecutor';
 import { squareOffAutoChunked } from './chunkedOrder';
+import { withOrderMark } from './orderOwners';
 
 // Admin mirror trades. Every buy a user starts from the FRONTEND (orderProcess's 'manualBuy') is copied by the admin user as
 // its own real order on the same broker, for floor(userLots * settings.mirrorPercentage / 100) lots (0 lots = no trade). The
@@ -18,6 +19,9 @@ import { squareOffAutoChunked } from './chunkedOrder';
 // The admin order goes straight to the broker executor, NOT through placeOrderWithPendingGuard: the admin's own lot/investment/
 // drawdown limits must not silently skip the mirror. The broker's own margin check still applies. A failed mirror never fails
 // or delays the user's order - it is logged as an ALERT and no leg is recorded.
+//
+// Every order placed here is marked `copyOf` in the order-owner ledger: the admin's copies are never counted or sold as the admin's own
+// trades (util/copyTrades.ts).
 //
 // State is durable (Mongo `mirrorLegs`, one row per user+token) so a restart keeps following the user's exits. Nothing here is an
 // in-memory control: mirrorPercentage lives in config.yml and is read at the moment of each buy.
@@ -89,7 +93,7 @@ export const startMirrorBuy: MirrorHook = (leg) => {
             let placedQty = qty;
             let partialErr: any;
             try {
-                await leg.place(admin, qty);
+                await withOrderMark(admin, { copyOf: leg.userId }, () => leg.place(admin, qty));
             } catch (e: any) {
                 if (!(e?.partial && e.filledQuantity > 0)) throw e;
                 placedQty = e.filledQuantity;
@@ -134,7 +138,7 @@ async function closeMirror(userId: string, token: string, sold: { qty: number; b
     } else if (closeQty > 0) {
         Log.log(`[order] mirror: ${admin} sells ${row.tsym} qty=${closeQty} following ${userId}`);
         try {
-            await squareOffAutoChunked(getBrokerExecutor(admin, row.broker), admin, row.tsym, closeQty, row.exchange);
+            await withOrderMark(admin, { copyOf: userId }, () => squareOffAutoChunked(getBrokerExecutor(admin, row.broker), admin, row.tsym, closeQty, row.exchange));
         } catch (e) {
             // Nothing sellable at the broker: the admin leg is already gone there (its own GTT sold it; the GTT poll books it next). Not retried.
             if (!/NEVER-SHORT GUARD: nothing sellable/.test(String((e as any)?.message ?? e))) throw e;

@@ -6,7 +6,6 @@ import DateRangeFilter, { DateRange, resolveDateRange, formatRangeLabel } from '
 import { apiFetch, apiPost, readError } from '../utils/api';
 import TradeTables from '../components/TradeTables';
 import ThemeToggle from '../components/ThemeToggle';
-import LevelRequestsPanel from '../components/LevelRequestsPanel';
 import LossBudgetPanel from '../components/LossBudgetPanel';
 import AdminStatus from '../components/AdminStatus';
 import NewEmployeeForm from '../components/NewEmployeeForm';
@@ -1566,9 +1565,8 @@ export default function AdminPage() {
             <AdminStatus />
           </Tab>
 
-          <Tab eventKey="levels" title="Level Requests" mountOnEnter>
+          <Tab eventKey="levels" title="Loss Budget" mountOnEnter>
             <LossBudgetPanel />
-            <LevelRequestsPanel />
           </Tab>
 
           <Tab eventKey="trades" title="Trades">

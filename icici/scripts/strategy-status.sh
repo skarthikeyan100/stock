@@ -9,7 +9,8 @@
 # strategy are left out of every table (user's rule, 2026-11-13); the by-broker table is filtered the same way (?match=).
 # `traded` (the `a` key of `npm run status`) drops that filter: every strategy with a trade in the scope is listed, enabled or not, and counts in
 # every table; enabled ones keep their zero rows. The date scope is unchanged (`all` is what widens it).
-# The frontend users listed on the FrontendStrategy block (config.yml) count as one strategy: their trades show as the `FrontendStrategy` row in
+# The admin listed on the FrontendStrategy block (config.yml) counts as one strategy: the admin's OWN trades (not the mirrored copies of
+# other users' trades) show as the `FrontendStrategy` row in
 # every table (with a zero row before they trade). Other real users stay out.
 # If config.yml cannot be read, a WARNING says the enabled-strategy filter could not be applied: every strategy with trades is listed, disabled
 # ones included, still without real users (emails) or paper trades, and no zero rows.
@@ -294,10 +295,11 @@ console.log("\nNote: the admin email also holds mirrored shares of other users b
 '
 exit 0
 fi
-BY_STRATEGY="$(curl -s -m10 -D "$HDR" "localhost:$PORT/strategyPnl?opened=$OPENED")"
+BY_STRATEGY="$(curl -s -m10 -D "$HDR" "localhost:$PORT/strategyPnl?frontend=own&opened=$OPENED")"
+if ! grep -qi '^x-frontend-own: 1' "$HDR"; then echo "WARNING: the web server predates ?frontend=own (needs a restart): FrontendStrategy still includes the mirrored copy trades"; fi
 if [ "$OPENED" = today ] && ! grep -qi '^x-opened-filter: today' "$HDR"; then echo "WARNING: the web server predates the ?opened filter (needs a restart): the tables below count ALL trades, not only today's"; fi
-DETAIL="$(curl -s -m20 "localhost:$PORT/strategyPnl?detail=1&opened=$OPENED")"
-CLOSED_ALL="$(curl -s -m10 "localhost:$PORT/strategyPnl?closed=1&opened=$OPENED")"
+DETAIL="$(curl -s -m20 "localhost:$PORT/strategyPnl?frontend=own&detail=1&opened=$OPENED")"
+CLOSED_ALL="$(curl -s -m10 "localhost:$PORT/strategyPnl?frontend=own&closed=1&opened=$OPENED")"
 ROOT="$(dirname "$(readlink -f "$0")")/.."
 LOG="$(dirname "$(readlink -f "$0")")/../logs/orchestrator-$(TZ=Asia/Kolkata date +%F).log"
 OPENED="$OPENED" TRADED="$TRADED" PORT="$PORT" BY_STRATEGY="$BY_STRATEGY" DETAIL="$DETAIL" CLOSED_ALL="$CLOSED_ALL" LOG="$LOG" ROOT="$ROOT" node -e '
@@ -404,7 +406,7 @@ const esc=n=>n.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
 // The server matches a trade by its own name (a listed user\u0027s email), so the emails go into the filter beside the strategy names.
 const emails=[...listed].map(esc);
 const matchQ="&match="+encodeURIComponent(everyStrategy?"^("+["[^@]+",...emails].join("|")+")$":"^("+[...[...enabledNames].map(esc),...emails].join("|")+")$");
-const byBroker=parse(require("child_process").execFileSync("curl",["-s","-m10","localhost:"+process.env.PORT+"/strategyPnl?by=broker&opened="+process.env.OPENED+matchQ]).toString());
+const byBroker=parse(require("child_process").execFileSync("curl",["-s","-m10","localhost:"+process.env.PORT+"/strategyPnl?frontend=own&by=broker&opened="+process.env.OPENED+matchQ]).toString());
 if(byBroker){for(let i=byBroker.length-1;i>=0;i--)if(byBroker[i].strategy==="paper"||byBroker[i].broker==="paper")byBroker.splice(i,1)} // paper is its own broker row on a server that predates the real-only route
 if(byBroker)snapUnreal(byBroker,r=>r.broker??r.strategy,tableDetail);
 // An empty array is a valid answer (no trades yet). A server that predates ?by=broker ignores it and returns BY STRATEGY rows (named by strategy,

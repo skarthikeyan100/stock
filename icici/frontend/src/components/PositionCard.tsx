@@ -19,7 +19,7 @@ export default function PositionCard({ trade, closed, demo }: { trade: Trade; cl
 
   const pnl = closed
     ? (trade.realizedPnL || 0)
-    : trade.lastTradePrice ? (trade.lastTradePrice - trade.price) * trade.quantity : 0;
+    : trade.lastTradePrice ? (trade.lastTradePrice - (trade.pnlPrice || trade.price)) * (trade.pnlQuantity ?? trade.quantity) : 0;
   const pnlColor = pnl >= 0 ? 'text-success' : 'text-danger';
   const rightLabel = optionRight(trade);
 
@@ -115,6 +115,7 @@ export default function PositionCard({ trade, closed, demo }: { trade: Trade; cl
             </h5>
             <small className="text-muted">
               Qty: {trade.quantity} &middot; Avg: &#8377;{trade.price?.toFixed(2)}
+              {!!trade.copyQuantity && <> &middot; Copy: {trade.copyQuantity} (not in P&amp;L)</>}
             </small>
           </Col>
 

@@ -13,6 +13,9 @@ import { PendingOrder, PendingOrderTracker } from './pendingOrderTracker';
 export interface PendingAntLimitOrder extends PendingOrder {
     instrumentId: string;
     product?: 'INTRADAY' | 'LONGTERM'; // see Trade.product
+    // Target / stop distance of a waited buy whose exits this process holds (no bracket on BFO): applied when the poll books the fill. Persisted.
+    targetPoints?: number;
+    stopLossPoints?: number;
     // In-memory only (not persisted to Mongo - a restart gets a fresh count, which is fine, it just re-runs the same give-up
     // check a bit later). Counts consecutive non-transient (order-not-found-in-history) poll failures.
     unverifiableCount?: number;
@@ -203,6 +206,7 @@ const tracker = new PendingOrderTracker<PendingAntLimitOrder, null, 'ant'>({
         exchange: row.exchange,
         action: row.action ?? 'Sell',
         product: row.product,
+        ...(row.stopLossPoints > 0 ? { targetPoints: row.targetPoints, stopLossPoints: row.stopLossPoints } : {}),
         ...(row.quiet ? { quiet: true } : {}),
     }),
 });

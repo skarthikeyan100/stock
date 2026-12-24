@@ -1,3 +1,4 @@
+import { loadCopyBook, ownStats } from '../util/copyTrades';
 import Log from '../util/Log';
 import express from 'express';
 import { Trade } from '../model/model';
@@ -407,12 +408,18 @@ router.get('/order/contract-quote', requireAuth, async function (req: express.Re
 // used by the monitor-strategies skill's "status" report. Optional ?match=<regex> filters on Trade.strategy, falling back to Trade.user (bare broker orders carry no strategy).
 // Optional ?by=broker groups the same rows by broker instead of by strategy (the row's `strategy` field then holds the broker name;
 // a trade with no broker field is a legacy kite row).
+// Optional ?frontend=own leaves the admin's mirrored copy trades out (util/copyTrades.ts).
 // Optional ?opened=today counts only trades OPENED today (IST day of Trade.entryTime), realized and unrealized alike: a trade bought on an
 // earlier day and sold today, or still open from an earlier day, is left out. A trade with no entryTime counts as opened today (see
 // util/openedToday.ts). Absent or ?opened=all keeps every trade (the route's own default, for other callers); the status script passes it.
 router.get('/strategyPnl', requireAdmin, async function (req: express.Request, res) {
     try {
-        const stats = await orderClient.stats();
+        let stats = await orderClient.stats();
+        // ?frontend=own (the status script): the FrontendStrategy admin's rows hold the admin's own trades only, not the mirrored copies.
+        if (req.query.frontend === 'own') {
+            stats = ownStats(stats, await loadCopyBook(Mongo.getInstance()?.db));
+            res.setHeader('X-Frontend-Own', '1');
+        }
         // Real trades only: the paper broker (in memory, nothing in Mongo) is reported only by the "status paper" check, so a paper trade
         // is left out here by ITS broker (a strategy that ran on kite earlier and is on paper now keeps its real trades and loses only the paper ones).
         const isPaper = (t: Trade) => String(t.broker || '') === 'paper';

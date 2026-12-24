@@ -15,8 +15,9 @@ type GoodMorningIndex = 'NIFTY' | 'SENSEX';
 // nothing. The decision is claimed in Mongo BEFORE any order, so a restart, a reset or a re-enable never trades a second time that day.
 // Config: snapshotTime, maxInvestment (rupees spent on EACH index), brokers (ant only), and a `nifty` / `sensex` sub-block each with target,
 // completeStop, minMovementPoints. An instance sees its own `index` and that sub-block's values at the top level. The order process sizes the
-// buy: the whole lots that fit in maxInvestment at the order price, as ANT bracket order(s) split at the freeze quantity. They are placed and
-// forgotten (not booked or watched by the platform). No max-profit limit applies (NO_MAX_PROFIT_TYPES).
+// buy: the whole lots that fit in maxInvestment at the order price, split at the freeze quantity. NIFTY: ANT bracket order(s), placed and
+// forgotten (not booked or watched by the platform). SENSEX (ANT has no bracket orders on BFO): plain INTRADAY order(s), booked, with target /
+// completeStop held by the order process's exit monitor. No max-profit limit applies (NO_MAX_PROFIT_TYPES).
 export default class GoodMorningStrategy extends Strategy {
     // Only keeps the ticks of the decision minute from re-entering while the Mongo claim is awaited; the once-a-day rule itself is in Mongo.
     private decidedDay = '';

@@ -1,11 +1,18 @@
 import Log from '../util/Log';
 import { NiftyQuote } from '../model/model';
+import OrderClient from '../processes/strategies/OrderClient';
+import { heldQuantity } from './openTrades';
+import { TRIP_FILL_WAIT_MS } from './maxProfitLock';
+import { ExitReason } from './legExit';
 import SimpleContinuousStrategy from './SimpleContinuousStrategy';
-import { SimpleLeg,HEDGE_MULTIPLIER } from './ContinuousHedgeBase';
+import { SimpleLeg,HEDGE_MULTIPLIER,opposite } from './ContinuousHedgeBase';
 
-// CombinedProfitSimpleContinuousStrategy (config keys: initialQuantity, maxInvestment, stop, cycleProfit (rupees), maxProfit): SimpleContinuousStrategy
+// CombinedProfitSimpleContinuousStrategy (config keys: initialQuantity, maxInvestment, stop, cycleProfit (rupees), maxProfit, target (points, optional)): SimpleContinuousStrategy
 // with these changes (2026-12-23, user's rules):
-//   1. No target: nothing rests. No completeStop, trailPoints or sellDrift either (whatever the config says): a leg is never sold on its own.
+//   1. No completeStop, trailPoints or sellDrift (whatever the config says). `target` (2026-12-24, user's rule; absent / 0 = none: nothing ever rests): a LONE
+//      UNHEDGED leg (the only open leg, no buy in flight, no hedge owed, not down `stop`) has a resting limit sell at entry + target, and rule 3 does not sell it.
+//      When it is down `stop` that sell is cancelled first; the hedge (2 x what is still held) is bought only once nothing rests and no sold quantity is
+//      still to be booked. A lone leg sold at its target ends the cycle (a new root is selected). With a hedged pair nothing rests.
 //   2. A leg down `stop` with no open opposite leg is hedged with 2 x its quantity (root 65 -> 130). Always one leg per side, so a cycle holds at most
 //      a CE and a PE.
 //   3. Root not losing: when the root ALONE is up `cycleProfit` rupees (price >= entry + cycleProfit / quantity) only the root is sold. The leg left open
@@ -20,7 +27,33 @@ export default class CombinedProfitSimpleContinuousStrategy extends SimpleContin
     name = 'CombinedProfitSimpleContinuousStrategy';
 
 
-    protected async placeSell(_leg: SimpleLeg): Promise<void> {}
+    // Since when a leg has held less at the order side than it records (a sell filled, its fill event not booked yet), and what it holds after that wait.
+    private soldWaitSince = new Map<string, number>();
+    private heldCap = new Map<string, number>();
+
+
+    // Header 1: the only leg a sell may rest for.
+    private sellsAtTarget(leg: SimpleLeg): boolean {
+        if (!(this.targetGap() > 0) || leg.status !== 'open' || this.openLegs().length !== 1) return false;
+        if (this.state.cycleClosing || leg.rootExit || this.buyInFlight()) return false;
+        if (leg.noFunds) return true; // its hedge is given up: nothing is owed
+        if (leg.hedgeDue || Number(leg.lastLtp) <= leg.entry - this.stopGap()) return false;
+        // A closed leg's queued buy of the opposite side is a hedge owed too.
+        return !Object.values(this.state.legs).some((l) => l.status === 'closed' && l.hedgeWaiting && !l.hedged && (l.hedgeSame ? l.right : opposite(l.right)) !== leg.right);
+    }
+
+
+    protected async placeSell(leg: SimpleLeg): Promise<void> {
+        if (this.sellsAtTarget(leg)) await super.placeSell(leg);
+    }
+
+
+    protected async placeShortfall(leg: SimpleLeg): Promise<void> {
+        if (this.sellsAtTarget(leg)) await super.placeShortfall(leg);
+    }
+
+
+    protected exitReason(_leg: SimpleLeg, _ltp: number): ExitReason | undefined { return undefined; }
 
     protected completeStop(): number { return 0; }
 
@@ -30,7 +63,10 @@ export default class CombinedProfitSimpleContinuousStrategy extends SimpleContin
 
     protected onePerSide(): boolean { return true; }
 
-    protected hedgeQuantity(leg: SimpleLeg): number { return leg.qty * HEDGE_MULTIPLIER; }
+    protected hedgeQuantity(leg: SimpleLeg): number {
+        if (!(this.targetGap() > 0) || leg.status !== 'open') return leg.qty * HEDGE_MULTIPLIER;
+        return Math.min(this.remaining(leg), this.heldCap.get(leg.id) ?? Infinity) * HEDGE_MULTIPLIER; // part of it may have sold at the target
+    }
 
 
     protected cycleProfitNow(): number {
@@ -59,9 +95,11 @@ export default class CombinedProfitSimpleContinuousStrategy extends SimpleContin
         const root = this.rootLeg();
         if (!this.state.cycleClosing && target > 0 && !root?.rootExit && !this.buyInFlight() && open.every((l) => this.ticks.has(l))) {
             const price = Number(root?.lastLtp);
+            // A lone unhedged leg ends at its resting target instead of rule 3.
+            const lone = this.targetGap() > 0 && open.length === 1 && !(root?.hedgeDue && !root.noFunds);
             if (root && price >= root.entry) {
                 const gain = (price - root.entry) * this.remaining(root);
-                if (gain >= target) {
+                if (!lone && gain >= target) {
                     root.rootExit = true; // synchronous, before any await
                     this.save();
                     Log.log(`${this.tag} root ${root.tsym} is up ${Math.round(gain)} >= ${target}: selling it alone`);
@@ -75,6 +113,11 @@ export default class CombinedProfitSimpleContinuousStrategy extends SimpleContin
         if (this.state.cycleClosing) { await this.sellCycle(); return; }
         if (root?.rootExit) { await this.exits.run(this.exitHost(), root, { label: 'CYCLE TARGET', detail: `root ${root.tsym}` }); return; }
         if (leg.hedgeDue && this.needsHedge(leg)) { await this.hedge(leg, 'root sold at a profit'); return; }
+        // A target sell left over in a pair (a second leg adopted by a reconcile, an unconfirmed placement): cancelled.
+        if (this.targetGap() > 0 && open.length > 1 && leg.status === 'open' && leg.sellQty > 0 && leg.sellPrice === this.targetOf(leg) && !this.busy.has(leg.id)) {
+            await this.cancelTargetSell(leg);
+            return;
+        }
         await super.legTick(leg, ltp);
     }
 
@@ -82,6 +125,8 @@ export default class CombinedProfitSimpleContinuousStrategy extends SimpleContin
     protected addLeg(...args: Parameters<SimpleContinuousStrategy['addLeg']>): SimpleLeg {
         const parent = args[5] ? this.state.legs[args[5]] : undefined;
         if (parent) parent.hedgeDue = false; // its hedge is bought
+        // A new root starts a new cycle: a lone leg sold at its target (also while disabled or down) leaves no profit behind in the next cycle's total.
+        if (args[3] === 'root' && this.targetGap() > 0) this.state.cycleBase = this.state.realizedPnl;
         return super.addLeg(...args);
     }
 
@@ -139,12 +184,69 @@ export default class CombinedProfitSimpleContinuousStrategy extends SimpleContin
 
     protected async runHedge(leg: SimpleLeg, reason: string, same: boolean): Promise<void> {
         if (this.state.cycleClosing) return;
+        // An open leg's target sell is cancelled before its hedge is bought, only when the parent would buy now (its own checks run again after the await).
+        if (this.targetGap() > 0 && leg.status === 'open') {
+            if (leg.hedged || this.busy.has(leg.id) || !this.enabled || this.isStopped()) return;
+            if (this.hedgePriceMet(leg) && !this.buysBlocked() && !this.sideBlocked(opposite(leg.right))) {
+                if (!(await this.cancelTargetSell(leg)) || this.state.cycleClosing) return;
+            }
+        }
         await super.runHedge(leg, reason, same);
     }
 
 
+    // Cancels the leg's resting sell. True = nothing rests, the leg is still open and no sold quantity of it is still to be booked: it may be hedged.
+    private async cancelTargetSell(leg: SimpleLeg): Promise<boolean> {
+        if (this.exits.awaiting(leg) || !this.brokerRetry.due(`cancel:${leg.id}`)) return false;
+        this.busy.add(leg.id); // no sell is placed and nothing else sells the leg meanwhile
+        try {
+            const res = await OrderClient.getInstance().cancelRestingLimitSells(this.userId, { tradingSymbol: leg.tsym, broker: this.brokerOrKite() });
+            if (res.cancelFailed) {
+                const f = this.brokerRetry.fail(this.brokerOrKite(), `cancel:${leg.id}`, res.error ?? 'cancel failed');
+                if (f.log) Log.log(`${this.tag} could not cancel the resting sell of ${leg.tsym} (failure ${f.n}), not hedged until it is, retrying with back-off`);
+                return false;
+            }
+            this.brokerRetry.forget(`cancel:${leg.id}`);
+            leg.sellQty = 0;
+            leg.sellShortfall = 0;
+            leg.resting = [];
+            this.save();
+            // Filled before or during the cancel with the fill event still on its way: the order side holds less than the leg records.
+            const held = await heldQuantity(this.userId, leg.token, leg.tsym);
+            if (leg.status !== 'open') return false;
+            if (held === undefined || held >= this.remaining(leg)) {
+                this.soldWaitSince.delete(leg.id);
+                this.heldCap.delete(leg.id);
+                return true;
+            }
+            const since = this.soldWaitSince.get(leg.id) ?? Date.now();
+            this.soldWaitSince.set(leg.id, since);
+            if (Date.now() - since <= TRIP_FILL_WAIT_MS) return false;
+            if (held === 0) {
+                this.busy.delete(leg.id);
+                await this.closeGone(leg, 'target sell (fill events never arrived)');
+                return false;
+            }
+            this.heldCap.set(leg.id, held);
+            Log.log(`${this.tag} ALERT: ${leg.tsym} holds ${held} of the ${this.remaining(leg)} recorded: hedged for what is held`);
+            return true;
+        } catch (e) {
+            const f = this.brokerRetry.fail(this.brokerOrKite(), `cancel:${leg.id}`, e);
+            if (f.log) Log.log(`${this.tag} cancel of the resting sell of ${leg.tsym} failed (failure ${f.n}), retrying with back-off:`, e);
+            return false;
+        } finally {
+            this.busy.delete(leg.id);
+        }
+    }
+
+
     protected async afterLegClosed(leg: SimpleLeg): Promise<void> {
-        if (!this.state.cycleClosing && !leg.rootExit) { await super.afterLegClosed(leg); return; }
+        if (!this.state.cycleClosing && !leg.rootExit) {
+            // Sold at its target while a held-back hedge was still noted on it: that hedge is off (the parent would buy the same side again).
+            if (this.targetGap() > 0 && leg.hedgeWaiting && leg.soldValue / leg.soldQty > leg.entry) { leg.hedgeWaiting = false; this.save(); }
+            await super.afterLegClosed(leg);
+            return;
+        }
         this.busy.delete(leg.id);
         await this.checkMaxProfit();
         if (this.isStopped()) return;

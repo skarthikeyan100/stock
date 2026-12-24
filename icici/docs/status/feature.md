@@ -144,7 +144,7 @@ Basis: `docs/guides/strategies.md`, `docs/architecture/Architecture.md`, `docs/a
 - Employee trading rules: buys only 10:00-15:00 IST (`settings.tradingWindow`), one trade per IST clock hour (`settings.maxTradesPerHour`), 5 trades a day (`levelRules.<level>.maxTradesPerDay`); exits are never blocked (`src/tradingHours.ts`, checked in `routes/trading.ts`). No profit split for employees
 - Employee create/delete (no role change), settings, profile, KYC verify flags, PAN/Aadhaar documents (GridFS), bank details, offer letter generated at creation
 - Beginner/Advanced levels from `settings.levelRules`; level table single source; public rules endpoint
-- Upgrade requests; capital-increase requests (successful-weeks rule); admin decisions
+- Upgrade requests; capital-increase requests (successful-weeks rule); admin decisions (backend only, no frontend screen)
 - Notifications (bell, mark read), approval popup
 - Account deletion by an admin (DPDP erasure with pseudonymised records); no self-delete
 - EOD (never to employees) and analyst emails (Gmail API, signed PDFs, test-recipient redirect); agreements v1.1
@@ -168,8 +168,8 @@ Basis: `docs/guides/strategies.md`, `docs/architecture/Architecture.md`, `docs/a
 - Daily contractor email (tool-run only); `check-contractor-bundle.js`
 
 ## 11. Frontend (React/Vite)
-- Pages: landing, employee sign-in (`/login`), owner login, join (invite), trading, profile, admin (employees with release-salaries, config, status, levels, trades tabs), owner console (participants, recommendations, pilot forecasts, fees, KYC changes, agreements tabs), contractor home/forecast/recommend/profile, privacy notice (`/privacy-policy`); `/rules`, `/levels`, `/demo`, `/terms-and-conditions` redirect to `/`
-- Components: order entry, position card, trade tables, date-range filter, level table/card/requests, NIFTY ticker, notification bell, theme toggle, FAQ, Flash settings
+- Pages: landing, employee sign-in (`/login`), owner login, join (invite), trading, profile, admin (employees with release-salaries, config, status, loss budget, trades tabs), owner console (participants, recommendations, pilot forecasts, fees, KYC changes, agreements tabs), contractor home/forecast/recommend/profile, privacy notice (`/privacy-policy`); `/rules`, `/levels`, `/demo`, `/terms-and-conditions` redirect to `/`
+- Components: order entry, position card, trade tables, date-range filter, level table/card, NIFTY ticker, notification bell, theme toggle, FAQ, Flash settings
 - Contexts: auth, trading, theme, demo; SSE hook; server-reachable check; market-hours util
 - Build/deploy: `npm run build`, `scripts/deploy-frontend.sh`
 

@@ -680,7 +680,7 @@ class ANT {
     // timeout) is ambiguous: the broker may well have accepted the order. It is tagged
     // `ambiguousPlacement` and must NOT be blindly retried by callers - verify against the
     // order/trade book first. This method itself never retries a placement.
-    private async submitOrder(label: string, body: any[]): Promise<{ orderNo: string }> {
+    private async submitOrder(label: string, body: any[], untracked = false): Promise<{ orderNo: string }> {
         Log.log(`[ANT] ${label} request:`, JSON.stringify(body));
         let resp;
         const headers = { ...this.authHeader(), 'Content-Type': 'application/json' }; // throws (not ambiguous) with no session
@@ -714,7 +714,7 @@ class ANT {
             throw markNotPlaced(new Error(`ANT ${label} failed: ${JSON.stringify(resp.data)}`)); // the broker replied without an order id: nothing was placed
         }
         brokerOrderAccepted('ant');
-        this.placedOrderIds.add(String(orderNo));
+        if (!untracked) this.placedOrderIds.add(String(orderNo));
         return { orderNo };
     }
 
@@ -790,6 +790,9 @@ class ANT {
         price?: number; // omitted => MARKET entry; any given price must be a finite positive LIMIT price
         targetPoints: number;
         stopLossPoints: number;
+        // Placed and forgotten: nothing of it is booked, so the id is not an "own order". Its exit legs get ids of the broker's own, so the books
+        // checks would count the entry buy without the sells (a realizedGap, or a manual sell attributed against it).
+        untracked?: boolean;
     }): Promise<{ orderNo: string }> {
         const body = [{
             exchange: params.exchange,
@@ -805,7 +808,7 @@ class ANT {
             targetLegPrice: params.targetPoints,
             slLegPrice: params.stopLossPoints,
         }];
-        return this.submitOrder('placeBracketOrder', body);
+        return this.submitOrder('placeBracketOrder', body, params.untracked);
     }
 
     // Same unverified-against-a-live-response caveat as placeBracketOrder

@@ -22,7 +22,8 @@ import { usesCalculatedStop } from '../../util/calculatedStop';
 import { BUY_FILL_WAIT } from '../../util/fillWait';
 import { BuyRequest, cancelOrderWithFillRecheck, OrderAlreadyFilledError, emptyExitTrade } from './BrokerExecutor';
 import { exchangeForTsym } from '../../util/underlyings';
-import { loadOrderOwners, recordOrderOwner } from './orderOwners';
+import { loadOrderOwners, recordOrderOwner, withOrderMark } from './orderOwners';
+import { COPY_GTTS } from '../../util/copyTrades';
 import { ownerSellCap } from './neverShortClass';
 import Mongo from '../../tools/mongo';
 import { lossBudgetStopPrice } from '../../levelLimits';
@@ -1567,7 +1568,10 @@ export async function bookFiredGtt(trade: TradeRow, gtt: any, readOrders: () => 
     const orderId = String(sellTrade.brokerOrderId);
     if (sellTrade.brokerOrderId) bookkeeping.markGttExit('kite', orderId, firedId);
     try {
-        await bookkeeping.recordFill(sellTrade);
+        // A GTT that held a mirrored copy alone (splitSell.ts): its fill is booked against the copy lots.
+        const copyGtt = await Mongo.getInstance()?.db?.collection(COPY_GTTS)?.findOne?.({ gttId: firedId }).catch(() => null);
+        if (copyGtt) await withOrderMark(sellTrade.user, { copyOf: 'gtt' }, () => bookkeeping.recordFill(sellTrade));
+        else await bookkeeping.recordFill(sellTrade);
     } catch (e) {
         trade.gttTriggerId = before.primary as any;
         trade.extraGttTriggerIds = before.extras;

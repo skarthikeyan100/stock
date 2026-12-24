@@ -9,6 +9,12 @@ import { getBrokerExecutor } from './brokerExecutors';
 import { squareOffAtPrice, noteSellRepriced } from './lockedSquareOff';
 import { antContractOf, priceBook } from './priceBook';
 import { LockDeps, LockOrder, NotCovered } from './lockProfits';
+import Log from '../../util/Log';
+import Mongo from '../../tools/mongo';
+import { loadCopyBook, ORDER_OWNERS } from '../../util/copyTrades';
+import { withOrderMark } from './orderOwners';
+import { gttIdsOf } from './kiteExecutor';
+import { sellOwnKeepingCopy } from './splitSell';
 
 // What lock profits (lockProfits.ts) reads and writes in the live order process.
 const POSITIONS_TIMEOUT_MS = 8000;
@@ -63,6 +69,16 @@ export function liveLockDeps(): LockDeps {
     return {
         rows: () => bookkeeping.trades,
         covers,
+        copies: () => loadCopyBook(Mongo.getInstance()?.db),
+        ownOnly: (user, fn) => withOrderMark(user, { ownOnly: true }, fn),
+        // For a resting sell that existed already; a new one is marked as it is recorded (ownOnly above).
+        markOwnOnly: (broker, orderId) => {
+            bookkeeping.keepGttsOn(broker, orderId);
+            Mongo.getInstance()?.db?.collection(ORDER_OWNERS).updateOne({ orderId, broker }, { $set: { ownOnly: true } })
+                .catch((e: any) => Log.log(`[order] ALERT: lockProfits: could not mark ${orderId} as a sell of own lots:`, e));
+        },
+        hasGtt: (row) => gttIdsOf(row).length > 0,
+        sellBesideCopy: sellOwnKeepingCopy,
         pendingOrders: (broker) => (TRACKERS[broker as keyof typeof TRACKERS]?.all() ?? []) as unknown as LockOrder[],
         executor: (user, broker) => getBrokerExecutor(user, broker),
         sellPrice: (row: Trade) => {

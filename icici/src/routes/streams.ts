@@ -1,6 +1,8 @@
 import Log from '../util/Log';
 import express from 'express';
 import { Trade } from '../model/model';
+import { isAdminEmail } from '../user';
+import { loadCopyBook, markCopies } from '../util/copyTrades';
 import { ObjectId } from 'mongodb';
 import Mongo from '../tools/mongo';
 import myEmitter from '../tools/emitter';
@@ -311,10 +313,15 @@ async function pushPositionSnapshot(res: express.Response, user: string, sharedS
         const stats = sharedStats ?? await orderClient.stats();
         const userActiveTrades = stats.trades.filter((t: Trade) => t.user === user);
         const userClosedTrades = stats.closedTrades.filter((t: Trade) => t.user === user);
-        const allUserTrades = [
+        let allUserTrades: any[] = [
             ...userActiveTrades.map((t: Trade) => ({ ...t, open: t.open !== false })),
             ...userClosedTrades.map((t: Trade) => ({ ...t, open: false })),
         ];
+        // The admin's page: P&L is of the admin's own trades; mirrored copies stay listed (they can be acted on) with their P&L left out.
+        if (isAdminEmail(user)) {
+            try { allUserTrades = markCopies(allUserTrades, await loadCopyBook(Mongo.getInstance()?.db)); }
+            catch (e) { Log.log('[frontend] positionstream: mirrored copies could not be told apart, P&L includes them:', e); }
+        }
         res.write(`data: ${JSON.stringify(allUserTrades)}\n\n`);
     } catch (e) {
         Log.log('[frontend] positionstream push failed:', e);

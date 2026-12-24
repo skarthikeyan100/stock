@@ -16,6 +16,8 @@ export interface NiftyQuote {
 export interface IndexPoint { t: number; ltp: number }
 
 export const CHART_HISTORY_MS = 10 * 60 * 1000;
+/** Coming back to the page fires several events at once (visibilitychange, focus, pageshow): one history load per this gap. */
+const RESUME_RELOAD_GAP_MS = 2000;
 
 /** Parses one /niftystream or /niftystream/sensex message into the index's quote (null when it carries no quote for that index). */
 export function parseIndexMessage(index: PageIndex, raw: string): NiftyQuote | null {
@@ -46,7 +48,8 @@ function addPoint(points: IndexPoint[], p: IndexPoint): IndexPoint[] {
 
 /**
  * The trading page's index quote and chart points from one stream: the server's last 10 min (GET /niftystream/history) on open, on an
- * index switch and on every reconnect (fills what was missed while the stream was down), then each live tick as a point per second.
+ * index switch, on every reconnect and when the page is looked at again (fills what was missed while the stream was down or the page
+ * was in the background), then each live tick as a point per second.
  * Live points are stamped with the server's clock (the history response's Date header gives the offset) so they line up with the history.
  */
 export function useIndexQuote(index: PageIndex): { quote: NiftyQuote | null; points: IndexPoint[] } {
@@ -57,16 +60,22 @@ export function useIndexQuote(index: PageIndex): { quote: NiftyQuote | null; poi
   const clockOffset = useRef(0); // server clock - this device's clock, ms
   const indexRef = useRef(index);
   indexRef.current = index;
+  const lastLoadAt = useRef(0);
+  const loadSeq = useRef(0);
+  const appliedSeq = useRef(0); // a slow older response never overwrites a newer one
 
   const loadHistory = useCallback(() => {
     const want = index;
-    fetch(`/niftystream/history?index=${want}`, { credentials: 'include' })
+    const seq = ++loadSeq.current;
+    lastLoadAt.current = Date.now();
+    fetch(`/niftystream/history?index=${want}`, { credentials: 'include', cache: 'no-store' })
       .then(async (res) => {
-        if (!res.ok) return;
+        if (!res.ok || seq < appliedSeq.current) return;
         const date = Date.parse(res.headers.get('Date') ?? '');
         if (Number.isFinite(date)) clockOffset.current = date - Date.now();
         const body = await res.json();
-        if (indexRef.current !== want || !Array.isArray(body?.points)) return;
+        if (seq < appliedSeq.current || indexRef.current !== want || !Array.isArray(body?.points)) return;
+        appliedSeq.current = seq;
         const history: IndexPoint[] = body.points.filter((p: any) => Number.isFinite(p?.t) && Number.isFinite(p?.ltp));
         setSeries((cur) => {
           // Live points newer than the history's last second are kept after it.
@@ -83,6 +92,23 @@ export function useIndexQuote(index: PageIndex): { quote: NiftyQuote | null; poi
     setSeries({ index, points: [] });
     loadHistory();
   }, [index, loadHistory]);
+
+  // A background page can miss ticks (or get them late, stamped with their arrival time) while the stream stays open, so no reconnect
+  // reloads the history: it is reloaded on coming back, and replaces every point up to its last second.
+  useEffect(() => {
+    const resume = () => {
+      if (document.visibilityState === 'hidden' || Date.now() - lastLoadAt.current < RESUME_RELOAD_GAP_MS) return;
+      loadHistory();
+    };
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('focus', resume);
+    window.addEventListener('pageshow', resume); // back/forward cache restore
+    return () => {
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('focus', resume);
+      window.removeEventListener('pageshow', resume);
+    };
+  }, [loadHistory]);
 
   // The server replays its last quote as the first message of every connection, even hours after the close: it updates the quote
   // but is no chart point (stamped now, it would push the whole history out of the window). The history already holds it.

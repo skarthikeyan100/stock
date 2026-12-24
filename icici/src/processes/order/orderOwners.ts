@@ -1,5 +1,6 @@
 import Log from '../../util/Log';
 import Mongo from '../../tools/mongo';
+import { AsyncLocalStorage } from 'async_hooks';
 import { orderKey, noteOrderId, ORDER_KEY_FIELD } from '../../util/orderKey';
 
 /**
@@ -27,11 +28,23 @@ export function ownerRowFor<T extends { broker?: unknown }>(rows: T[], broker: s
     return rows.find((r) => r.broker != null && String(r.broker) === broker) ?? rows.find((r) => r.broker == null || r.broker === '');
 }
 
+// Orders `user` places while `fn` runs are marked on their ledger row (util/copyTrades.ts): `copyOf` = the mirrored user (mirror.ts),
+// `ownOnly` = a sell of the user's own lots of a contract that also holds a copy (lock profits). The mark ends with `fn`, so a timer it
+// started marks nothing later.
+type Mark = { copyOf?: string; ownOnly?: boolean };
+const marking = new AsyncLocalStorage<{ user: string; mark: Mark; active: boolean }>();
+export async function withOrderMark<T>(user: string, mark: Mark, fn: () => Promise<T>): Promise<T> {
+    const ctx = { user, mark, active: true };
+    try { return await marking.run(ctx, fn); } finally { ctx.active = false; }
+}
+
 // `foreign` marks an order the platform did NOT place (a manual/broker-side sell booked against a user's lots): the ledger names the user whose
 // position it closed, but the order is not the platform's. platformSells() relies on it to book only the platform's own sells to a strategy.
 export function recordOrderOwner(orderId: string | undefined, user: string | undefined, broker: string, opts: { foreign?: boolean } = {}): void {
     if (!orderId || !user) return;
     const id = String(orderId);
+    const ctx = marking.getStore();
+    const mark: Mark = ctx?.active && ctx.user === user && !opts.foreign ? ctx.mark : {};
     noteOrderId(broker, id); // INFO line when another broker used this id string today
     const k = key(broker, id);
     if (cache.has(k) || writing.has(k)) return;
@@ -48,7 +61,7 @@ export function recordOrderOwner(orderId: string | undefined, user: string | und
         let row = await rowsOf();
         if (!row) {
             try {
-                await col.insertOne({ orderId: id, user, broker, [ORDER_KEY_FIELD]: k, at: new Date(), ...(opts.foreign ? { foreign: true } : {}) });
+                await col.insertOne({ orderId: id, user, broker, [ORDER_KEY_FIELD]: k, at: new Date(), ...mark, ...(opts.foreign ? { foreign: true } : {}) });
             } catch (e: any) {
                 if (e?.code !== 11000) throw e;
                 // Duplicate key: another writer got there first (same broker: it is the owner), or the pre-migration unique index on orderId alone still

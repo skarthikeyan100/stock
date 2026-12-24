@@ -3,6 +3,8 @@ import { Trade } from '../../model/model';
 import { normalizeBrokerName } from '../../util/brokerName';
 import { exchangeForTsym } from '../../util/underlyings';
 import { isRealUser } from '../../util/realUser';
+import { ADMIN_EMAILS } from '../../util/adminEmails';
+import type { CopyBook } from '../../util/copyTrades';
 import { runUrgentOrderWrites, isRateLimited } from '../../util/brokerOrderQueue';
 import { sleep } from '../../util/sleep';
 import { BrokerExecutor, OrderAlreadyFilledError, OptionExchange } from './BrokerExecutor';
@@ -10,7 +12,7 @@ import { squareOffLimitChunked } from './chunkedOrder';
 import { isLockedBroker } from './lockedOrders';
 
 // Lock-profits (POST /order/lock-profits and the combinedMaxProfit monitor): sells every open long of a COVERED owner (every strategy, and
-// the frontend users listed on the FrontendStrategy block; util/frontendUsers.ts) with a LIMIT sell at the LOCKED PRICE: the live tick price
+// the admin listed on the FrontendStrategy block, its own trades only and never a mirrored copy; util/frontendUsers.ts, util/copyTrades.ts) with a LIMIT sell at the LOCKED PRICE: the live tick price
 // (priceBook.ts) at the moment of the lock, rounded up to the tick. The sell is never moved lower, so it cannot fill below what was locked; it
 // is fine for it not to fill (user's rule 2026-11-30). Sells go out under the position's OWNING user, so each fill books through the normal
 // recordFill -> onFill -> strategy.updateTrade path.
@@ -36,6 +38,15 @@ export interface NotCovered { broker: string; tsym: string; quantity: number }
 
 export interface LockDeps {
     timings?: typeof LOCK_TIMINGS;
+    /** Reads which orders are the admin's mirrored copies; called once before anything is sold. Absent: there are none. */
+    copies?(): Promise<CopyBook>;
+    /** Runs the sells of a contract that also holds a copy, so their fills are booked against the own lots. */
+    ownOnly?<T>(user: string, fn: () => Promise<T>): Promise<T>;
+    markOwnOnly?(broker: string, orderId: string): void;
+    /** True when the position's exit is a broker GTT that covers it as a whole. */
+    hasGtt?(row: Trade): boolean;
+    /** Sells `quantity` own lots of a position under a GTT that also holds `copyQty` of mirrored copy, which keeps a GTT of its own. */
+    sellBesideCopy?(user: string, row: Trade, price: number, quantity: number, copyQty: number): Promise<{ orderIds: string[]; placedQuantity: number; error?: string }>;
     /** The open position rows (the live array of the order process's books: a booked fill shrinks them). */
     rows(): Trade[];
     /** Whose positions and resting buys the lock takes. */
@@ -93,6 +104,11 @@ export async function runLockProfits(deps: LockDeps, brokerArg?: string): Promis
 async function lockOnce(deps: LockDeps, brokerArg?: string): Promise<LockProfitsResult> {
     const timings = deps.timings ?? LOCK_TIMINGS;
     const requested = brokerArg ? [normalizeBrokerName(brokerArg)] : undefined;
+    // The admin's mirrored copies are never sold or cancelled (util/copyTrades.ts). If they cannot be read, the admin is left alone entirely.
+    let book: CopyBook | undefined;
+    let bookError: string | undefined;
+    try { book = await deps.copies?.(); }
+    catch (e) { bookError = `mirrored copy trades could not be told apart: ${message(e)}`; Log.log(`[order] ALERT: lockProfits: ${bookError} - the admin's positions are not sold`); }
     const open = () => deps.rows().filter((t) => t.quantity > 0 && deps.covers(t.user));
     const SUPPORTED = ['kite', 'ant', 'breeze', 'prism', 'paper'];
     for (const b of requested ?? []) if (!SUPPORTED.includes(b)) throw new Error(`lockProfits: unsupported broker '${b}'`);
@@ -100,6 +116,7 @@ async function lockOnce(deps: LockDeps, brokerArg?: string): Promise<LockProfits
         ...open().map(brokerOf),
         ...SUPPORTED.filter((b) => deps.pendingOrders(b).some((o) => o.action === 'Buy' && deps.covers(o.userId))),
     ]));
+    const unknownOwner = (user: string) => bookError !== undefined && ADMIN_EMAILS.includes(user.toLowerCase());
     const result: LockProfitsResult = { brokers, positions: [], cancelledBuys: [], totalLockedPnl: 0, notCovered: [], notCoveredErrors: [] };
 
     const groups = new Map<string, Trade[]>();
@@ -121,7 +138,7 @@ async function lockOnce(deps: LockDeps, brokerArg?: string): Promise<LockProfits
         const work: Promise<unknown>[] = [];
         // Resting buys of covered owners (a refill that fills after the lock reopens exposure), sent beside the sells, not ahead of them.
         for (const b of brokers) {
-            for (const order of deps.pendingOrders(b).filter((o) => o.action === 'Buy' && deps.covers(o.userId))) {
+            for (const order of deps.pendingOrders(b).filter((o) => o.action === 'Buy' && deps.covers(o.userId) && !unknownOwner(o.userId) && !book?.isCopyOrder(b, o.orderId))) {
                 const entry: LockProfitsResult['cancelledBuys'][number] = { broker: b, user: order.userId, tsym: order.tradingSymbol, orderId: order.orderId };
                 result.cancelledBuys.push(entry);
                 work.push(bounded(timings, (async () => deps.executor(order.userId, b).cancelOrder(order.orderId, order.exchange))())
@@ -131,7 +148,18 @@ async function lockOnce(deps: LockDeps, brokerArg?: string): Promise<LockProfits
         }
         for (const [key, rows] of groups) {
             const [user, broker, tsym] = key.split('|');
-            work.push(lockPosition(deps, timings, inTurn, { user, broker, tsym, rows }, result));
+            const copy = book?.contract(user, broker, tsym);
+            const copyQty = copy?.copyQty ?? 0;
+            const held = rows.reduce((s, t) => s + t.quantity, 0);
+            if (!unknownOwner(user) && held <= copyQty) continue; // all of it is a mirrored copy: not ours to lock, its own exits stay
+            if (unknownOwner(user)) {
+                result.positions.push({ user, broker, tsym, quantity: held, entryAvg: rows[0].price, limitPrice: null, filledQuantity: 0, restingQuantity: 0, lockedPnl: null, orderIds: [], status: 'failed', note: bookError });
+                continue;
+            }
+            const position = { user, broker, tsym, rows, copyQty, ownPrice: copy?.ownPrice };
+            const isCopySell = (orderId: string) => !!book?.isCopyOrder(broker, orderId);
+            const lock = () => lockPosition(deps, timings, inTurn, position, isCopySell, result);
+            work.push(copyQty > 0 && deps.ownOnly ? deps.ownOnly(user, lock) : lock());
         }
         await Promise.all(work);
     });
@@ -161,21 +189,23 @@ async function bounded(timings: typeof LOCK_TIMINGS, p: Promise<unknown>): Promi
     finally { if (timer) clearTimeout(timer); p.catch(() => undefined); }
 }
 
-interface Position { user: string; broker: string; tsym: string; rows: Trade[] }
+// copyQty: the part of the position that is a mirrored copy, never sold.
+interface Position { user: string; broker: string; tsym: string; rows: Trade[]; copyQty: number; ownPrice?: number }
 
-async function lockPosition(deps: LockDeps, timings: typeof LOCK_TIMINGS, inTurn: <T>(key: string, fn: () => Promise<T>) => Promise<T>, p: Position, result: LockProfitsResult): Promise<void> {
-    const { user, broker, tsym, rows } = p;
-    const quantity = rows.reduce((s, t) => s + t.quantity, 0);
-    const entryAvg = rows.reduce((s, t) => s + t.price * t.quantity, 0) / quantity;
+async function lockPosition(deps: LockDeps, timings: typeof LOCK_TIMINGS, inTurn: <T>(key: string, fn: () => Promise<T>) => Promise<T>, p: Position, isCopySell: (orderId: string) => boolean, result: LockProfitsResult): Promise<void> {
+    const { user, broker, tsym, rows, copyQty } = p;
+    const held = rows.reduce((s, t) => s + t.quantity, 0);
+    const quantity = held - copyQty;
+    const entryAvg = copyQty > 0 && p.ownPrice ? p.ownPrice : rows.reduce((s, t) => s + t.price * t.quantity, 0) / held;
     const entry: LockProfitsEntry = { user, broker, tsym, quantity, entryAvg, limitPrice: null, filledQuantity: 0, restingQuantity: 0, lockedPnl: null, orderIds: [], status: 'failed' };
     result.positions.push(entry);
-    const openQuantity = () => deps.rows().filter((t) => t.user === user && brokerOf(t) === broker && t.tsym === tsym && t.quantity > 0).reduce((s, t) => s + t.quantity, 0);
+    const openQuantity = () => Math.max(0, deps.rows().filter((t) => t.user === user && brokerOf(t) === broker && t.tsym === tsym && t.quantity > 0).reduce((s, t) => s + t.quantity, 0) - copyQty);
     let note: string | undefined;
     let ex: LockExecutor | undefined;
     type Resting = { orderId: string; quantity: number; exchange: OptionExchange; price?: number; lockPrice?: number };
-    const sells = () => (ex ? ex.findPendingOrders(user, tsym).filter((o) => o.action === 'Sell') as Resting[] : []);
+    const sells = () => (ex ? ex.findPendingOrders(user, tsym).filter((o) => o.action === 'Sell' && !isCopySell((o as Resting).orderId)) as Resting[] : []);
     let locked: number | undefined; // the locked price: set once, never moved
-    const lockedOrder = (orderId: string) => { if (!entry.orderIds.includes(orderId)) entry.orderIds.push(orderId); deps.markLocked(broker, orderId, locked!); };
+    const lockedOrder = (orderId: string) => { if (!entry.orderIds.includes(orderId)) entry.orderIds.push(orderId); deps.markLocked(broker, orderId, locked!); if (copyQty > 0) deps.markOwnOnly?.(broker, orderId); };
 
     // Brings a resting sell to the locked price.
     const toLockedPrice = async (o: Resting): Promise<void> => {
@@ -208,9 +238,14 @@ async function lockPosition(deps: LockDeps, timings: typeof LOCK_TIMINGS, inTurn
             const row = rows.find((t) => t.quantity > 0) ?? rows[0];
             // A user's position goes through their own sell path (GTT, exit monitor, ANT product), which cancels whatever rests first, so it
             // is asked for the whole open quantity.
+            // (That path would also cancel a resting sell of a mirrored copy: then nothing more is placed.)
             const userPath = isRealUser(user) && isLockedBroker(broker);
-            const wanted = userPath ? openQuantity() : unrested;
-            const placed: { orderIds: string[]; placedQuantity: number; error?: string } = userPath
+            if (userPath && ex!.findPendingOrders(user, tsym).some((o) => o.action === 'Sell' && isCopySell((o as Resting).orderId))) { note = 'a sell of the mirrored copy is resting - tried again on the next lock'; return; }
+            const wanted = userPath && !(copyQty > 0 && deps.hasGtt?.(row)) ? openQuantity() : unrested;
+            const underGtt = copyQty > 0 && broker === 'kite' && !!deps.sellBesideCopy && !!deps.hasGtt?.(row);
+            const placed: { orderIds: string[]; placedQuantity: number; error?: string } = underGtt
+                ? await deps.sellBesideCopy!(user, row, locked!, unrested, copyQty)
+                : userPath
                 ? await deps.placeUserSell(user, row, locked!, wanted)
                 : await squareOffLimitChunked(ex!, user, tsym, String(row.token), wanted, exchangeForTsym(tsym), locked!);
             for (const id of placed.orderIds) lockedOrder(id);

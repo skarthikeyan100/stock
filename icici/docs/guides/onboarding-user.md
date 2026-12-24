@@ -9,7 +9,7 @@ Status as of 2026-11-30. Individual traders are now **employees**: Admin creates
 | Daily loss limit (% of allocated capital) | 25% | 25% | PLACEHOLDER: today's global value copied to both levels. Real figures to be decided. |
 | Weekly loss limit (% of allocated capital) | 50% | 50% | PLACEHOLDER: same as above. |
 
-- A user's level is `proficiencyLevel` on the user document (`beginner` by default, `advanced`). An employee requests Advanced from the profile page; an admin approves (Admin > Level Requests).
+- A user's level is `proficiencyLevel` on the user document (`beginner` by default, `advanced`). The frontend has no screen for requesting or approving Advanced; an admin can set it with "Make Advanced" on the Admin users list.
 - Missing fields fall back to global `settings.maxDailyDrawdownPercent` / `maxWeeklyDrawdownPercent`.
 
 ## 2. Where these numbers appear

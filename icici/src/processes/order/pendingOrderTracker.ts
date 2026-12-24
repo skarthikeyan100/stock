@@ -2,6 +2,8 @@ import Log from '../../util/Log';
 import { recordOrderOwner } from './orderOwners';
 import { Trade } from '../../model/model';
 import bookkeeping from './bookkeeping';
+import * as exitMonitor from './exitMonitor';
+import { roundToTick } from '../../util/tick';
 import { OptionExchange } from './BrokerExecutor';
 import Mongo from '../../tools/mongo';
 import { BUY_FILL_WAIT } from '../../util/fillWait';
@@ -341,9 +343,18 @@ export class PendingOrderTracker<T extends PendingOrder, Snapshot, B extends Tra
             const product = (order as { product?: Trade['product'] }).product; // ANT only
             if (product) trade.product = product;
             trade.brokerOrderId = orderId;
+            // A buy that carries its exits (ANT, no bracket on BFO): set them from this fill, as the executor's own booking does.
+            const lv = order as { targetPoints?: number; stopLossPoints?: number };
+            const exits = order.action === 'Buy' && price > 0 && Number(lv.targetPoints) > 0 && Number(lv.stopLossPoints) > 0;
+            if (exits) {
+                trade.targetPoints = lv.targetPoints!;
+                trade.targetPrice = roundToTick(price + lv.targetPoints!);
+                trade.stopLossPrice = roundToTick(price - lv.stopLossPoints!);
+            }
             // Deliberately not time-bounded: an abandoned recordFill keeps running with its fill id claimed, so a retry would see it as
         // booked and untrack the order even if the original then failed. A stuck recordFill is the bookkeeping layer's to bound.
         await bookkeeping.recordFill(trade);
+            if (exits) exitMonitor.watchAggregate(order.userId, order.tradingSymbol, this.adapter.tokenOf(order), order.exchange as 'NFO' | 'BFO', broker);
             Log.log(`[order] Pending ${label} limit order filled: ${order.tradingSymbol} (${order.userId}) ${order.action} qty=${qty} at ${trade.price}`);
         };
         if (status === 'COMPLETE' && this.adapter.resolveFill) {

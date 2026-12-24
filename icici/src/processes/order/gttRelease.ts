@@ -27,7 +27,9 @@ export const USER_EXITS_COLLECTION = 'userExitSells';
 export const userExitsCol = () => Mongo.getInstance()?.db?.collection(USER_EXITS_COLLECTION);
 export const today = () => new Date().toLocaleDateString('en-CA');
 
-export interface ExitRow { userId: string; broker: 'kite' | 'ant' | 'breeze'; tsym: string; token: string; day: string; hadGtt: boolean; orders: { orderId: string; quantity: number; price: number }[]; attempts?: number }
+export interface ExitRow { userId: string; broker: 'kite' | 'ant' | 'breeze'; tsym: string; token: string; day: string; hadGtt: boolean; orders: { orderId: string; quantity: number; price: number }[]; attempts?: number;
+    /** Only the own lots were sold, beside a mirrored copy under its own GTT (splitSell.ts): what the sell leaves open is covered again. */
+    split?: boolean }
 
 const refuse = (message: string): Error => markNotPlaced(new Error(message));
 

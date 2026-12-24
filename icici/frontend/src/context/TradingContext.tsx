@@ -27,6 +27,11 @@ export interface Trade {
   pendingStopLossPoints?: number;
   // Which broker holds this position (an account trading on several brokers has one row per broker for the same contract).
   broker?: string;
+  // Admin only: this many of `quantity` are mirrored copies of other users' trades, left out of every P&L figure. An open position's P&L is
+  // on pnlQuantity bought at pnlPrice (the own lots); a closed row's realizedPnL is already the own part.
+  copyQuantity?: number;
+  pnlQuantity?: number;
+  pnlPrice?: number;
   // The buy orders already counted in this open position: their "Pending" card is dropped.
   buyOrderIds?: string[];
 }
@@ -98,7 +103,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
 
   const openPnL = shownTrades.reduce((sum, trade) => {
     if (trade.lastTradePrice && trade.price) {
-      return sum + (trade.lastTradePrice - trade.price) * trade.quantity;
+      return sum + (trade.lastTradePrice - (trade.pnlPrice || trade.price)) * (trade.pnlQuantity ?? trade.quantity);
     }
     return sum;
   }, 0);

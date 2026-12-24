@@ -8,7 +8,7 @@ import { NonFiniteAlert } from '../../strategy/finiteGuard';
 import { disableAllAndLockProfits } from '../lockAllProfits';
 import OrderClient from './OrderClient';
 import { restingByContract } from './restingMarks';
-import { combinedPnl, countedOpen, leftUnlocked } from './combinedMaxProfit';
+import { combinedPnl, countedOpen, countedStats, leftUnlocked } from './combinedMaxProfit';
 
 // settings.combinedMaxLoss (rupees, optional, absent = off): the mirror of settings.combinedMaxProfit. When the COMBINED day P&L of every strategy on every
 // real broker (the same sum as combinedMaxProfit.ts combinedPnl) reaches -combinedMaxLoss, the lock-profits action runs once: every strategy is disabled in
@@ -45,12 +45,12 @@ export async function checkCombinedMaxLoss(orderClient: OrderClient): Promise<vo
     try {
         const latch = await readLatch();
         if (!latch) {
-            const stats = await orderClient.stats();
+            const stats = await countedStats(orderClient);
             let total = await combinedPnl(stats);
             // About to trip: judged again with the quantity covered by a resting sell valued at no more than its price (as combinedMaxProfit).
             if (Number.isFinite(total) && total <= -cap) {
                 const resting = await restingByContract(countedOpen(stats, frontendUsers(configService.getConfig().strategies)));
-                total = await combinedPnl(await orderClient.stats(), resting);
+                total = await combinedPnl(await countedStats(orderClient), resting);
             }
             if (!Number.isFinite(total)) { nonFiniteAlert.report('combinedLoss:total', `[CombinedMaxLoss] total is ${String(total)} - NOT tripping`); return; }
             if (!(total <= -cap)) return;
