@@ -94,3 +94,7 @@ data/login-state/
 
 # ResultsGapStrategy: daily input and state (scripts/results-gap-prep.py)
 data/results-gap/
+data/server.out
+pm2-icici.sh
+problems.txt
+__pycache__/
