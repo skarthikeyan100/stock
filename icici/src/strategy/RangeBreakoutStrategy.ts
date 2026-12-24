@@ -7,7 +7,8 @@ import { localDayKey } from './dayKey';
 import { exitRulesFrom, ExitRules } from './exitRules';
 
 // Trades a break of the rolling Nifty range: the high / low of the last `rangeMinutes` completed minutes. A tick above the high buys the ATM CE,
-// below the low the ATM PE (current expiry); inside the range (high and low included) nothing happens.
+// below the low the ATM PE (current expiry); inside the range (high and low included) nothing happens, and
+// nothing is bought unless the range is wider than `rangeWidth` Nifty points (absent = no filter).
 //
 // The range is collected from the first tick from 09:15 (or from when the block is enabled), so the first possible trade is `rangeMinutes` later.
 // One position at a time: once it is sold, the next tick outside the range of the minutes before that moment buys again, up to `maxNumberOfTrades`
@@ -17,7 +18,7 @@ import { exitRulesFrom, ExitRules } from './exitRules';
 //
 // Exit: the block's `target` / `stop` (points or "N%" of the fill; settings.completeStop is not read); EOD close. No max-profit limit
 // (NO_MAX_PROFIT_TYPES): settings.combinedMaxProfit still counts it.
-// Config: rangeMinutes, maxInvestment (per broker), target, stop, maxNumberOfTrades, brokers.
+// Config: rangeMinutes, maxInvestment (per broker), target, stop, maxNumberOfTrades, rangeWidth, brokers.
 const MARKET_OPEN_MINUTE = 9 * 60 + 15;
 const LAST_ENTRY_MINUTE = 15 * 60;
 
@@ -91,6 +92,7 @@ export default class RangeBreakoutStrategy extends CandleEntryStrategy {
         if (done.length === 0) return;
         const high = Math.max(...done.map((b) => b.high));
         const low = Math.min(...done.map((b) => b.low));
+        if (cfg.rangeWidth !== undefined && !(high - low > Number(cfg.rangeWidth))) return; // too narrow: keep watching as the range rolls
         const right = ltp > high ? 'CE' : ltp < low ? 'PE' : null;
         if (!right) return;
 

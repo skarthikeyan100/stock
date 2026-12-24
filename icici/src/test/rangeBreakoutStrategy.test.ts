@@ -167,6 +167,15 @@ const buys = () => calls.filter((c) => c.fn === 'placeLimitBuyBare');
     }
     assert(buys().length === 2, `limit of 2: two trades (got ${buys().length})`);
 
+    console.log('  rangeWidth');
+    for (const [id, high, traded] of [['RB-narrow', 22034, 0], ['RB-exact', 22035, 0], ['RB-wide', 22036, 1]] as [string, number, number][]) {
+        s = make(id, { rangeWidth: 35 });
+        calls = [];
+        await watch(s, '09:15', '09:45', 22000, high);
+        await tick(s, '09:45', 22100);
+        assert(buys().length === traded, `range ${high - 22000} wide with rangeWidth 35: ${traded ? 'traded' : 'no trade'}`);
+    }
+
     console.log('  stop and target');
     s = make('RB-stop');
     assert(s.exitFor(100).stop === 80 && s.exitFor(100).target === 120, 'stop 20 points under the fill, target 20 above it');
@@ -176,8 +185,10 @@ const buys = () => calls.filter((c) => c.fn === 'placeLimitBuyBare');
     assert(validateConfigFile({ settings: {}, strategies: [block('RB-cfg', { rangeMinutes: 0 })] }).length === 1, 'rangeMinutes must be positive');
     assert(validateConfigFile({ settings: {}, strategies: [block('RB-cfg', { maxNumberOfTrades: 1 })] }).length === 0, 'maxNumberOfTrades 1 is valid');
     for (const bad of [0, 1.5, '1']) assert(validateConfigFile({ settings: {}, strategies: [block('RB-cfg', { maxNumberOfTrades: bad })] }).length === 1, `maxNumberOfTrades ${JSON.stringify(bad)} is refused`);
+    assert(validateConfigFile({ settings: {}, strategies: [block('RB-cfg', { rangeWidth: 35 })] }).length === 0, 'rangeWidth 35 is valid');
+    for (const bad of [-1, '35']) assert(validateConfigFile({ settings: {}, strategies: [block('RB-cfg', { rangeWidth: bad })] }).length === 1, `rangeWidth ${JSON.stringify(bad)} is refused`);
     assert(NO_MAX_PROFIT_TYPES.has('RangeBreakoutStrategy'), 'no max-profit limit: neither settings.maxProfit nor a block value locks before the target');
 
-    for (const id of ['RB-up', 'RB-ce', 'RB-unfilled', 'RB-pe', 'RB-roll', 'RB-gap', 'RB-late', 'RB-stop', 'RB-max', 'RB-two']) fs.rmSync(stateFile(id), { force: true });
+    for (const id of ['RB-up', 'RB-ce', 'RB-unfilled', 'RB-pe', 'RB-roll', 'RB-gap', 'RB-late', 'RB-stop', 'RB-max', 'RB-two', 'RB-narrow', 'RB-exact', 'RB-wide']) fs.rmSync(stateFile(id), { force: true });
     process.exit(process.exitCode ?? 0);
 })();

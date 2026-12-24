@@ -479,6 +479,7 @@ strategies:
     userId: RangeBreakout-NIFTY
     rangeMinutes: 30
     maxNumberOfTrades: 1
+    rangeWidth: 35
     stop: 20
     target: 20
     maxInvestment: 100000

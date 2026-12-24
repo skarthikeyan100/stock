@@ -860,7 +860,7 @@ Backtest: `src/tools/ExpiryRocBacktest.ts` (`MOCK_BROKER=true node dist/tools/Ex
 
 ### RangeBreakoutStrategy (`RangeBreakoutStrategy.ts`, on `CandleEntryStrategy` -> `LimitEntryStrategy`) — config: `enabled: false`, multi-broker
 
-Trades a break of the rolling Nifty range: the high / low of the last `rangeMinutes` (30) completed minutes. A tick above the high buys the ATM CE, below the low the ATM PE, current expiry; inside the range (high and low included) nothing happens.
+Trades a break of the rolling Nifty range: the high / low of the last `rangeMinutes` (30) completed minutes. A tick above the high buys the ATM CE, below the low the ATM PE, current expiry; inside the range (high and low included) nothing happens. A trade happens only if the range is wider than `rangeWidth` (35) Nifty points; absent = no filter.
 
 - The range is collected from the first tick from 09:15 (or from when the block is enabled), so the first possible trade is 30 minutes later. It is in memory only: a restart or a hole of 2 or more minutes in the ticks starts the collection again. No entry from 15:00.
 - One position at a time, at most `maxNumberOfTrades` (1) a day; absent = no limit. Below the limit, once it is sold the next break of the last 30 minutes buys again. An entry cancelled unfilled is followed the same way and is not counted; a refused or unknown one ends the day.
