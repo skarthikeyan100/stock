@@ -114,7 +114,7 @@ strategies:
     maxHoldTimeMinutes: 60
     logEnabled: true
   - type: GoodMorningStrategy
-    enabled: false
+    enabled: true
     brokers:
       - ant
     logEnabled: true
@@ -550,7 +550,7 @@ strategies:
     brokers:
       - paper
   - type: SimpleContinuousStrategy
-    enabled: false
+    enabled: true
     startTime: '10:00'
     trailPoints: 6
     entryUsesPcr: false
@@ -614,7 +614,7 @@ strategies:
     completeStop: 60
     maxHedgeQuantity: 7020
   - type: CombinedProfitSimpleContinuousStrategy
-    enabled: false
+    enabled: true
     startTime: '10:00'
     entryUsesPcr: false
     brokers:
@@ -676,7 +676,7 @@ strategies:
     hedgeReduceSurplusRatio: 0.25
     maxHedgeQuantity: 7020
   - type: ScaledHedgedStrategy
-    enabled: false
+    enabled: true
     startTime: '10:10'
     entryUsesPcr: false
     brokers:
