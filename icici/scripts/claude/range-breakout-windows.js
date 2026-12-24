@@ -1,6 +1,6 @@
 // Backtest-only: RangeBreakoutStrategy with a FIXED half-hour range (10:00, 11:00, 12:00) and one trade: the first breakout after the window, up to 15:00.
 // Target / stop and size from the config.yml block; the live strategy is untouched. Last column: the live rolling rule.
-// Run: RB_JS=range-breakout-windows.js scripts/claude/range-breakout-backtest.sh [out.html]
+// RB_TARGET=<points> overrides the target. Run: RB_JS=range-breakout-windows.js scripts/claude/range-breakout-backtest.sh [out.html]
 const fs = require('fs'), path = require('path');
 const dist = (m) => require(path.resolve('dist', m));
 const [baseDir, OUT] = process.argv.slice(2);
@@ -17,6 +17,9 @@ const VARIANTS = [
     { id: 'w12', name: '12:00-12:30', o: { windowStart: 720 } },
     { id: 'live', name: 'Live rule (rolling 30 min)', o: {} },
 ];
+
+const TARGET = Number(process.env.RB_TARGET) || 0; // overrides the block's target for every column
+if (TARGET) for (const v of VARIANTS) v.o.target = TARGET;
 
 class Variant extends Base {
     async onNiftyTick(quote) {
@@ -83,7 +86,7 @@ async function main() {
     const details = stats.map((s) => `<details><summary>${s.v.name}</summary>${table(['Day', 'Contract', 'Buy time', 'Buy', 'Sell time', 'Sell', 'Qty', 'P&L', 'Exit'], results[s.i].flatMap((r) => r.trades.map((t) => `<tr><td>${r.day}</td><td>${t.tsym}</td><td>${ist(t.entryAt)}</td><td>${t.entry.toFixed(2)}</td><td>${ist(t.exitAt)}</td><td>${t.exit.toFixed(2)}</td><td>${t.qty}</td>${rs(t.pnl)}<td>${t.why}</td></tr>`)))}</details>`);
     fs.writeFileSync(OUT, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>RangeBreakout windows</title><style>
 body{font:14px system-ui,sans-serif;margin:24px;color:#1a1a1a}table{border-collapse:collapse;margin:8px 0 20px}th,td{border:1px solid #ccc;padding:4px 8px;text-align:right}th{background:#f2f2f2}td:first-child,th:first-child{text-align:left}.p{color:#0a7a2f}.n{color:#b3261e}.w{overflow-x:auto}summary{cursor:pointer;margin:8px 0;font-weight:600}</style></head><body>
-<h1>RangeBreakout: fixed range windows, one trade a day</h1><p>Range from the half hour shown; the one trade is the first breakout after it, up to 15:00. Target 20, stop 20. Gross rupees: <b>no brokerage, taxes or slippage</b>.</p>
+<h1>RangeBreakout: fixed range windows, one trade a day</h1><p>Range from the half hour shown; the one trade is the first breakout after it, up to 15:00. Target ${TARGET || 20}, stop 20. Gross rupees: <b>no brokerage, taxes or slippage</b>.</p>
 <h2>Summary</h2>${table(['Window', 'Profitable days', 'Losing days', 'No trade', 'Missing data'], summary)}
 <h2>By day (P&L)</h2>${table(['Day', 'Data ends', ...stats.map((s) => s.v.name)], dayRows)}<h2>Trades</h2>${details.join('')}</body></html>`);
     console.log('wrote ' + OUT);
