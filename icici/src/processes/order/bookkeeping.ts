@@ -2341,6 +2341,13 @@ class OrderBookkeeping {
         const db = Mongo.getInstance()?.db;
         if (!db) return null;
         try {
+            // A fill leaves the in-memory position before its raw doc insert lands, and a strategy asks right after that fill (live 2026-12-24
+            // 13:46:15: the 325 part of a 2080 lock sell was not found and the leg was closed as an outside close): let the in-flight inserts settle (bounded).
+            if (this.pendingFillInserts.size > 0) {
+                let timer: NodeJS.Timeout | undefined;
+                await Promise.race([Promise.all([...this.pendingFillInserts.values()]).catch(() => undefined), new Promise<void>((r) => { timer = setTimeout(r, 5000); })]);
+                clearTimeout(timer!);
+            }
             const brokerMatch = { $or: [{ broker: broker === 'kite' ? { $in: ['kite', /^\s*zerodha\s*$/i] } : broker }, { broker: { $exists: false } }] };
             const docs: any[] = await db.collection('Trade').find({ user, tsym, action: 'Sell', brokerOrderId: { $exists: true, $nin: [null, ''] }, entryTime: { $gte: OrderBookkeeping.startOfDayKey(since) }, ...brokerMatch }).sort({ entryTime: 1 }).toArray();
             const ids = Array.from(new Set(docs.map((d) => String(d.brokerOrderId)).filter((id) => !id.startsWith('BROKER-SYNC-'))));
