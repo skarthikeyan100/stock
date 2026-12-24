@@ -5,6 +5,7 @@ import { blockStartTime } from '../util/entryStart';
 import { LimitEntryStrategy } from './LimitEntryStrategy';
 import { CandleEntryStrategy } from './CandleEntryStrategy';
 import { localDayKey } from './dayKey';
+import { exitRulesFrom, ExitRules } from './exitRules';
 
 // One trade a day off the rolling Nifty range: the high / low of the last `rangeMinutes` completed minutes. The first tick above the high buys the
 // ATM CE, the first below the low the ATM PE (current expiry); inside the range (high and low included) nothing happens.
@@ -13,8 +14,8 @@ import { localDayKey } from './dayKey';
 // `rangeMinutes` after it. It is in memory only: a restart, or a hole of 2 or more minutes in the ticks, starts the collection again. No entry
 // from 15:00. The one trade of the day is durable (state file): an entry that is refused or never filled still uses it.
 //
-// Exit: target / completeStop (block or settings, see exitRules.ts); `maxProfit` (rupees, per broker) through the global profit monitor; EOD close.
-// Config: rangeMinutes, startTime, maxInvestment (per broker), maxProfit, completeStop, target, brokers.
+// Exit: the block's `target` / `stop` (points or "N%" of the fill; settings.completeStop is not read); `maxProfit` (rupees, per broker) through the global profit monitor; EOD close.
+// Config: rangeMinutes, startTime, maxInvestment (per broker), maxProfit, target, stop, brokers.
 const LAST_ENTRY_MINUTE = 15 * 60;
 
 export default class RangeBreakoutStrategy extends CandleEntryStrategy {
@@ -27,6 +28,12 @@ export default class RangeBreakoutStrategy extends CandleEntryStrategy {
     constructor(userId?: string) {
         super(userId);
         this.warnLegacyExitKeys();
+    }
+
+    // The stop is the block's `stop` key.
+    protected exitRules(): ExitRules {
+        const cfg = this.cfg() as any;
+        return exitRulesFrom(cfg.target, cfg.stop, this.logTag);
     }
 
     protected now(): number {
@@ -78,7 +85,7 @@ export default class RangeBreakoutStrategy extends CandleEntryStrategy {
 
         if (!(resolveMaxInvestment(cfg) > 0)) { Log.log(`[${this.logTag}] ALERT: maxInvestment (${cfg.maxInvestment}) invalid - not trading`); return; }
         try {
-            this.exitRules(); // a missing or invalid target / completeStop stops here, before any order
+            this.exitRules(); // a missing or invalid target / stop stops here, before any order
         } catch (e: any) {
             Log.log(`[${this.logTag}] ALERT: ${e?.message ?? e} - not trading`);
             return;

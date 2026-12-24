@@ -11,6 +11,7 @@ import { validateConfigFile } from '../prism/configValidation';
 import { formatPercentFields } from '../prism/percentConfig';
 import { capForBlock } from '../processes/strategies/globalMaxProfit';
 (configService.getConfig().settings as any).eodCloseTime = '23:59';
+(configService.getConfig().settings as any).completeStop = 5; // the global key: this strategy must not read it
 
 function assert(condition: boolean, message: string) {
     console.log(`  ${condition ? 'PASS' : 'FAIL'}: ${message}`);
@@ -31,7 +32,7 @@ const fake: any = new Proxy({}, {
 });
 (OrderClient as any).getInstance = () => fake;
 
-const block = (userId: string, extra: any = {}) => ({ type: 'RangeBreakoutStrategy', userId, enabled: true, rangeMinutes: 30, startTime: '10:00', completeStop: 10, target: 10, maxInvestment: 100000, maxProfit: 5000, brokers: ['kite'], ...extra });
+const block = (userId: string, extra: any = {}) => ({ type: 'RangeBreakoutStrategy', userId, enabled: true, rangeMinutes: 30, startTime: '10:00', stop: 20, target: 20, maxInvestment: 100000, maxProfit: 5000, brokers: ['kite'], ...extra });
 const at = (hhmm: string, seconds = 0) => { const [h, m] = hhmm.split(':').map(Number); const d = new Date(); d.setHours(h, m, seconds, 0); return d.getTime(); };
 const stateFile = (userId: string) => `/tmp/range-breakout-test-${userId}-${process.pid}.json`;
 
@@ -122,7 +123,7 @@ const buys = () => calls.filter((c) => c.fn === 'placeLimitBuyBare');
 
     console.log('  stop and target');
     s = make('RB-stop');
-    assert(s.exitFor(100).stop === 90 && s.exitFor(100).target === 110, 'stop 10 points under the fill, target 10 above it');
+    assert(s.exitFor(100).stop === 80 && s.exitFor(100).target === 120, 'stop 20 points under the fill, target 20 above it');
 
     console.log('  config');
     assert(validateConfigFile({ settings: {}, strategies: [block('RB-cfg')] }).length === 0, `the block is valid (${validateConfigFile({ settings: {}, strategies: [block('RB-cfg')] }).join('; ')})`);
