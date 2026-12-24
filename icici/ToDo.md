@@ -34,19 +34,22 @@ This file is a snapshot of pending/in-progress work, kept current by hand (there
 - **Breeze cover order / GTT for `RecommendationStrategy`** (kept as-is for now: Breeze uses a resting target sell + a tick-driven stop in the strategy; kite = GTT, ant = in-app exitMonitor). Neither `breezeconnect` 1.0.29 nor 1.0.31 has a GTT method, so it needs a raw signed `POST https://api.icicidirect.com/breezeapi/api/v1/gttorder` (as `Breeze.cancelOrder` does with `generateHeaders`). Open API questions, answer with a live 1-lot test: `gtt_type: "cover_oco"` is a fresh order + target + stoploss legs (the entry becomes part of the GTT, so fill tracking changes - like ANT's bracket entry); no documented post-fill two-sell OCO; the modify sample says `"ocox"` but the table says `"cover_oco"`; all legs must be LIMIT. Then add `Breeze.placeGtt` and a breeze branch in `src/processes/order/attachProtection.ts` (or a Breeze bracket entry). Also in `open-review-items.md` #61.
 
 
-## 2026-12-16 carry-over
+## 2026-12-24 carry-over
 
-- **`grid: true` is set on every SimpleContinuous variant block (7 blocks, all `enabled: false`); the grid code loads at the next `npm run processes`.** First live day 2026-12-17: watch the first grid level end to end (item 234 in `open-review-items.md`). Enable SimpleContinuous and AddOnStop for Kite and Breeze after login, sync and status.
+- **Breeze Security Master not refreshed:** `unzip` is not installed on the server (`scripts/download-all-masters.sh breeze` failed, old files remain). Install it and rerun.
+- **All strategy blocks are `enabled: false`** (combined max loss tripped 13:46, -51,178). Enable only after login, sync and status.
+- **`max-investment.js` counts expired 22-Dec contracts as carried in** although no position is open: check those rows.
+- **Breeze status `Partially Executed And Cancelled` is not recognised** by `src/breeze/BreezeOrderNotifyStream.ts` (seen 14:48 today; the fill was booked).
+
+## Pending from 2026-12-16 to 2026-12-18
+
+- **Grid (item 234):** watch the first grid level end to end.
 - **Max-profit latch persistence** (item 236) is unverified.
-- **Prism book quote path for Breeze:** `prismBook.ts` is untracked; confirm the log shows `Breeze quote source ... prism ticks` more often than `ANT REST`.
-- **Uncommitted code from 2026-12-16** (`prismBook.ts`, AddOnStop add-leg fix, pending-price card, Breeze logging, Kite sell fix, grid) is in the working tree, not committed: commit by path when the user says so.
-
-
-## 2026-12-17 carry-over
-
+- **Prism book quote path for Breeze:** confirm the log shows `Breeze quote source ... prism ticks` more often than `ANT REST`.
 - **Resting target sell at buy fill for web buys** (Kite and Breeze, item 240): user's main concern, awaiting the go-ahead.
-- **Tomorrow:** all strategies are disabled; after login, sync and status enable SimpleContinuous and DoubledOnceSimpleContinuous on kite and breeze if wanted (initialQuantity 65, target 10, stop 10, completeStop 50).
-- **Uncommitted:** today's fixes (cost basis, overnight carry, SENSEX change, Kite exit speed, scripts, trader.md commands) are in the working tree with earlier uncommitted work; commit by path when the user asks.
+- **AddOnStop per-step adds and the 60 s hedge buy rule** (items 242, 243): first live check; `src/test/addOnStopSimpleContinuous.test.ts` was rewritten and not run.
+- **Reconcile the user's 2026-12-18 net figure** (40,267 at about 12:50 vs platform 31,040.75 at close; `status net` at close 31,044.00).
+
 
 ## Live verification still pending (code is committed and `tsc`-clean)
 
