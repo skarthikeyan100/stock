@@ -1,22 +1,24 @@
 import Log from '../util/Log';
 import { NiftyQuote } from '../model/model';
 import { investmentForBroker, resolveMaxInvestment } from '../prism/configVocabulary';
-import { blockStartTime } from '../util/entryStart';
 import { LimitEntryStrategy } from './LimitEntryStrategy';
 import { CandleEntryStrategy } from './CandleEntryStrategy';
 import { localDayKey } from './dayKey';
 import { exitRulesFrom, ExitRules } from './exitRules';
 
-// One trade a day off the rolling Nifty range: the high / low of the last `rangeMinutes` completed minutes. The first tick above the high buys the
-// ATM CE, the first below the low the ATM PE (current expiry); inside the range (high and low included) nothing happens.
+// Trades a break of the rolling Nifty range: the high / low of the last `rangeMinutes` completed minutes. A tick above the high buys the ATM CE,
+// below the low the ATM PE (current expiry); inside the range (high and low included) nothing happens.
 //
-// The range is collected from `startTime` (and from the moment the block is enabled, when that is later), so the first possible trade is
-// `rangeMinutes` after it. It is in memory only: a restart, or a hole of 2 or more minutes in the ticks, starts the collection again. No entry
-// from 15:00. The one trade of the day is durable (state file): an entry that is refused or never filled still uses it.
+// The range is collected from the first tick from 09:15 (or from when the block is enabled), so the first possible trade is `rangeMinutes` later.
+// One position at a time: once it is sold, the next tick outside the range of the minutes before that moment buys again, with no limit on the
+// number of trades. An entry cancelled with nothing filled is followed the same way; one the broker refused (or whose outcome is unknown, or
+// that could not be started) ends the day, so it is not repeated on every tick. The range is in memory only: a restart, or a hole of 2 or more
+// minutes in the ticks, starts the collection again. No entry from 15:00.
 //
 // Exit: the block's `target` / `stop` (points or "N%" of the fill; settings.completeStop is not read); EOD close. No max-profit limit
 // (NO_MAX_PROFIT_TYPES): settings.combinedMaxProfit still counts it.
-// Config: rangeMinutes, startTime, maxInvestment (per broker), target, stop, brokers.
+// Config: rangeMinutes, maxInvestment (per broker), target, stop, brokers.
+const MARKET_OPEN_MINUTE = 9 * 60 + 15;
 const LAST_ENTRY_MINUTE = 15 * 60;
 
 export default class RangeBreakoutStrategy extends CandleEntryStrategy {
@@ -64,9 +66,7 @@ export default class RangeBreakoutStrategy extends CandleEntryStrategy {
         const now = this.now();
         const date = new Date(now);
         const dayMinute = date.getHours() * 60 + date.getMinutes();
-        const [h, m] = (blockStartTime(cfg.startTime) ?? '10:00').split(':').map(Number);
-        const key = `${localDayKey(date)} range`;
-        if (dayMinute < h * 60 + m || dayMinute >= LAST_ENTRY_MINUTE || this.cycleStarted(key)) return;
+        if (dayMinute < MARKET_OPEN_MINUTE || dayMinute >= LAST_ENTRY_MINUTE) return;
 
         const minute = Math.floor(now / 60_000);
         if (this.since !== null && (minute - this.lastMinute > 2 || minute < this.lastMinute)) this.restartCollection();
@@ -77,6 +77,12 @@ export default class RangeBreakoutStrategy extends CandleEntryStrategy {
         for (const old of this.bars.keys()) if (old < minute - window) this.bars.delete(old);
 
         if (now - this.since < window * 60_000) return;
+
+        // Recorded above while a position is open too, so the range is ready the moment it is sold.
+        if (this.legs().some((l) => this.isActive(l) || this.entryOpen(l))) return;
+        const today = localDayKey(date);
+        const entries = this.state.keys.filter((k) => k.startsWith(today)).length;
+        if (entries > 0 && (this.legs().length === 0 || this.legs().some((l) => l.status === 'failed'))) return;
         const done = [...this.bars].filter(([at]) => at < minute).map(([, b]) => b);
         if (done.length === 0) return;
         const high = Math.max(...done.map((b) => b.high));
@@ -92,6 +98,7 @@ export default class RangeBreakoutStrategy extends CandleEntryStrategy {
             return;
         }
         Log.log(`[${this.logTag}] Nifty ${ltp} ${right === 'CE' ? `above ${high}` : `below ${low}`} (last ${window} minutes ${low} - ${high}) - buying the ${right}`);
+        const key = `${today} range ${entries + 1}`;
         this.markCycle(key);
         await this.startCycle(key, { index: 'NIFTY', strike: this.atmStrike(ltp), right }, (b) => investmentForBroker(cfg, b), undefined);
     }

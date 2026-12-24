@@ -104,7 +104,7 @@ function renamedKeyErrors(label: string, obj: Record<string, any>): string[] {
 // maxInvestment may be quoted in YAML ("100000"): a plain numeric string is
 // accepted and converted to a number. Anything else (e.g. "1,00,000") is left
 // as-is so validation rejects it.
-const START_TIME_BLOCKS = ['SimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledOnceSimpleContinuousStrategy', 'DoubledAlwaysSimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'AddOnStopSimpleContinuousStrategy', 'CombinedProfitSimpleContinuousStrategy', 'ScaledHedgedStrategy', 'RangeBreakoutStrategy'];
+const START_TIME_BLOCKS = ['SimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledOnceSimpleContinuousStrategy', 'DoubledAlwaysSimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'AddOnStopSimpleContinuousStrategy', 'CombinedProfitSimpleContinuousStrategy', 'ScaledHedgedStrategy'];
 
 export function coerceMaxInvestment(v: unknown): unknown {
     if (typeof v === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(v)) return Number(v);

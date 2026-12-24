@@ -860,10 +860,10 @@ Backtest: `src/tools/ExpiryRocBacktest.ts` (`MOCK_BROKER=true node dist/tools/Ex
 
 ### RangeBreakoutStrategy (`RangeBreakoutStrategy.ts`, on `CandleEntryStrategy` -> `LimitEntryStrategy`) — config: `enabled: false`, multi-broker
 
-One trade a day off the rolling Nifty range: the high / low of the last `rangeMinutes` (30) completed minutes. The first tick above the high buys the ATM CE, the first below the low the ATM PE, current expiry; inside the range (high and low included) nothing happens.
+Trades a break of the rolling Nifty range: the high / low of the last `rangeMinutes` (30) completed minutes. A tick above the high buys the ATM CE, below the low the ATM PE, current expiry; inside the range (high and low included) nothing happens.
 
-- The range is collected from `startTime` (10:00), or from when the block is enabled if later, so the first possible trade is 30 minutes after that. It is in memory only: a restart or a hole of 2 or more minutes in the ticks starts the collection again. No entry from 15:00.
-- The day's trade is kept in the state file: an entry that is refused or never filled still uses it. A strategy reset allows another.
+- The range is collected from the first tick from 09:15 (or from when the block is enabled), so the first possible trade is 30 minutes later. It is in memory only: a restart or a hole of 2 or more minutes in the ticks starts the collection again. No entry from 15:00.
+- One position at a time, no limit per day: once it is sold, the next break of the last 30 minutes buys again. An entry cancelled unfilled is followed the same way; a refused or unknown one ends the day.
 - Size: `maxInvestment` per broker. Exit: `target` 20 and `stop` 20 (points) and the EOD close. No max-profit limit (`NO_MAX_PROFIT_TYPES`), so `settings.maxProfit` does not lock it before the target; `settings.combinedMaxProfit` still counts it.
 
 ### CandleEntryStrategy (`CandleEntryStrategy.ts`) — shared base of NextWeek, Breakout, GammaBurst and HighLow, not a strategy

@@ -31,7 +31,7 @@ const fake: any = new Proxy({}, {
 });
 (OrderClient as any).getInstance = () => fake;
 
-const block = (userId: string, extra: any = {}) => ({ type: 'RangeBreakoutStrategy', userId, enabled: true, rangeMinutes: 30, startTime: '10:00', stop: 20, target: 20, maxInvestment: 100000, brokers: ['kite'], ...extra });
+const block = (userId: string, extra: any = {}) => ({ type: 'RangeBreakoutStrategy', userId, enabled: true, rangeMinutes: 30, stop: 20, target: 20, maxInvestment: 100000, brokers: ['kite'], ...extra });
 const at = (hhmm: string, seconds = 0) => { const [h, m] = hhmm.split(':').map(Number); const d = new Date(); d.setHours(h, m, seconds, 0); return d.getTime(); };
 const stateFile = (userId: string) => `/tmp/range-breakout-test-${userId}-${process.pid}.json`;
 
@@ -63,38 +63,59 @@ const buys = () => calls.filter((c) => c.fn === 'placeLimitBuyBare');
 (async () => {
     console.log('RangeBreakoutStrategy');
 
-    console.log('  the range is collected from startTime only');
+    console.log('  the range is collected from the first tick');
     let s = make('RB-up');
     calls = [];
-    await watch(s, '09:15', '10:00', 21900, 22200); // before startTime: not part of the range
-    await watch(s, '10:00', '10:29');
-    await tick(s, '10:29', 22100);
-    assert(buys().length === 0, 'no trade before 30 minutes from startTime, even above the range');
+    await tick(s, '09:08', 25000); // pre-open: not part of the range
+    await watch(s, '09:15', '09:44');
+    await tick(s, '09:44', 22100);
+    assert(buys().length === 0, 'no trade before 30 minutes from the first tick, even above the range');
 
     console.log('  inside the range: no trade; above: CE');
     s = make('RB-ce');
     calls = [];
-    await watch(s, '10:00', '10:30');
-    await tick(s, '10:30', 22060);
-    await tick(s, '10:30', 22000, 1);
+    await watch(s, '09:15', '09:45');
+    await tick(s, '09:45', 22060);
+    await tick(s, '09:45', 22000, 1);
     assert(buys().length === 0, 'the high and the low themselves are inside the range');
-    await tick(s, '10:30', 22061, 2);
+    await tick(s, '09:45', 22061, 2);
     assert(buys().length === 1 && buys()[0].args[1] === 'NIFTY22050CE', `one tick above the high buys the ATM CE (got ${buys()[0]?.args[1]})`);
     assert(buys()[0]?.args[3] === 975, `sized from maxInvestment: 975 at 100 (got ${buys()[0]?.args[3]})`);
 
-    console.log('  one trade a day');
-    await tick(s, '10:31', 21000);
-    assert(buys().length === 1, 'a later breakout the other way does not trade');
-    s = make('RB-ce'); // same state file: a restart
+    console.log('  one position at a time, then again after it is sold');
+    await watch(s, '09:46', '10:30', 22100, 22200);
+    await tick(s, '10:30', 22500);
+    assert(buys().length === 1, 'no second buy while the first is open');
+    const sold = () => Object.assign(s.state.legs.kite, { status: 'closed', filledQty: 975, soldQty: 975 });
+    sold();
+    await tick(s, '10:30', 22150, 5);
+    assert(buys().length === 1, 'inside the last 30 minutes at the time of the sale: no trade');
+    await tick(s, '10:30', 22099, 10);
+    assert(buys().length === 2 && buys()[1].args[1] === 'NIFTY22100PE', `a break of the last 30 minutes buys again at once (got ${buys()[1]?.args[1]})`);
+
+    console.log('  restart with a position open');
+    s = make('RB-ce');
     await watch(s, '11:00', '11:30');
     await tick(s, '11:30', 22100);
-    assert(buys().length === 1, 'nor after a restart');
+    assert(buys().length === 2, 'no second position after a restart');
+
+    console.log('  an entry that filled nothing');
+    s = make('RB-unfilled');
+    calls = [];
+    await watch(s, '09:15', '09:45');
+    await tick(s, '09:45', 22100);
+    Object.assign(s.state.legs.kite, { status: 'cancelled', entryCancelled: true });
+    await tick(s, '09:47', 22200);
+    assert(buys().length === 2, 'cancelled unfilled: the next break buys');
+    Object.assign(s.state.legs.kite, { status: 'failed' });
+    await tick(s, '09:49', 22300);
+    assert(buys().length === 2, 'refused by the broker: no more entries that day (no order on every tick)');
 
     console.log('  below the range: PE');
     s = make('RB-pe');
     calls = [];
-    await watch(s, '10:00', '10:30');
-    await tick(s, '10:30', 21999);
+    await watch(s, '09:15', '09:45');
+    await tick(s, '09:45', 21999);
     assert(buys().length === 1 && buys()[0].args[1] === 'NIFTY22000PE', `one tick below the low buys the ATM PE (got ${buys()[0]?.args[1]})`);
 
     console.log('  the window rolls');
@@ -129,6 +150,6 @@ const buys = () => calls.filter((c) => c.fn === 'placeLimitBuyBare');
     assert(validateConfigFile({ settings: {}, strategies: [block('RB-cfg', { rangeMinutes: 0 })] }).length === 1, 'rangeMinutes must be positive');
     assert(NO_MAX_PROFIT_TYPES.has('RangeBreakoutStrategy'), 'no max-profit limit: neither settings.maxProfit nor a block value locks before the target');
 
-    for (const id of ['RB-up', 'RB-ce', 'RB-pe', 'RB-roll', 'RB-gap', 'RB-late', 'RB-stop']) fs.rmSync(stateFile(id), { force: true });
+    for (const id of ['RB-up', 'RB-ce', 'RB-unfilled', 'RB-pe', 'RB-roll', 'RB-gap', 'RB-late', 'RB-stop']) fs.rmSync(stateFile(id), { force: true });
     process.exit(process.exitCode ?? 0);
 })();

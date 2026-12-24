@@ -477,7 +477,6 @@ strategies:
   - type: RangeBreakoutStrategy
     enabled: false
     userId: RangeBreakout-NIFTY
-    startTime: '10:00'
     rangeMinutes: 30
     stop: 20
     target: 20
