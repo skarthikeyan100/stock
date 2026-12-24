@@ -26,7 +26,7 @@ settings:
     end: '15:00'
   maxTradesPerHour: 1
   combinedMaxProfit: 100000
-  combinedMaxLoss: 100000
+  combinedMaxLoss: 50000
   mirrorPercentage: 100%
   levelRules:
     beginner:
@@ -114,7 +114,7 @@ strategies:
     maxHoldTimeMinutes: 60
     logEnabled: true
   - type: GoodMorningStrategy
-    enabled: true
+    enabled: false
     brokers:
       - ant
     logEnabled: true
@@ -293,7 +293,7 @@ strategies:
     brokers:
       - kite
   - type: TopStockOptionsOpeningGapStrategy
-    enabled: true
+    enabled: false
     brokers:
       - paper
     rankStart: 3
@@ -303,7 +303,7 @@ strategies:
     maxInvestment: 300000
     logEnabled: true
   - type: ResultsGapStrategy
-    enabled: true
+    enabled: false
     brokers:
       - paper
     maxInvestment: 500000
@@ -340,10 +340,10 @@ strategies:
   - type: RecommendationStrategy
     enabled: false
     userId: Recommendation-1
-    contract: 25750 PE
-    entryPrice: 170
-    targetPrice: 190
-    completeStopPrice: 150
+    contract: 25450 PE
+    entryPrice: 160
+    targetPrice: 180
+    completeStopPrice: 140
     entryOffset: 5
     entryTolerance: 10
     maxInvestment: 100000
@@ -550,7 +550,7 @@ strategies:
     brokers:
       - paper
   - type: SimpleContinuousStrategy
-    enabled: true
+    enabled: false
     startTime: '10:00'
     trailPoints: 6
     entryUsesPcr: false
@@ -614,7 +614,7 @@ strategies:
     completeStop: 60
     maxHedgeQuantity: 7020
   - type: CombinedProfitSimpleContinuousStrategy
-    enabled: true
+    enabled: false
     startTime: '10:00'
     entryUsesPcr: false
     brokers:
@@ -627,6 +627,7 @@ strategies:
     maxInvestmentByBroker:
       kite: 100000
     maxProfit: 5000
+    target: 10
     cycleProfit: 1000
     stop: 10
     maxHedgeQuantity: 520
@@ -678,7 +679,7 @@ strategies:
     hedgeReduceSurplusRatio: 0.25
     maxHedgeQuantity: 7020
   - type: ScaledHedgedStrategy
-    enabled: true
+    enabled: false
     startTime: '10:10'
     entryUsesPcr: false
     brokers:
