@@ -883,7 +883,7 @@ contract-resolution/order failure doesn't abort the others.
 close (any size of gap) also gets a CE, provided `picksWeek` is that day's date.
 A pick already in the rank window is bought once. So a Monday buys up to 8
 options (3 gap + 5 picks), other days 3. `WeeklyMomentumStrategy` need not be
-enabled; `scripts/momentum_picks.py` (run by `login.sh`) writes the picks.
+enabled; `scripts/momentum_picks.py` (run by hand) writes the picks.
 **Product (overnight, not intraday)**: the position is meant to be held
 past the session. Kite places `NRML` and Breeze `options` (both carry
 forward). **ANT product, all F&O option orders** (antExecutor.ts): entries are
@@ -1002,7 +1002,7 @@ mid-week NSE holidays are not subtracted. A strike missing from the chain steps 
 ## ResultsGapStrategy (paper only)
 Nifty 100 stock options on the opening gap. A stock signals when |gap| >= `gapMultiple` x its 20-day average daily range; first session after its results: follow the gap (up = CE), any other day: against it (up = PE). Largest gap/range first, `maxInvestment` (total for the day) split over `maxPositions`, whole lots only, sold at `exitTime`; no target or stop.
 Keys: `brokers: [paper]`, `maxInvestment`, `maxPositions`, `gapMultiple` (1.5), `entryTime` ('09:16'), `lastEntryTime` ('09:25'), `exitTime` ('15:15'). It ignores `settings.tradingWindow`.
-Input `data/results-gap/today.json` is written by `scripts/results-gap-prep.py` (started by `login.sh`, ~2 minutes; log `data/results-gap/prep.log`); with no file dated today nothing is bought. Backtest: `docs/specs/SPEC-results-day-gap.md`.
+Input `data/results-gap/today.json` is written by `scripts/results-gap-prep.py` (run by hand, ~2 minutes; needs the Python package `yfinance`); with no file dated today nothing is bought. Backtest: `docs/specs/SPEC-results-day-gap.md`.
 
 ## Paper broker storage
 `TopStockOptionsOpeningGapStrategy` with `maxInvestment` set splits it equally over the stocks selected that day and buys the whole lots that fit (`lots` is used only without it).

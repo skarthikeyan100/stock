@@ -10,8 +10,6 @@
 #
 # After a login run that succeeds (exit 0, not a dry run) the data project starts in the background: `npm run server` in DIR, its output in
 # DIR/server.out. It uses these logins and contract masters and does not trade.
-# Also after such a run on a Monday (IST) only, scripts/momentum_picks.py ranks the Nifty 100 and writes the week's stocks into the WeeklyMomentumStrategy block of
-# config.yml (picksWeek + stocks); the strategy buys them on Monday's first tick and sells them Friday 3 pm. See docs/guides/momentum-weekly.md.
 set -u
 
 DRY=0
@@ -39,15 +37,5 @@ if [ "$rc" -eq 0 ] && [ "$DRY" -eq 0 ] && [ "$NODATA" -eq 0 ]; then
     else
         echo "login.sh: no data project at $DATA_DIR (package.json missing) - not started" >&2
     fi
-fi
-if [ "$rc" -eq 0 ] && [ "$DRY" -eq 0 ] && [ "$(TZ=Asia/Kolkata date +%u)" -eq 1 ]; then
-    python3 "$(dirname "$(readlink -f "$0")")/momentum_picks.py" || echo "login.sh: momentum_picks.py failed - the weekly stocks in config.yml were not updated" >&2
-fi
-# Every login: ResultsGapStrategy's input for today (20-day ranges, who had results), in the background (about 2 minutes).
-if [ "$rc" -eq 0 ] && [ "$DRY" -eq 0 ]; then
-    prep="$(dirname "$(readlink -f "$0")")"
-    mkdir -p "$prep/../data/results-gap"
-    setsid nohup python3 "$prep/results-gap-prep.py" > "$prep/../data/results-gap/prep.log" 2>&1 < /dev/null &
-    echo "login.sh: results-gap-prep.py started (output data/results-gap/prep.log)"
 fi
 exit "$rc"
