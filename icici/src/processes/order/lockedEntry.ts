@@ -195,7 +195,9 @@ export async function lockedBuyOnBroker(
     const sized = await gate(async () => {
         const allowed = await bookkeeping.canPlaceOrder(userId, undefined, broker);
         if (!allowed.allowed) throw refuse(allowed.reason ?? 'order not allowed');
-        const quantity = bookkeeping.resolveManualBuyQuantity(userId, contract.tsym, limitPrice, undefined, contract.lotSize, p.completeStop, undefined, false, broker);
+        let quantity: number;
+        try { quantity = bookkeeping.resolveManualBuyQuantity(userId, contract.tsym, limitPrice, undefined, contract.lotSize, p.completeStop, undefined, false, broker); }
+        catch (e: any) { throw markNotPlaced(e); }
         if (!Number.isInteger(quantity) || !(quantity > 0) || (contract.lotSize > 0 && quantity % contract.lotSize !== 0)) throw refuse(`quantity ${quantity} is not a positive multiple of the lot size ${contract.lotSize} - not placed`);
         // The per-trade loss budget is an exit, not a size cap: the stop is held to budget / quantity per share.
         const stopPoints = bookkeeping.lossBudgetStopPoints(userId, broker, contract.tsym, quantity, limitPrice, stopConfigured > 0 ? stopConfigured : undefined) ?? stopConfigured;

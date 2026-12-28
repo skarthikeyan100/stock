@@ -28,6 +28,9 @@ settings:
   combinedMaxProfit: 100000
   combinedMaxLoss: 50000
   mirrorPercentage: 100%
+  beginnerBuy:
+    investmentAmount: 25000
+    minQuantity: 260
   levelRules:
     beginner:
       maxDailyDrawdownPercent: 15%

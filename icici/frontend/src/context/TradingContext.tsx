@@ -186,7 +186,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     setPlacingOrder(true);
     setOrderError(null);
     try {
-      const response = await apiPost(`/order/buy?index=NIFTY&right=${encodeURIComponent(right)}`);
+      const response = await apiPost(`/order/buy?index=${index}&right=${encodeURIComponent(right)}`);
       if (!response.ok) {
         setOrderError(describeOrderError({ error: await readError(response) }));
       } else {
@@ -198,7 +198,7 @@ export function TradingProvider({ children }: { children: ReactNode }) {
     } finally {
       setPlacingOrder(false);
     }
-  }, []);
+  }, [index]);
 
   const placeContractOrder = useCallback(async (contract: string, targetPoints?: number, stopLossPoints?: number): Promise<boolean> => {
     setPlacingOrder(true);

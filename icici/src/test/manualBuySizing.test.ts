@@ -65,9 +65,9 @@ async function main() {
 
         bookkeeping.updateUserSettings(`${name}-lot`, { ...base, investmentMode: 'lotCount', accountCapital: 100000 });
         assert(await sizeOn(name, () => buy(`${name}-lot`)) === 65, 'lotCount: one lot');
-        bookkeeping.updateUserSettings(`${name}-lots3@t.test`, { ...base, investmentMode: 'lotCount', accountCapital: 100000, lotLimit: 3 });
+        bookkeeping.updateUserSettings(`${name}-lots3@t.test`, { ...base, investmentMode: 'lotCount', accountCapital: 100000, lotLimit: 3, proficiencyLevel: 'advanced' });
         assert(await sizeOn(name, () => buy(`${name}-lots3@t.test`)) === 195, 'lotCount: Lot Count 3 buys three lots');
-        bookkeeping.updateUserSettings(`${name}-lots4@t.test`, { ...base, investmentMode: 'lotCount', accountCapital: 100000, lotLimit: 4 });
+        bookkeeping.updateUserSettings(`${name}-lots4@t.test`, { ...base, investmentMode: 'lotCount', accountCapital: 100000, lotLimit: 4, proficiencyLevel: 'advanced' });
         assert(await sizeOn(name, () => buy(`${name}-lots4@t.test`)) === 260, 'lotCount: Lot Count 4 buys four lots');
 
         bookkeeping.updateUserSettings(`${name}-cap`, { ...base, investmentMode: 'investmentAmount', accountCapital: 100000, perOrderCap: 30000 });

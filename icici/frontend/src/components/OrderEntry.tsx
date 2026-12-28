@@ -248,17 +248,20 @@ export default function OrderEntry({ demo, part }: { demo?: boolean; part?: 'fla
     await placeOrder(right);
   };
 
-  // In locked mode the click buys exactly the contract priced for this button, at that price (shown on hover only).
+  // A Beginner's click sends the direction only: the server picks the strike it can afford (src/beginnerBuy.ts), so no price is shown.
+  const beginner = !demo && !!user && user.role !== 'admin' && user.role !== 'contractor' && user.proficiencyLevel !== 'advanced';
+  // Otherwise, in locked mode the click buys exactly the contract priced for this button, at that price (shown on hover only).
   const flashButton = (right: 'call' | 'put') => {
     const label = right === 'call' ? 'Up' : 'Down';
-    const shown = locked ? locked.flash[right] : null;
+    const priced = !!locked && !beginner;
+    const shown = priced ? locked!.flash[right] : null;
     return (
       <Button
         variant={right === 'call' ? 'success' : 'danger'}
-        disabled={buyDisabled || !!hourLimit || (!!locked && !shown)}
-        title={shown ? `Limit buy ${shown.tradingSymbol} at ₹${shown.price.toFixed(2)}` : undefined}
+        disabled={buyDisabled || !!hourLimit || (priced ? !shown : beginner && placingOrder)}
+        title={shown ? `Limit buy at ₹${shown.price.toFixed(2)}` : undefined}
         style={locked ? { minWidth: 150 } : undefined}
-        onClick={() => { if (hourLimit) return; if (!locked) void handleTrendBuy(right); else if (shown) void locked.buyFlash(right, shown); }}
+        onClick={() => { if (hourLimit) return; if (!priced) void handleTrendBuy(right); else if (shown) void locked!.buyFlash(right, shown); }}
       >
         {placingOrder ? <Spinner animation="border" size="sm" /> : <span className="fw-bold">{label}</span>}
       </Button>

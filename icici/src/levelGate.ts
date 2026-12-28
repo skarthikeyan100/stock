@@ -1,5 +1,5 @@
 /**
- * Server-side gating by proficiency level. A Beginner may use Flash Trade only, with the global target / stop-loss and the investmentAmount mode;
+ * Server-side gating by proficiency level. A Beginner may use Flash Trade only, with the global target / stop-loss and the investmentAmount mode (src/beginnerBuy.ts);
  * Search & Buy and own target / stop-loss / investment mode are Advanced features. Admins are never restricted. These checks are the real guard:
  * hiding the controls in the UI is not enough, a caller can send any request.
  */
@@ -21,7 +21,7 @@ export function gateBuy(a: { role?: string; level: unknown; contract?: string; s
 
 export function gateSettings(a: { role?: string; level: unknown; investmentMode?: string; manualTarget?: number | null; manualCompleteStop?: number | null }): { allowed: boolean; error?: string } {
     if (a.role === 'admin' || normalizeLevel(a.level) === 'advanced') return { allowed: true };
-    if (a.investmentMode !== undefined && a.investmentMode !== 'lotCount') return { allowed: false, error: 'Beginner accounts always buy by lots (1 lot every time). Upgrade to Advanced to size by capital.' };
+    if (a.investmentMode !== undefined && a.investmentMode !== 'investmentAmount') return { allowed: false, error: 'Beginner accounts always buy by investment amount. Upgrade to Advanced to choose a number of lots.' };
     if ((a.manualTarget !== undefined && a.manualTarget !== null) || (a.manualCompleteStop !== undefined && a.manualCompleteStop !== null)) return { allowed: false, error: 'Target and stop-loss are fixed for Beginner accounts. Upgrade to Advanced to set your own.' };
     return { allowed: true };
 }

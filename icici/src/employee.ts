@@ -108,7 +108,7 @@ export async function createEmployee(a: NewEmployee): Promise<User> {
     });
     const user: User = {
         email, username, name, picture: '', passwordHash: await hashPassword(a.password as string), employeeId, offerRef, ...details,
-        ...(a.lossLimit !== undefined ? { lossLimit: a.lossLimit } : {}), lotLimit, lotCount: lotLimit, investmentMode: level === 'advanced' ? 'investmentAmount' : 'lotCount',
+        ...(a.lossLimit !== undefined ? { lossLimit: a.lossLimit } : {}), lotLimit, lotCount: lotLimit, investmentMode: 'investmentAmount',
         accountCapital: defaults.accountCapital, investmentAmount: defaults.accountCapital, useGTT: true, role: EMPLOYEE_ROLE, createdAt: new Date(), enabled: true,
         emailVerified: false, phoneVerified: false, addressVerified: false, dobVerified: false, panVerified: false, aadharVerified: false,
         entityType: 'individual', gstVerified: false,

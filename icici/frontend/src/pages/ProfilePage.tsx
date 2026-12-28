@@ -352,7 +352,11 @@ export default function ProfilePage() {
               {user?.investmentModeLocked && <Form.Text className="text-muted">Locked by an admin - contact them to change it.</Form.Text>}
             </Form.Group>
 
-            {investmentMode === 'investmentAmount' ? (
+            {user?.role !== 'admin' && user?.role !== 'contractor' && user?.proficiencyLevel !== 'advanced' && user?.beginnerBuy ? (
+              <Alert variant="info" className="small py-2 mb-3">
+                <strong>Investment Amount mode:</strong> Each trade buys up to &#8377;{user.beginnerBuy.investmentAmount.toLocaleString('en-IN')}, at least {user.beginnerBuy.minQuantity} quantity. If the usual strike is too costly for that, a strike farther out of the money is bought.
+              </Alert>
+            ) : investmentMode === 'investmentAmount' ? (
               <Alert variant="info" className="small py-2 mb-3">
                 <strong>Investment Amount mode:</strong> Each trade is sized to as many lots as your remaining capital (&#8377;{(user?.accountCapital ?? user?.investmentAmount ?? 100000).toLocaleString()}) covers at the option's current price, rather than a fixed lot count. {user?.role !== 'admin' && 'You can place at most 3 trades a day in this mode. '}There is no lot-count cap in this mode: only your capital (net of open positions and pending orders), the per-order cap and the exchange freeze quantity limit a buy. Your investment amount is set by an admin — contact them to change it.
               </Alert>

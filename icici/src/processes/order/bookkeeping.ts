@@ -11,8 +11,9 @@ import ANT from '../../ant/ANT';
 import Breeze from '../../breeze/Breeze';
 import BreezeContractMaster, { indexNameFor, breezeTsym, breezeLegacyTsym } from '../../breeze/BreezeContractMaster';
 import { Trade } from '../../model/model';
-import { UserContext, closeUserAccount } from '../../user';
+import { UserContext, closeUserAccount, isAdminEmail } from '../../user';
 import { isRealUser } from '../../util/realUser';
+import { beginnerBuy, beginnerQuantity } from '../../beginnerBuy';
 import { PUT, CALL, UNKNOWN_USER_LOSS_LIMIT, DEFAULT_LOT_LIMIT, DEFAULT_MAX_INVESTMENT, INDEX_LOT_SIZE, NIFTY_FREEZE_QUANTITY, SENSEX_FREEZE_QUANTITY } from '../../constants';
 import * as exitMonitor from './exitMonitor';
 import { collapseFillsByOrderId, netFifoLots, pairFillsFifo, netWithShortCover, averageCost } from './fillNetting';
@@ -24,7 +25,7 @@ import { antOrderAveragePrices } from '../../ant/tradeBook';
 import { timedFillsFromKite, timedFillsFromAnt, timedFillsFromBreeze, timedFillsFromPrism, describeRowKeys, parseBrokerTime, type TimedBook } from './timedFills';
 import configService from '../../prism/ConfigService';
 import { drawdownDecision } from '../../prism/percentConfig';
-import { levelRules } from '../../levelRules';
+import { levelRules, normalizeLevel } from '../../levelRules';
 import { lossBudgetStop, lossBudgetStopPrice, effectiveLimits, EffectiveLimits } from '../../levelLimits';
 import { startOfWeek } from '../../util/weekWindow';
 import AntContractMaster from '../../ant/AntContractMaster';
@@ -583,10 +584,38 @@ class OrderBookkeeping {
     // name-based guess, see getInstrumentLotSize).
     // `contractorBudget` (contractors only): the rupees this one order may use, replacing forecast.orders.maxInvestment for it (a Research Analyst's first
     // recommendation order gets a share of it, Add More the rest). `strict`: refuse when it does not buy one whole lot, instead of the one-lot floor.
+    // A Beginner (a real, known account that is neither Advanced, a contractor nor an admin): buys by settings.beginnerBuy.
+    isBeginnerBuyer(userId: string): boolean {
+        const cache = this.userSettingsCache.get(userId);
+        return !!cache && isRealUser(userId) && !this.isContractorUser(userId) && !isAdminEmail(userId) && normalizeLevel(cache.proficiencyLevel) !== 'advanced';
+    }
+
+    // settings.beginnerBuy.investmentAmount (less when the account capital left or the per-order cap is smaller) in whole lots; refused,
+    // never rounded up, when that is below the minimum quantity. The farther out-of-the-money strike is chosen before this (beginnerBuy.ts).
+    private resolveBeginnerQuantity(userId: string, tsym: string, price: number, lotSize: number, broker?: string): number {
+        const ctx = this.getUserContext(userId);
+        const { investmentAmount, minQuantity } = beginnerBuy(configService.getConfig().settings as any);
+        let amount = investmentAmount;
+        if (ctx.accountCapital > 0) {
+            const scope = this.limitScope(userId, broker);
+            amount = Math.min(amount, ctx.accountCapital - this.getCurrentInvestment(userId, scope) - this.pendingValue(userId, scope));
+        }
+        amount = Math.min(amount, this.getUserPerOrderCap(userId) ?? amount);
+        const quantity = beginnerQuantity(price, lotSize, amount, minQuantity);
+        if (!quantity) throw Object.assign(new Error(`${tsym} at ${price > 0 ? price : 'no usable price'}: Rs ${Math.max(0, Math.floor(amount))} cannot buy the minimum quantity of ${minQuantity} - not placed`), { orderNotPlaced: true });
+        Log.log(`[order] beginner buy sizing for ${userId} ${tsym}: ${quantity} @ ${price} (amount ${amount})`);
+        return quantity;
+    }
+
     resolveManualBuyQuantity(userId: string, tsym: string, price: number, explicitQuantity?: number, contractLotSize?: number, stopLossPoints?: number, contractorBudget?: { amount: number; strict?: boolean }, clampToFreeze = true, broker?: string): number {
         if (explicitQuantity != null) return explicitQuantity;
         const lotSize = contractLotSize && contractLotSize > 0 ? contractLotSize : this.getInstrumentLotSize(tsym);
         if (this.isContractorUser(userId)) return this.resolveContractorQuantity(userId, tsym, price, lotSize, contractorBudget);
+        if (this.isBeginnerBuyer(userId)) {
+            const quantity = this.resolveBeginnerQuantity(userId, tsym, price, lotSize, broker);
+            const freeze = tsym.startsWith('SENSEX') ? SENSEX_FREEZE_QUANTITY : NIFTY_FREEZE_QUANTITY;
+            return clampToFreeze ? Math.min(quantity, Math.floor(freeze / lotSize) * lotSize) : quantity;
+        }
         const ctx = this.getUserContext(userId);
         if (ctx.investmentMode !== 'investmentAmount') {
             // Lot count is the size of ONE order (not a daily cap): a real user buys that many lots each time.

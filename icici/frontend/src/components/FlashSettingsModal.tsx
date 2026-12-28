@@ -14,6 +14,8 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
   const { user, refreshUser } = useAuth();
   // A Beginner's mode, target and stop-loss are fixed (the server enforces it too); Advanced users and admins edit them.
   const fixed = user?.role !== 'admin' && user?.proficiencyLevel !== 'advanced';
+  // A Beginner buys by amount (the server's settings.beginnerBuy), so there is no size to choose.
+  const beginner = fixed && user?.role !== 'contractor';
   const { data: levelRules } = useLevelRules();
   const [mode, setMode] = useState<'lotCount' | 'investmentAmount'>('investmentAmount');
   const [lots, setLots] = useState('1');
@@ -93,13 +95,13 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
       <Modal.Body>
         <Form.Group className="mb-3">
           <Form.Label className="fw-semibold">How many to buy</Form.Label>
-          <Form.Select value={fixed ? 'lotCount' : mode} disabled={fixed || user?.investmentModeLocked === true} onChange={(e) => setMode(e.target.value as 'lotCount' | 'investmentAmount')}>
+          <Form.Select value={beginner ? 'investmentAmount' : fixed ? 'lotCount' : mode} disabled={fixed || user?.investmentModeLocked === true} onChange={(e) => setMode(e.target.value as 'lotCount' | 'investmentAmount')}>
             <option value="lotCount">A fixed number of lots every time</option>
             <option value="investmentAmount">As many lots as my capital allows</option>
           </Form.Select>
-          <Form.Text className="text-muted">{user?.investmentModeLocked ? 'Locked by an admin. ' : ''}</Form.Text>
+          <Form.Text className="text-muted">{beginner && user?.beginnerBuy ? `Each trade buys up to Rs ${user.beginnerBuy.investmentAmount.toLocaleString('en-IN')}, at least ${user.beginnerBuy.minQuantity} quantity. If the usual strike is too costly for that, a strike farther out of the money is bought. ` : ''}{user?.investmentModeLocked ? 'Locked by an admin. ' : ''}</Form.Text>
         </Form.Group>
-        {(fixed || mode === 'lotCount') && (
+        {!beginner && (fixed || mode === 'lotCount') && (
           <Form.Group className="mb-3">
             <Form.Label className="fw-semibold">Number of lots</Form.Label>
             <Form.Control type="number" min="1" step="1" max={10} value={lots} onChange={(e) => setLots(e.target.value)} />

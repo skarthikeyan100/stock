@@ -791,11 +791,11 @@ async function requireAntLtp(exch: string, token: string, retryDelaysMs: number[
 // quote/LTP endpoints return 403 for this account's Kite Connect
 // subscription (see Kite.placeLimitBuyOption's comment), so ANT (already
 // the app's sole live tick source) is the pricing reference for both executors.
-export async function estimateOptionPrice(symbol: string, strike: number, optionType: string): Promise<number> {
+export async function estimateOptionPrice(symbol: string, strike: number, optionType: string, retryDelaysMs: number[] = SIZING_ESTIMATE_BACKOFF_MS): Promise<number> {
     try {
         const exch = exchangeForIndex(symbol);
         const resolved = AntContractMaster.getInstance().findNearestExpiryOption({ symbol, exch, strike, optionType });
-        return await safeAntQuote(resolved.exch as 'NFO' | 'BFO', resolved.token, SIZING_ESTIMATE_BACKOFF_MS);
+        return await safeAntQuote(resolved.exch as 'NFO' | 'BFO', resolved.token, retryDelaysMs);
     } catch (e) {
         Log.log('[order] Contract resolution for price estimate failed (falling back to 1-lot sizing):', e);
         return 0;

@@ -1,3 +1,4 @@
+import { beginnerBuy } from './beginnerBuy';
 import { ADMIN_EMAILS } from './util/adminEmails';
 import Log from './util/Log';
 import Mongo from './tools/mongo';
@@ -139,6 +140,7 @@ export function toClientUser(user: User): Omit<User, 'aadharNumber' | 'panNumber
     aadharNumberMasked?: string;
     panNumberMasked?: string;
     bankAccountNumberMasked?: string;
+    beginnerBuy?: { investmentAmount: number; minQuantity: number };
     defaultManualTarget?: number;
     defaultManualCompleteStop?: number;
     /** What the user is held to now (own value, else the global levelRules one); `globalLimits` is the global value alone, `limitOverrides` names the fields the admin set. */
@@ -165,6 +167,7 @@ export function toClientUser(user: User): Omit<User, 'aadharNumber' | 'panNumber
         globalLimits: effectiveLimits({}, rest.proficiencyLevel, capital, settings),
         limitOverrides: LIMIT_FIELDS.filter((k) => (rest as any)[k] !== undefined && (rest as any)[k] !== null),
         defaultManualTarget: num(settings.manualTarget),
+        beginnerBuy: beginnerBuy(settings),
         defaultManualCompleteStop: num(settings.manualCompleteStop),
         aadharNumberMasked: maskLast4(aadharNumber),
         panNumberMasked: panNumber ? panNumber.slice(0, -4).replace(/./g, 'X') + panNumber.slice(-4) : undefined,
@@ -181,8 +184,8 @@ export function withCanonicalFields<T extends Record<string, any>>(doc: T): T {
         const value = out[canonical] ?? out[legacy];
         if (value !== undefined && value !== null) { out[canonical] = value; out[legacy] = value; }
     }
-    // A Beginner trades by lots only (1 lot every time, capped by lotLimit); the capital-sized mode is Advanced's. Applied on every read so stored values of older accounts need no migration. Admins and contractors keep their own.
-    if (out.role !== 'admin' && out.role !== 'contractor' && normalizeLevel(out.proficiencyLevel) !== 'advanced') out.investmentMode = 'lotCount';
+    // A Beginner buys by amount only (settings.beginnerBuy, src/beginnerBuy.ts). Applied on every read so stored values of older accounts need no migration. Admins and contractors keep their own.
+    if (out.role !== 'admin' && out.role !== 'contractor' && normalizeLevel(out.proficiencyLevel) !== 'advanced') out.investmentMode = 'investmentAmount';
     return out as T;
 }
 

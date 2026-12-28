@@ -29,6 +29,7 @@ export interface AuthUser {
   investmentAmount?: number;
   investmentMode: 'lotCount' | 'investmentAmount';
   investmentModeLocked?: boolean;
+  beginnerBuy?: { investmentAmount: number; minQuantity: number };
   useGTT: boolean;
   broker?: string;
   /** Admin account only: a frontend buy goes to each of these brokers independently. */

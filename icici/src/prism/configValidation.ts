@@ -170,6 +170,13 @@ export function validateNumericRanges(label: string, obj: Record<string, any>): 
     }
     if (label === 'settings' && obj.maxTradesPerHour !== undefined && obj.maxTradesPerHour !== null && !(Number.isInteger(obj.maxTradesPerHour) && obj.maxTradesPerHour > 0)) errors.push('settings.maxTradesPerHour must be a positive whole number');
 
+    // settings.beginnerBuy: the rupees one Beginner buy may use and the fewest shares it may buy (src/beginnerBuy.ts).
+    if (label === 'settings' && obj.beginnerBuy !== undefined && obj.beginnerBuy !== null) {
+        const b = obj.beginnerBuy;
+        const positive = (v: unknown) => v === undefined || (typeof v === 'number' && Number.isFinite(v) && v > 0);
+        if (typeof b !== 'object' || Array.isArray(b) || !positive(b.investmentAmount) || !positive(b.minQuantity)) errors.push('settings.beginnerBuy must be { investmentAmount: rupees, minQuantity: shares }, both positive numbers');
+    }
+
     // settings.levelRules: per proficiency level (beginner / advanced) the daily, weekly and per-trade loss limits (percent), the starting capital (rupees) and the profit share (percent).
     if (label === 'settings' && obj.levelRules !== undefined && obj.levelRules !== null) {
         const lr = obj.levelRules;

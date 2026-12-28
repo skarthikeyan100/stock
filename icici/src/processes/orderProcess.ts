@@ -53,6 +53,8 @@ import BreezeContractMaster, { breezeTsym } from '../breeze/BreezeContractMaster
 import Breeze from '../breeze/Breeze';
 import KiteContractMaster from '../kite/KiteContractMaster';
 import AntContractMaster from '../ant/AntContractMaster';
+import { getSpotLtp } from './order/spotQuote';
+import { beginnerBuy, pickBeginnerStrike } from '../beginnerBuy';
 import PrismContractMaster from '../prism/PrismContractMaster';
 import Prism from '../prism';
 import BreezeOrderNotifyStream from '../breeze/BreezeOrderNotifyStream';
@@ -791,6 +793,24 @@ async function manualBuyFanOut(req: OrderRequest, brokers: string[]): Promise<Or
     return { kind: 'response', id: req.id, ok: true, result: { fanOut: true, results } };
 }
 
+// A Beginner's market buy names no strike: the entry strike, or the first one farther out of the money at which settings.beginnerBuy's amount
+// still buys the minimum quantity, picked once for every broker (the Flash Trade buttons of a Beginner send the direction only).
+async function withBeginnerStrike(req: OrderRequest): Promise<OrderRequest> {
+    const p = req.payload ?? {};
+    if (p.contract || p.strikePrice || p.quantity != null || !p.right || !bookkeeping.isBeginnerBuyer(req.userId)) return req;
+    const index = p.index === 'SENSEX' ? 'SENSEX' : 'NIFTY';
+    const optionType = p.right === CALL ? 'CE' : 'PE';
+    const ant = AntContractMaster.getInstance();
+    const entry = ant.entryStrike(await getSpotLtp(index), optionType, index);
+    const buy = beginnerBuy(configService.getConfig().settings as any);
+    const strikePrice = await pickBeginnerStrike(entry, optionType, AntContractMaster.STRIKE_STEP[index], buy,
+        (strike) => Number(ant.findATMOption(strike, optionType, index).lotSize),
+        // The user is waiting on this click: one quick retry, not the sizing backoff.
+        (strike) => antExecutor.estimateOptionPrice(index, strike, optionType, [1500]));
+    if (strikePrice !== null) return { ...req, payload: { ...p, strikePrice } };
+    throw Object.assign(new Error(`No ${index} ${optionType} strike where Rs ${buy.investmentAmount} buys ${buy.minQuantity} could be priced - not placed`), { orderNotPlaced: true });
+}
+
 // A frontend buy at the clicked price, on every broker of the user (each independent, like the market buy; only a single-broker buy is mirrored).
 async function manualBuyLocked(req: OrderRequest): Promise<OrderResponse> {
     await waitForReconcile();
@@ -1197,8 +1217,8 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
                 const userBrokers = bookkeeping.getUserBrokers(req.userId);
                 const explicit = normalizeBrokerName(req.payload?.broker);
                 if (explicit && !userBrokers.includes(explicit as any)) return { kind: 'response', id: req.id, ok: false, error: `broker '${explicit}' is not one of this user's brokers (${userBrokers.join(', ')})` };
-                if (!explicit && userBrokers.length > 1) return await manualBuyFanOut(req, userBrokers);
-                return await manualBuyOnOneBroker(req, explicit || userBrokers[0], true);
+                if (!explicit && userBrokers.length > 1) return await manualBuyFanOut(await withBeginnerStrike(req), userBrokers);
+                return await manualBuyOnOneBroker(await withBeginnerStrike(req), explicit || userBrokers[0], true);
             }
 
             case 'manualBuyLocked':
