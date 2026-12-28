@@ -421,10 +421,17 @@ export function validateConfigFile(parsed: any): string[] {
                 if (!set(s) && !set(parsed.settings)) errors.push(`${s.type}.${key} is not set in the block or in settings (give a value, or 'none')`);
             }
         }
-        if (s.type === 'RangeBreakoutStrategy') {
-            if (!isNum(s.maxInvestment)) errors.push(`${s.type}.maxInvestment is required for an enabled strategy`);
+        if (s.type === 'RangeBreakoutStrategy' || s.type === 'AverageSkewStrategy') {
+            if (s.type === 'RangeBreakoutStrategy') {
+                if (!isNum(s.maxInvestment)) errors.push(`${s.type}.maxInvestment is required for an enabled strategy`);
+            } else {
+                // Fixed quantity per broker, never a rupee budget.
+                if (s.maxInvestment !== undefined) errors.push(`${s.type}.maxInvestment is not used - size with quantity`);
+                if (!(isNum(s.quantity) && s.quantity > 0 && Number.isInteger(s.quantity) && s.quantity % INDEX_LOT_SIZE.NIFTY === 0)) errors.push(`${s.type}.quantity must be a positive multiple of the NIFTY lot size ${INDEX_LOT_SIZE.NIFTY} (per broker; got ${JSON.stringify(s.quantity)})`);
+            }
             for (const key of ['target', 'stop']) if (!(isNum(s[key]) && s[key] > 0)) errors.push(`${s.type}.${key} must be a positive number of points (got ${JSON.stringify(s[key])})`);
-            if (!(isNum(s.rangeMinutes) && Number.isInteger(s.rangeMinutes) && s.rangeMinutes > 0)) errors.push(`${s.type}.rangeMinutes must be a positive whole number of minutes (got ${JSON.stringify(s.rangeMinutes)})`);
+            const minutesKey = s.type === 'AverageSkewStrategy' ? 'periodMinutes' : 'rangeMinutes';
+            if (!(isNum(s[minutesKey]) && Number.isInteger(s[minutesKey]) && s[minutesKey] > 0)) errors.push(`${s.type}.${minutesKey} must be a positive whole number of minutes (got ${JSON.stringify(s[minutesKey])})`);
             if (s.maxNumberOfTrades !== undefined && !(Number.isInteger(s.maxNumberOfTrades) && s.maxNumberOfTrades > 0)) errors.push(`${s.type}.maxNumberOfTrades must be a positive whole number (got ${JSON.stringify(s.maxNumberOfTrades)})`);
             if (s.rangeWidth !== undefined && !(isNum(s.rangeWidth) && s.rangeWidth >= 0)) errors.push(`${s.type}.rangeWidth must be a number of points, 0 or more (got ${JSON.stringify(s.rangeWidth)})`);
         }

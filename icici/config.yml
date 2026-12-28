@@ -489,6 +489,17 @@ strategies:
     index: NIFTY
     brokers:
       - kite
+  - type: AverageSkewStrategy
+    enabled: true
+    userId: AverageSkew-NIFTY
+    periodMinutes: 30
+    maxNumberOfTrades: 3
+    stop: 10
+    target: 10
+    quantity: 65
+    index: NIFTY
+    brokers:
+      - kite
   - type: HighLowStrategy
     enabled: false
     userId: HighLow-NIFTY

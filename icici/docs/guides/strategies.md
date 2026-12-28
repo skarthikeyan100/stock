@@ -863,8 +863,15 @@ Backtest: `src/tools/ExpiryRocBacktest.ts` (`MOCK_BROKER=true node dist/tools/Ex
 Trades a break of the rolling Nifty range: the high / low of the last `rangeMinutes` (30) completed minutes. A tick above the high buys the ATM CE, below the low the ATM PE, current expiry; inside the range (high and low included) nothing happens. A trade happens only if the range is wider than `rangeWidth` (35) Nifty points; absent = no filter.
 
 - The range is collected from the first tick from 09:15 (or from when the block is enabled), so the first possible trade is 30 minutes later. It is in memory only: a restart or a hole of 2 or more minutes in the ticks starts the collection again. No entry from 15:00.
-- One position at a time, at most `maxNumberOfTrades` (1) a day; absent = no limit. Below the limit, once it is sold the next break of the last 30 minutes buys again. An entry cancelled unfilled is followed the same way and is not counted; a refused or unknown one ends the day.
-- Size: `maxInvestment` per broker. Exit: `target` 20 and `stop` 20 (points) and the EOD close. No max-profit limit (`NO_MAX_PROFIT_TYPES`), so `settings.maxProfit` does not lock it before the target; `settings.combinedMaxProfit` still counts it.
+- One position at a time, at most `maxNumberOfTrades` (3) a day; absent = no limit. Below the limit, once it is sold the next break of the last 30 minutes buys again. An entry cancelled unfilled is followed the same way and is not counted; a refused or unknown one ends the day.
+- Size: fixed `quantity` (65) per broker; `maxInvestment` is not read. Exit: `target` 20 and `stop` 20 (points) and the EOD close. No max-profit limit (`NO_MAX_PROFIT_TYPES`), so `settings.maxProfit` does not lock it before the target; `settings.combinedMaxProfit` still counts it.
+
+### AverageSkewStrategy (`AverageSkewStrategy.ts`, derived from RangeBreakout) — config: `enabled: false`, multi-broker
+
+Over the last `periodMinutes` (30) completed minutes of Nifty ticks: open = first tick, close = last tick, avg = mean of every tick. close - open negative and the avg within the bottom 40% of low..high buys the ATM PE; close - open positive and the avg within the top 40% buys the ATM CE (current expiry); the 40% lines are included. Either buy also needs the order-book surplus (tbq - tsq: CE at the strike at or above spot, PE at or below it; the larger positive one wins) to favour the same side. Judged once a minute.
+
+- Collection, one position at a time, `maxNumberOfTrades` (1) a day, restarts, gaps and the 15:00 entry cut-off are as for RangeBreakoutStrategy.
+- Size: `maxInvestment` per broker. Exit: `target` 10 and `stop` 10 (points) and the EOD close. Unlike RangeBreakout, the max-profit limits apply.
 
 ### CandleEntryStrategy (`CandleEntryStrategy.ts`) — shared base of NextWeek, Breakout, GammaBurst and HighLow, not a strategy
 Extends `LimitEntryStrategy`: fixed `quantity` sizing (overrides `sizeOrder`; the validator requires a positive multiple of the NIFTY lot size 65 per broker for these two
