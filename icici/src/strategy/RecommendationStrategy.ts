@@ -263,7 +263,7 @@ export default class RecommendationStrategy extends LimitEntryStrategy {
     }
 
     private unwatchRec(w: RecWatch): void {
-        for (const t of w.tokens) unwatchTokenOnSource('ant', t.token, this, t.exchange);
+        for (const t of w.tokens) if (!this.tokenInUse(t.token)) unwatchTokenOnSource('ant', t.token, this, t.exchange);
     }
 
     // End of day with the reverse still waiting: the strategy is over.

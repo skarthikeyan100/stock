@@ -389,8 +389,9 @@ export default class ProposedScaledStrategy extends Strategy {
     }
 
     // The two contracts of the cycle stay subscribed while they have no open leg, so the maxInvestment check prices a re-buy from a live tick.
+    // Another open leg on the same contract keeps the registration too (the token router holds one per strategy, not per leg).
     private unwatch(leg: SimpleLeg): void {
-        if (this.isPairToken(leg.token)) return;
+        if (this.isPairToken(leg.token) || this.openLegs().some((l) => l !== leg && l.token === leg.token)) return;
         unregisterTrade(leg.token, this, undefined, leg.exchange);
     }
 

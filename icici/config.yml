@@ -481,7 +481,8 @@ strategies:
     enabled: false
     userId: RangeBreakout-NIFTY
     rangeMinutes: 30
-    maxNumberOfTrades: 1
+    maxNumberOfTrades: 100
+    maxStops: 1
     rangeWidth: 35
     stop: 20
     target: 20
@@ -490,7 +491,7 @@ strategies:
     brokers:
       - kite
   - type: AverageSkewStrategy
-    enabled: true
+    enabled: false
     userId: AverageSkew-NIFTY
     periodMinutes: 30
     maxNumberOfTrades: 3
@@ -763,13 +764,13 @@ strategies:
     brokers:
       - kite
     investment: 100000
-    picksWeek: '2026-12-14'
+    picksWeek: '2026-12-28'
     stocks:
-      BOSCHLTD: 0
-      ETERNAL: 42
-      DIVISLAB: 1
-      BANKBARODA: 73
-      GAIL: 128
+      SUNPHARMA: 4
+      BSE: 3
+      ZYDUSLIFE: 12
+      HAL: 3
+      ABB: 5
 forecast:
   company:
     name: Karthikeyan S

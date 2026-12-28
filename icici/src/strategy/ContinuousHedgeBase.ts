@@ -570,7 +570,10 @@ export default abstract class ContinuousHedgeBase extends Strategy {
     }
 
 
+    // The token router holds one registration per strategy, not per leg: another open leg on the same contract keeps it (live 2026-12-28: a sibling's
+    // close left an AddOnStop leg without ticks, so its trail and completeStop were not monitored).
     protected unwatch(leg: SimpleLeg): void {
+        if (this.openLegs().some((l) => l !== leg && l.token === leg.token)) return;
         unregisterTrade(leg.token, this, undefined, leg.exchange);
     }
 

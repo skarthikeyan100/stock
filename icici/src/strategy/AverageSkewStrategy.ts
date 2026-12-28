@@ -25,6 +25,9 @@ const LAST_ENTRY_MINUTE = 15 * 60;
 const BAND = 0.4; // how near the low / high (share of low..high) the avg must be
 const STRIKE_STEP = 50;
 
+const hms = (ms: number) => new Date(ms).toTimeString().slice(0, 8);
+const FIRST_START = 'first tick since the process started or the block was enabled';
+
 interface Bar { open: number; close: number; high: number; low: number; sum: number; count: number }
 
 export default class AverageSkewStrategy extends CandleEntryStrategy {
@@ -34,6 +37,8 @@ export default class AverageSkewStrategy extends CandleEntryStrategy {
     private since: number | null = null; // ms of the first tick of the unbroken collection
     private lastMinute = 0;
     private judgedMinute = 0;
+    private restartReason = FIRST_START; // logging only: why the next collection starts
+    private closedLogged = ''; // logging only: the day the 15:00 line was written
     private momentum = new MomentumSignal();
     private selection = new ContractSelection(this, this.momentum);
 
@@ -69,6 +74,7 @@ export default class AverageSkewStrategy extends CandleEntryStrategy {
     reset(): void {
         super.reset();
         this.restartCollection();
+        this.restartReason = 'the strategy was reset';
     }
 
     protected async onNiftyTick(quote: NiftyQuote): Promise<void> {
@@ -79,11 +85,26 @@ export default class AverageSkewStrategy extends CandleEntryStrategy {
         const now = this.now();
         const date = new Date(now);
         const dayMinute = date.getHours() * 60 + date.getMinutes();
+        if (dayMinute >= LAST_ENTRY_MINUTE && this.closedLogged !== localDayKey(date)) {
+            this.closedLogged = localDayKey(date);
+            Log.log(`[${this.logTag}] 15:00 reached - no more entries today`);
+        }
         if (dayMinute < MARKET_OPEN_MINUTE || dayMinute >= LAST_ENTRY_MINUTE) return;
 
         const minute = Math.floor(now / 60_000);
-        if (this.since !== null && (minute - this.lastMinute > 2 || minute < this.lastMinute)) this.restartCollection();
-        if (this.since === null) this.since = now;
+        if (this.since !== null && (minute - this.lastMinute > 2 || minute < this.lastMinute)) {
+            this.restartReason = minute < this.lastMinute
+                ? 'the clock went back'
+                : `no tick for ${minute - this.lastMinute - 1} minutes after ${hms(this.lastMinute * 60_000).slice(0, 5)} (feed gap, or the block was disabled)`;
+            this.restartCollection();
+        }
+        if (this.since === null) {
+            this.since = now;
+            const first = now + window * 60_000;
+            const late = new Date(first).getHours() * 60 + new Date(first).getMinutes() >= LAST_ENTRY_MINUTE;
+            Log.log(`[${this.logTag}] collecting ${window} minutes of Nifty ticks from ${hms(now)} (${this.restartReason}); first judged at ${hms(first)}${late ? ' - that is after 15:00, so no entry today' : ''}`);
+            this.restartReason = FIRST_START;
+        }
         this.lastMinute = minute;
         const bar = this.bars.get(minute);
         this.bars.set(minute, {
@@ -95,15 +116,6 @@ export default class AverageSkewStrategy extends CandleEntryStrategy {
         if (now - this.since < window * 60_000 || minute === this.judgedMinute) return;
         this.judgedMinute = minute;
 
-        // Recorded above while a position is open too, so the period is ready once it is sold.
-        if (this.legs().some((l) => this.isActive(l) || this.entryOpen(l))) return;
-        const today = localDayKey(date);
-        const entries = this.state.keys.filter((k) => k.startsWith(`${today} skew `)).length;
-        if (entries > 0 && (this.legs().length === 0 || this.legs().some((l) => l.status === 'failed'))) return;
-        // The last entry filled nothing: not a trade. Saved with the keys (once per entry), so a restart keeps the count.
-        if (entries > 0 && this.legs().every((l) => l.filledQty === 0)) this.markCycle(`${today} unfilled ${entries}`);
-        const trades = entries - this.state.keys.filter((k) => k.startsWith(`${today} unfilled `)).length;
-        if (cfg.maxNumberOfTrades !== undefined && !(trades < Number(cfg.maxNumberOfTrades))) return;
         const done = [...this.bars].filter(([at]) => at < minute).map(([, b]) => b); // insertion order: oldest first
         if (done.length === 0) return;
         const high = Math.max(...done.map((b) => b.high));
@@ -112,20 +124,35 @@ export default class AverageSkewStrategy extends CandleEntryStrategy {
         const avg = done.reduce((t, b) => t + b.sum, 0) / done.reduce((t, b) => t + b.count, 0);
         const margin = (high - low) * BAND;
         const right = diff < 0 && avg <= low + margin ? 'PE' : diff > 0 && avg >= high - margin ? 'CE' : null;
-        if (!right) return;
+        const signal = right ? `signal ${right}`
+            : `no signal (${diff < 0 ? 'fell, but avg is above the PE line' : diff > 0 ? 'rose, but avg is below the CE line' : 'close equals open'})`;
+        // One line per judged minute, ending in what was done with it.
+        const report = (outcome: string) => Log.log(`[${this.logTag}] last ${done.length} min: open ${done[0].open.toFixed(2)}, close ${done[done.length - 1].close.toFixed(2)}, close-open ${diff.toFixed(2)}, avg ${avg.toFixed(2)}, low ${low.toFixed(2)}, high ${high.toFixed(2)}, PE if avg <= ${(low + margin).toFixed(2)}, CE if avg >= ${(high - margin).toFixed(2)} -> ${outcome}`);
+
+        // Recorded above while a position is open too, so the period is ready once it is sold.
+        if (this.legs().some((l) => this.isActive(l) || this.entryOpen(l))) { report(`${signal}; position already open - no entry`); return; }
+        const today = localDayKey(date);
+        const entries = this.state.keys.filter((k) => k.startsWith(`${today} skew `)).length;
+        if (entries > 0 && (this.legs().length === 0 || this.legs().some((l) => l.status === 'failed'))) { report(`${signal}; day ended by a failed entry - no entry`); return; }
+        // The last entry filled nothing: not a trade. Saved with the keys (once per entry), so a restart keeps the count.
+        if (entries > 0 && this.legs().every((l) => l.filledQty === 0)) this.markCycle(`${today} unfilled ${entries}`);
+        const trades = entries - this.state.keys.filter((k) => k.startsWith(`${today} unfilled `)).length;
+        if (cfg.maxNumberOfTrades !== undefined && !(trades < Number(cfg.maxNumberOfTrades))) { report(`${signal}; max trades reached (${trades} of ${cfg.maxNumberOfTrades}) - no entry`); return; }
+        if (!right) { report(signal); return; }
 
         // Disagreeing or unreadable surplus: no trade; the next minute is judged afresh.
         let book;
         try {
             book = await this.selection.getDirectionBySurplus('NIFTY', ltp, STRIKE_STEP, expiryDayOverrideOf(cfg));
         } catch (e: any) {
-            Log.log(`[${this.logTag}] surplus unavailable (${e?.message ?? e}) - no entry`);
+            report(`${signal}; surplus unavailable (${e?.message ?? e}) - no entry`);
             return;
         }
         if (book.side !== right) {
-            Log.log(`[${this.logTag}] skew says ${right}, surplus CE ${book.ce ?? 'n/a'} PE ${book.pe ?? 'n/a'} favours ${book.side ?? 'none'} - no entry`);
+            report(`${signal}; surplus CE ${book.ce ?? 'n/a'} PE ${book.pe ?? 'n/a'} favours ${book.side ?? 'none'}: disagrees - no entry`);
             return;
         }
+        report(`${signal}; surplus CE ${book.ce ?? 'n/a'} PE ${book.pe ?? 'n/a'} favours ${book.side}: agrees`);
         if (this.configuredQuantity() === null) { Log.log(`[${this.logTag}] ALERT: quantity (${cfg.quantity}) must be a positive multiple of the lot size - not trading`); return; }
         try {
             this.exitRules(); // a missing or invalid target / stop stops here, before any order
@@ -133,7 +160,7 @@ export default class AverageSkewStrategy extends CandleEntryStrategy {
             Log.log(`[${this.logTag}] ALERT: ${e?.message ?? e} - not trading`);
             return;
         }
-        Log.log(`[${this.logTag}] last ${window} minutes: close - open ${diff.toFixed(2)}, avg ${avg.toFixed(2)} in ${low} - ${high} - buying the ${right}`);
+        Log.log(`[${this.logTag}] buying the ${right} (trade ${trades + 1}${cfg.maxNumberOfTrades === undefined ? '' : ` of ${cfg.maxNumberOfTrades}`})`);
         const key = `${today} skew ${entries + 1}`;
         this.markCycle(key);
         await this.startCycle(key, { index: 'NIFTY', strike: this.atmStrike(ltp), right }, () => 0, undefined); // no rupee budget: CandleEntryStrategy sizes by `quantity`

@@ -131,7 +131,7 @@ The words "lock profits" authorize both steps at once (same as `POST /order/lock
 - After the reply and again at +2 min: per leg the `tickHistory` price at the lock timestamp, limit, fill, unfilled qty; broker positions; `status net`.
 - Report gaps at once with the amount at risk.
 
-1. Disable every enabled strategy first: `grep -n "enabled: true" config.yml`, `sed -i "<line>s/enabled: true/enabled: false/" config.yml` (strategy blocks only, not `settings`). If none is enabled, go straight to step 2.
+1. Disable every enabled strategy first (user's rule: approved as part of "lock profits", never ask): `grep -n "enabled: true" config.yml`, `sed -i "<line>s/enabled: true/enabled: false/" config.yml` (strategy blocks only, not `settings`). If none is enabled, go straight to step 2.
 2. Lock over the order socket (`ORDER_IPC_SOCKET`, default `/tmp/icici-order.sock`):
    ```bash
    node -e "require('dotenv').config(); const O=require('./dist/processes/strategies/OrderClient').default; const c=O.getInstance(); c.connect();

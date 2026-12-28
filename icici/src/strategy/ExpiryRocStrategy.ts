@@ -8,7 +8,6 @@ import { investmentForBroker } from '../prism/configVocabulary';
 import { configuredBrokersOf, normalizeBrokerName } from '../util/brokerName';
 import { expiryDayOverrideOf } from '../util/expirySkip';
 import { isGlobalMaxProfitLatched } from './globalMaxProfitLatch';
-import { unwatchTokenOnSource } from '../processes/strategies/tokenRouter';
 import { LimitEntryStrategy, Leg } from './LimitEntryStrategy';
 import { MOCK_BROKER } from '../constants';
 import { exitDistance, exitRulesFrom, ExitRules } from './exitRules';
@@ -347,7 +346,7 @@ export default class ExpiryRocStrategy extends LimitEntryStrategy {
             Log.log(`[${this.logTag}] DRIFT on ${broker} ${leg.tsym}: ltp ${ltp} is more than ${limit} above the unfilled buy @ ${leg.price} - cancelling it`);
             await this.cancelEntry(leg, 'price drifted away');
             if (leg.status !== 'cancelled' || leg.filledQty > 0) return;
-            unwatchTokenOnSource('ant', leg.token, this, leg.exchange);
+            this.unwatch(leg);
             if (this.entryWindowEnded()) return; // the cancel ran past the entry end: decideCycleEnd closes the cycle
             b.decidedKey = this.cycleKey(broker, b.seq); // this cycle's end is decided here (not the nothing-filled retry)
             b.retries = 0;

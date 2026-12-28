@@ -41,7 +41,10 @@ def load(n): return json.load(open(os.path.join(args.dir, n)))
 
 
 closed, fills, lineage = load('closed.json'), load('trade.json'), load('lineage.json')
-LEGS = load('legs.json') if os.path.exists(os.path.join(args.dir, 'legs.json')) else {}  # strategy user -> its state file's legs of this day (trades-summary-dump.js)
+STATE = load('legs.json') if os.path.exists(os.path.join(args.dir, 'legs.json')) else {}  # strategy user -> its state file's legs of this day (trades-summary-dump.js)
+# Only hedge-strategy legs (with an id) are used. LimitEntry strategies (RangeBreakout, AverageSkew, ...) keep one order record per broker instead
+# (no id, `price` rather than `entry`, no parent): they are dropped here, so their rows are matched to the fills and labelled "New entry".
+LEGS = {s: v for s, v in STATE.items() if not v or any('id' in l for l in v.values())}
 
 
 def P(s):  # ISO (UTC) -> naive IST datetime
@@ -328,7 +331,7 @@ for (strat, broker) in sorted({(r['strategy'], r['broker']) for r in rows}):
     for r in STRAT_ROWS[strat]:
         if r['broker'] != broker: continue
         l = pair.get(id(r))
-        if not LEGS: r['hedge_of'] = 'n/a (no legs.json: run trades-summary-dump.js on the day)'; continue
+        if not STATE: r['hedge_of'] = 'n/a (no legs.json: run trades-summary-dump.js on the day)'; continue
         if strat not in LEGS: r['hedge_of'] = 'New entry'; continue  # a strategy with no hedge legs (no leg state file)
         if not l: r['hedge_of'] = 'n/a (leg not found in the state file)'; continue
         par = l.get('parentId')

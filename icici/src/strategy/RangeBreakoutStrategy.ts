@@ -1,7 +1,7 @@
 import Log from '../util/Log';
 import { NiftyQuote } from '../model/model';
 import { investmentForBroker, resolveMaxInvestment } from '../prism/configVocabulary';
-import { LimitEntryStrategy } from './LimitEntryStrategy';
+import { LimitEntryStrategy, Leg } from './LimitEntryStrategy';
 import { CandleEntryStrategy } from './CandleEntryStrategy';
 import { localDayKey } from './dayKey';
 import { exitRulesFrom, ExitRules } from './exitRules';
@@ -16,9 +16,13 @@ import { exitRulesFrom, ExitRules } from './exitRules';
 // that could not be started) ends the day, so it is not repeated on every tick. The range is in memory only: a restart, or a hole of 2 or more
 // minutes in the ticks, starts the collection again. No entry from 15:00.
 //
+// `maxStops` (absent or 0 = no limit): once that many of the day's trades have exited by stop loss, no further entry that day. A trade counts once,
+// whatever the number of brokers or order parts, and is saved with the cycle keys, so it survives a restart. A stop is a leg sold out below (or, price
+// unknown, at) its fill after the tick stop fired, or sold below its fill by the broker-side protection (GTT / exitMonitor).
+//
 // Exit: the block's `target` / `stop` (points or "N%" of the fill; settings.completeStop is not read); EOD close. No max-profit limit
 // (NO_MAX_PROFIT_TYPES): settings.combinedMaxProfit still counts it.
-// Config: rangeMinutes, maxInvestment (per broker), target, stop, maxNumberOfTrades, rangeWidth, brokers.
+// Config: rangeMinutes, maxInvestment (per broker), target, stop, maxNumberOfTrades, maxStops, rangeWidth, brokers.
 const MARKET_OPEN_MINUTE = 9 * 60 + 15;
 const LAST_ENTRY_MINUTE = 15 * 60;
 
@@ -28,6 +32,7 @@ export default class RangeBreakoutStrategy extends CandleEntryStrategy {
     private bars = new Map<number, { high: number; low: number }>(); // per epoch minute
     private since: number | null = null; // ms of the first tick of the unbroken collection
     private lastMinute = 0;
+    private blockedLogged = ''; // day the maxStops block was logged (log throttle only)
 
     constructor(userId?: string) {
         super(userId);
@@ -42,6 +47,43 @@ export default class RangeBreakoutStrategy extends CandleEntryStrategy {
 
     protected now(): number {
         return Date.now();
+    }
+
+    // Today's entries so far; each is one cycle key, which also numbers the trade.
+    private entriesOn(day: string): number {
+        return this.state.keys.filter((k) => k.startsWith(`${day} range `)).length;
+    }
+
+    // Remembers (saved) that the tick stop fired on the current trade: the sell fill that follows does not say why it was sold.
+    protected async closeLeg(leg: Leg, why: string): Promise<void> {
+        if (why === 'stop loss' && leg.status === 'filled' && !this.adopted(leg)) {
+            const day = localDayKey(new Date(this.now()));
+            this.markCycle(`${day} stophit ${this.entriesOn(day)}`);
+        }
+        await super.closeLeg(leg, why);
+    }
+
+    // A position carried from an earlier day is not one of today's trades.
+    private adopted(leg: Leg): boolean {
+        return Object.entries(this.state.legs).some(([key, l]) => l === leg && key.startsWith('adopted:'));
+    }
+
+    // Counts the current trade as stopped once one of its legs is sold out by a stop. Run before any new entry, which replaces the legs.
+    private countStop(day: string): void {
+        const entries = this.entriesOn(day);
+        const key = `${day} stop ${entries}`;
+        if (entries === 0 || this.state.keys.includes(key)) return;
+        const tickStop = this.state.keys.includes(`${day} stophit ${entries}`);
+        const leg = this.legs().find((l) => {
+            if (this.adopted(l) || l.status !== 'closed' || !(l.filledQty > 0) || l.soldQty < l.filledQty) return false;
+            const change = l.soldValue / l.soldQty - l.boughtValue / l.filledQty;
+            if (tickStop) return change <= 0;
+            return (l.exit === 'gtt' || l.exit === 'exitMonitor') && !l.closing && change < 0;
+        });
+        if (!leg) return;
+        this.markCycle(key);
+        const stops = this.state.keys.filter((k) => k.startsWith(`${day} stop `)).length;
+        Log.log(`[${this.logTag}] stop loss ${stops} of the day counted (trade ${entries}, ${leg.broker} ${leg.tsym})`);
     }
 
     // Sized from the rupee budget, not from the candle strategies' fixed quantity.
@@ -62,6 +104,7 @@ export default class RangeBreakoutStrategy extends CandleEntryStrategy {
     protected async onNiftyTick(quote: NiftyQuote): Promise<void> {
         const cfg = this.cfg() as any;
         const ltp = Number(quote.ltp);
+        this.countStop(localDayKey(new Date(this.now())));
         const window = Number(cfg.rangeMinutes);
         if (!(ltp > 0) || !(window > 0)) return;
         const now = this.now();
@@ -82,12 +125,18 @@ export default class RangeBreakoutStrategy extends CandleEntryStrategy {
         // Recorded above while a position is open too, so the range is ready the moment it is sold.
         if (this.legs().some((l) => this.isActive(l) || this.entryOpen(l))) return;
         const today = localDayKey(date);
-        const entries = this.state.keys.filter((k) => k.startsWith(`${today} range `)).length;
+        const entries = this.entriesOn(today);
         if (entries > 0 && (this.legs().length === 0 || this.legs().some((l) => l.status === 'failed'))) return;
         // The last entry filled nothing: not a trade. Saved with the keys (once per entry), so a restart keeps the count.
         if (entries > 0 && this.legs().every((l) => l.filledQty === 0)) this.markCycle(`${today} unfilled ${entries}`);
         const trades = entries - this.state.keys.filter((k) => k.startsWith(`${today} unfilled `)).length;
         if (cfg.maxNumberOfTrades !== undefined && !(trades < Number(cfg.maxNumberOfTrades))) return;
+        const maxStops = Number(cfg.maxStops);
+        if (maxStops > 0 && this.state.keys.filter((k) => k.startsWith(`${today} stop `)).length >= maxStops) {
+            if (this.blockedLogged !== today) Log.log(`[${this.logTag}] maxStops ${maxStops} reached - no further entry today`);
+            this.blockedLogged = today;
+            return;
+        }
         const done = [...this.bars].filter(([at]) => at < minute).map(([, b]) => b);
         if (done.length === 0) return;
         const high = Math.max(...done.map((b) => b.high));

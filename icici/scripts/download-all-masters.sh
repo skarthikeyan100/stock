@@ -28,6 +28,16 @@ fail=0
 SELECT=("$@")
 want_broker() { [ ${#SELECT[@]} -eq 0 ] && return 0; local b; for b in "${SELECT[@]}"; do [ "$b" = "$1" ] && return 0; done; return 1; }
 
+# extract_zip <zip> <dest>: unzip if installed, else python3's zipfile. <dest> must be a fresh mktemp
+# directory (archives are untrusted). Python runs from / so nothing extracted can be imported.
+extract_zip() {
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -o "$1" -d "$2" >/dev/null
+    else
+        (cd / && python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$1" "$2")
+    fi
+}
+
 backup() {
     # $1 = file to back up, if it exists
     local f="$1"
@@ -94,7 +104,7 @@ TMP_ZIP="$(mktemp --suffix=.zip)"
 if curl -sf "https://directlink.icicidirect.com/NewSecurityMaster/SecurityMaster.zip" -o "$TMP_ZIP"; then
     # Unzip into a temp dir and validate BEFORE touching the live files.
     TMP_BREEZE="$(mktemp -d)"
-    if unzip -o "$TMP_ZIP" -d "$TMP_BREEZE" >/dev/null && ls "$TMP_BREEZE"/*.txt >/dev/null 2>&1 \
+    if extract_zip "$TMP_ZIP" "$TMP_BREEZE" && ls "$TMP_BREEZE"/*.txt >/dev/null 2>&1 \
         && [ -z "$(find "$TMP_BREEZE" -name '*.txt' -size -1k)" ] \
         && node "$REPO_ROOT/dist/util/trimMaster.js" "$TMP_BREEZE"; then
         for f in "$BREEZE_DIR"/*.txt; do
@@ -126,8 +136,7 @@ for SEGMENT in NFO BFO; do
     TMP_ZIP="$(mktemp --suffix=.zip)"
     TMP_DIR="$(mktemp -d)"
     if curl -sf "https://api.shoonya.com/${SEGMENT}_symbols.txt.zip" -o "$TMP_ZIP"; then
-        unzip -o "$TMP_ZIP" -d "$TMP_DIR" >/dev/null
-        if [ -f "$TMP_DIR/${SEGMENT}_symbols.txt" ] && [ "$(wc -l < "$TMP_DIR/${SEGMENT}_symbols.txt")" -ge "$MIN_LINES" ]; then
+        if extract_zip "$TMP_ZIP" "$TMP_DIR" && [ -f "$TMP_DIR/${SEGMENT}_symbols.txt" ] && [ "$(wc -l < "$TMP_DIR/${SEGMENT}_symbols.txt")" -ge "$MIN_LINES" ]; then
             backup "$DEST"
             mv "$TMP_DIR/${SEGMENT}_symbols.txt" "$DEST"
             echo "Downloaded $(wc -l < "$DEST") lines to $DEST"

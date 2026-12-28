@@ -661,7 +661,14 @@ export abstract class LimitEntryStrategy extends Strategy {
         watchTokenOnSource('ant', leg.token, this, leg.exchange);
     }
 
-    private unwatch(leg: Leg): void {
+    // Whether a leg on this contract still holds lots or has an entry open: the token router holds one watch per strategy, not per leg (each broker's
+    // leg of a cycle shares it), so it stays while any such leg is left.
+    protected tokenInUse(token: string, except?: Leg): boolean {
+        return this.legs().some((l) => l !== except && l.token === token && (l.soldQty < l.filledQty || this.entryOpen(l)));
+    }
+
+    protected unwatch(leg: Leg): void {
+        if (this.tokenInUse(leg.token, leg)) return;
         unwatchTokenOnSource('ant', leg.token, this, leg.exchange);
     }
 
