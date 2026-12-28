@@ -12,14 +12,16 @@ const size = (user: string, price: number) => bookkeeping.resolveManualBuyQuanti
 const refused = (fn: () => unknown) => { try { fn(); return false; } catch (e: any) { return /minimum quantity of 260/.test(e.message); } };
 
 assert(beginnerQuantity(96, 65, 25000, 260) === 260, 'price 96: 4 lots');
-assert(beginnerQuantity(97, 65, 25000, 260) === 0, 'price 97: 3 lots is below the minimum');
+assert(beginnerQuantity(97, 65, 25000, 260) === 260, 'price 97: the minimum is bought although it costs a little more than the amount');
+assert(beginnerQuantity(97, 65, 25000, 260, 25000) === 0, 'a hard limit that cannot cover the minimum: nothing');
 assert(beginnerQuantity(50, 65, 25000, 260) === 455, 'price 50: as many as 25000 buys');
 assert(beginnerQuantity(0, 65, 25000, 260) === 0, 'no price: nothing');
 assert(otmStrike(25000, 'CE', 50, 2) === 25100 && otmStrike(25000, 'PE', 50, 2) === 24900, 'farther out of the money: a call up, a put down');
 
 bookkeeping.updateUserSettings('beg@employee.invalid', { ...base, proficiencyLevel: 'beginner' });
 assert(size('beg@employee.invalid', 50) === 455, 'a Beginner is sized from 25000, not from the 100000 capital');
-assert(refused(() => size('beg@employee.invalid', 131)), 'below the minimum: refused, never a smaller buy');
+assert(size('beg@employee.invalid', 131) === 260, 'dearer than the amount: the minimum quantity, never a smaller buy');
+assert(refused(() => size('beg@employee.invalid', 500)), 'the minimum is more than the account capital: refused');
 assert(refused(() => size('beg@employee.invalid', 0)), 'no price: refused');
 bookkeeping.updateUserSettings('adv@employee.invalid', { ...base, proficiencyLevel: 'advanced' });
 assert(size('adv@employee.invalid', 50) === 27 * 65, 'Advanced: unchanged, sized from the whole capital (freeze clamp)');

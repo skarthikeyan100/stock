@@ -354,7 +354,7 @@ export default function ProfilePage() {
 
             {user?.role !== 'admin' && user?.role !== 'contractor' && user?.proficiencyLevel !== 'advanced' && user?.beginnerBuy ? (
               <Alert variant="info" className="small py-2 mb-3">
-                <strong>Investment Amount mode:</strong> Each trade buys up to &#8377;{user.beginnerBuy.investmentAmount.toLocaleString('en-IN')}, at least {user.beginnerBuy.minQuantity} quantity. If the usual strike is too costly for that, a strike farther out of the money is bought.
+                <strong>Investment Amount mode:</strong> Each trade buys about &#8377;{user.beginnerBuy.investmentAmount.toLocaleString('en-IN')} worth, at least {user.beginnerBuy.minQuantity} quantity. If the usual strike is too costly for that, a strike farther out of the money is bought.
               </Alert>
             ) : investmentMode === 'investmentAmount' ? (
               <Alert variant="info" className="small py-2 mb-3">

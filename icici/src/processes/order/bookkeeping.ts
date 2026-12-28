@@ -590,20 +590,19 @@ class OrderBookkeeping {
         return !!cache && isRealUser(userId) && !this.isContractorUser(userId) && !isAdminEmail(userId) && normalizeLevel(cache.proficiencyLevel) !== 'advanced';
     }
 
-    // settings.beginnerBuy.investmentAmount (less when the account capital left or the per-order cap is smaller) in whole lots; refused,
-    // never rounded up, when that is below the minimum quantity. The farther out-of-the-money strike is chosen before this (beginnerBuy.ts).
+    // settings.beginnerBuy.investmentAmount in whole lots, but never fewer than the minimum quantity: the amount picks the strike (beginnerBuy.ts)
+    // and is not a limit on the order. The account capital left and the per-order cap are limits: refused when they cannot cover the minimum.
     private resolveBeginnerQuantity(userId: string, tsym: string, price: number, lotSize: number, broker?: string): number {
         const ctx = this.getUserContext(userId);
         const { investmentAmount, minQuantity } = beginnerBuy(configService.getConfig().settings as any);
-        let amount = investmentAmount;
+        let limit = this.getUserPerOrderCap(userId) ?? Infinity;
         if (ctx.accountCapital > 0) {
             const scope = this.limitScope(userId, broker);
-            amount = Math.min(amount, ctx.accountCapital - this.getCurrentInvestment(userId, scope) - this.pendingValue(userId, scope));
+            limit = Math.min(limit, ctx.accountCapital - this.getCurrentInvestment(userId, scope) - this.pendingValue(userId, scope));
         }
-        amount = Math.min(amount, this.getUserPerOrderCap(userId) ?? amount);
-        const quantity = beginnerQuantity(price, lotSize, amount, minQuantity);
-        if (!quantity) throw Object.assign(new Error(`${tsym} at ${price > 0 ? price : 'no usable price'}: Rs ${Math.max(0, Math.floor(amount))} cannot buy the minimum quantity of ${minQuantity} - not placed`), { orderNotPlaced: true });
-        Log.log(`[order] beginner buy sizing for ${userId} ${tsym}: ${quantity} @ ${price} (amount ${amount})`);
+        const quantity = beginnerQuantity(price, lotSize, investmentAmount, minQuantity, limit);
+        if (!quantity) throw Object.assign(new Error(`${tsym} at ${price > 0 ? price : 'no usable price'}: the minimum quantity of ${minQuantity} cannot be bought${limit < Infinity ? ` within Rs ${Math.max(0, Math.floor(limit))}` : ''} - not placed`), { orderNotPlaced: true });
+        Log.log(`[order] beginner buy sizing for ${userId} ${tsym}: ${quantity} @ ${price} (amount ${investmentAmount}, limit ${limit})`);
         return quantity;
     }
 

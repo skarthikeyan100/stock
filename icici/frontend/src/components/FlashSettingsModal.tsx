@@ -99,7 +99,7 @@ export default function FlashSettingsModal({ show, onHide, defaultTarget, defaul
             <option value="lotCount">A fixed number of lots every time</option>
             <option value="investmentAmount">As many lots as my capital allows</option>
           </Form.Select>
-          <Form.Text className="text-muted">{beginner && user?.beginnerBuy ? `Each trade buys up to Rs ${user.beginnerBuy.investmentAmount.toLocaleString('en-IN')}, at least ${user.beginnerBuy.minQuantity} quantity. If the usual strike is too costly for that, a strike farther out of the money is bought. ` : ''}{user?.investmentModeLocked ? 'Locked by an admin. ' : ''}</Form.Text>
+          <Form.Text className="text-muted">{beginner && user?.beginnerBuy ? `Each trade buys about Rs ${user.beginnerBuy.investmentAmount.toLocaleString('en-IN')} worth, at least ${user.beginnerBuy.minQuantity} quantity. If the usual strike is too costly for that, a strike farther out of the money is bought. ` : ''}{user?.investmentModeLocked ? 'Locked by an admin. ' : ''}</Form.Text>
         </Form.Group>
         {!beginner && (fixed || mode === 'lotCount') && (
           <Form.Group className="mb-3">
