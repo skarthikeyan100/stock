@@ -34,12 +34,13 @@ This file is a snapshot of pending/in-progress work, kept current by hand (there
 - **Breeze cover order / GTT for `RecommendationStrategy`** (kept as-is for now: Breeze uses a resting target sell + a tick-driven stop in the strategy; kite = GTT, ant = in-app exitMonitor). Neither `breezeconnect` 1.0.29 nor 1.0.31 has a GTT method, so it needs a raw signed `POST https://api.icicidirect.com/breezeapi/api/v1/gttorder` (as `Breeze.cancelOrder` does with `generateHeaders`). Open API questions, answer with a live 1-lot test: `gtt_type: "cover_oco"` is a fresh order + target + stoploss legs (the entry becomes part of the GTT, so fill tracking changes - like ANT's bracket entry); no documented post-fill two-sell OCO; the modify sample says `"ocox"` but the table says `"cover_oco"`; all legs must be LIMIT. Then add `Breeze.placeGtt` and a breeze branch in `src/processes/order/attachProtection.ts` (or a Breeze bracket entry). Also in `open-review-items.md` #61.
 
 
-## 2026-12-24 carry-over
+## 2026-12-28 carry-over
 
-- **Breeze Security Master not refreshed:** `unzip` is not installed on the server (`scripts/download-all-masters.sh breeze` failed, old files remain). Install it and rerun.
-- **All strategy blocks are `enabled: false`** (combined max loss tripped 13:46, -51,178). Enable only after login, sync and status.
+- **All strategy blocks are `enabled: false`** (lock profits 13:15, then by the user's instruction). Enable only after login, sync and status.
 - **`max-investment.js` counts expired 22-Dec contracts as carried in** although no position is open: check those rows.
-- **Breeze status `Partially Executed And Cancelled` is not recognised** by `src/breeze/BreezeOrderNotifyStream.ts` (seen 14:48 today; the fill was booked).
+- **Breeze status `Partially Executed And Cancelled` is not recognised** by `src/breeze/BreezeOrderNotifyStream.ts` (seen 2026-12-24; the fill was booked).
+- **Uncommitted code and config:** tick-registration fix, AverageSkew strategy and logs, `download-all-masters.sh`, `trades-summary.py`, `trader.md`.
+
 
 ## Pending from 2026-12-16 to 2026-12-18
 
@@ -139,10 +140,3 @@ This file is a snapshot of pending/in-progress work, kept current by hand (there
 - Fill double-booking and top-up retry storm (2026-11-23): bookkeeping stores a copy of a Buy/SellToOpen fill as the aggregate row (a later same-instant fill no longer inflates the earlier fill's quantity ...
 - Breeze cancelled-order terminal fix
 - NEVER-SHORT guard, same-contract / GTT root cause
-
-## 2026-12-18 carry-over
-
-- **Enable tomorrow after login, sync and status:** every strategy block is `enabled: false` (SimpleContinuousStrategy disabled 12:44, Doubled/ModifiedDoubled/AddOnStop at 15:30). `trailPoints: 6` is set on Simple, Doubled, ModifiedDoubled and AddOnStop; SimpleContinuousStrategy `initialQuantity` is 260 (maxInvestment per broker still 100000, one 260 leg is about 32,500).
-- **First live check next session:** AddOnStop per-step adds at best bid and the 60 s hedge buy rule (items 242, 243 in `open-review-items.md`).
-- **Not run:** `src/test/addOnStopSimpleContinuous.test.ts` was rewritten and not run.
-- **Reconcile the user's net figure** (40,267 at about 12:50 vs platform 31,040.75 at close; `status net` at close 31,044.00).
