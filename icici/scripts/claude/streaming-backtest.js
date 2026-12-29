@@ -57,21 +57,10 @@ function* inTimeOrder(rows, file) {
     while (head < pending.length) yield pending[head++];
 }
 
-// NIFTY rows of Pcr.csv as [{ at, v }] in time order. Its contracts column is quoted JSON with commas, so only the columns around it are matched.
-function pcrRows(file) {
-    const out = [];
-    for (const line of lines(file)) {
-        const m = /^"[^"]*","NIFTY",([0-9.]+),.*,"(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)"\s*$/.exec(line);
-        if (m) out.push({ at: RealDate.parse(`${m[2]}T${m[3]}`), v: Number(m[1]) });
-    }
-    return out.sort((a, b) => a.at - b.at);
-}
-
-// opts: pcrFile (optional; without it getPCR gives null), day, niftyFile, optionFile, strategyType (the config.yml block's type), Strategy (its class), variants.
+// opts: day, niftyFile, optionFile, strategyType (the config.yml block's type), Strategy (its class), variants.
 // Each variant: { userId, overrides (config keys), setup?(strategy, { contractOf }) }. Returns { from, to, variants: [{ day, trades, alerts }] },
 // or null when a file has no NIFTY tick.
-async function runDay({ day, niftyFile, optionFile, pcrFile, strategyType, Strategy, variants }) {
-    const pcr = pcrFile ? pcrRows(pcrFile) : [];
+async function runDay({ day, niftyFile, optionFile, strategyType, Strategy, variants }) {
     const niftyIt = inTimeOrder(niftyRows(niftyFile), niftyFile), optionIt = inTimeOrder(niftyRows(optionFile), optionFile);
     let n = niftyIt.next().value, o = optionIt.next().value;
     if (!n || !o) return null;
@@ -108,7 +97,7 @@ async function runDay({ day, niftyFile, optionFile, pcrFile, strategyType, Strat
     const cancel = (book, tsym) => { for (const [id, x] of book) if (x.tsym === tsym) book.delete(id); return { filledQty: 0, cancelFailed: false }; };
     // One client for all variants; every call carries the strategy's userId, which picks that variant's books.
     const client = {
-        getPCR: async () => { let v = null; for (const r of pcr) { if (r.at > fakeNow) break; v = r.v; } return v; },
+        getPCR: async () => null,
         resolveOptionContract: async (_u, p) => {
             const c = dirMap.get(U.contractKey(p.strike, p.right));
             if (!c) throw new Error(`no ticks for ${p.strike}${p.right}`);
@@ -124,6 +113,14 @@ async function runDay({ day, niftyFile, optionFile, pcrFile, strategyType, Strat
         cancelRestingLimitSells: async (u, p) => cancel(users.get(u).sells, p.tradingSymbol),
         chunkedSquareOff: async (u, p) => { const ctx = users.get(u); await sell(ctx, p.tradingSymbol, p.quantity, price(byTsym.get(p.tradingSymbol).token), ctx.closeWhy.get(p.tradingSymbol) || 'market close'); return { quantity: p.quantity }; },
         getOpenTrades: async () => [],
+        getPendingSells: async (u, _broker, tsym) => [...users.get(u).sells.values()].filter((x) => x.tsym === tsym).map((x) => ({ quantity: x.qty, price: x.limit, stop: x.stop })),
+        // A stop sell replaces the contract's resting sells: the whole held quantity, as a limit at the given price.
+        restStopSell: async (u, p) => {
+            const ctx = users.get(u), h = ctx.held.get(p.tradingSymbol), q = h ? h.qty : 0;
+            cancel(ctx.sells, p.tradingSymbol);
+            if (q) ctx.sells.set(`X${++seq}`, { tsym: p.tradingSymbol, qty: q, limit: p.price, stop: true });
+            return { restingQuantity: q, placedQuantity: q };
+        },
         stats: async () => ({}),
     };
     dist('processes/strategies/OrderClient').default.getInstance = () => client;
@@ -202,7 +199,7 @@ async function runDay({ day, niftyFile, optionFile, pcrFile, strategyType, Strat
                 if (s.tsym !== c.tsym || !(tick.ltp >= s.limit)) continue;
                 ctx.sells.delete(id);
                 const h = ctx.held.get(s.tsym);
-                if (h) { ctx.trades.push({ tsym: s.tsym, entryAt: h.at, exitAt: fakeNow, entry: h.avg, exit: s.limit, qty: s.qty, pnl: (s.limit - h.avg) * s.qty, why: 'target' }); h.qty -= s.qty; if (h.qty <= 0) ctx.held.delete(s.tsym); }
+                if (h) { ctx.trades.push({ tsym: s.tsym, entryAt: h.at, exitAt: fakeNow, entry: h.avg, exit: s.limit, qty: s.qty, pnl: (s.limit - h.avg) * s.qty, why: s.stop ? 'stop' : 'target' }); h.qty -= s.qty; if (h.qty <= 0) ctx.held.delete(s.tsym); }
                 await ctx.strategy.updateTrade({ tsym: s.tsym, broker: ctx.broker, action: 'Sell', quantity: s.qty, price: s.limit, brokerOrderId: id });
             }
             const quote = { token: c.token, ltp: tick.ltp, ltt: String(tick.ltt / 1000), tbq: tick.tbq, tsq: tick.tsq };
