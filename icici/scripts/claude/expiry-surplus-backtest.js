@@ -1,19 +1,19 @@
 // BACKTEST ONLY: the real ExpiryStrategy (NIFTY block) with target 15, stop 10, the order-book surplus alone as the signal (no PCR) and no hard
 // (complete) stop: a leg at -10 is sold only when the surplus favours the other side. Production code is not touched. Run by expiry-surplus-backtest.sh.
 // BACKTEST ONLY: plain buy and sell on the order-book surplus. Buy the favoured side (ATM, limit at LTP), sell at +15 (resting limit) or at -10
-// (market), then start again from the signal. No PCR, hedge, averaging or re-buy at the old price. Run by expiry-surplus-backtest.sh.
+// (market), then start again from the signal; no more buys that day after 2 losing trades. No PCR, hedge, averaging or re-buy at the old price. Run by expiry-surplus-backtest.sh.
 // Amount, maxProfit and the unfilled-buy limits (driftPoints, 5 minutes) come from the Expiry-NIFTY block. Production code is not touched.
 const fs = require('fs'), path = require('path');
 const { runDay } = require('./streaming-backtest');
 const dist = (m) => require(path.resolve('dist', m));
 
-const TARGET = 15, STOP = 10, SIGNAL_MS = 15000, ENTRY_MS = 5 * 60000, LOT = 65;
+const TARGET = 15, STOP = 10, SIGNAL_MS = 15000, ENTRY_MS = 5 * 60000, LOT = 65, MAX_LOSS_TRADES = 2;
 
 class BuySell {
     constructor(userId) {
         this.userId = userId;
         this.ltp = new Map(); this.depth = new Map(); this.signalAt = 0;
-        this.buy = null; this.leg = null; this.peak = 0; this.dayPnl = 0; this.skipped = 0;
+        this.buy = null; this.leg = null; this.peak = 0; this.dayPnl = 0; this.legPnl = 0; this.losses = 0; this.skipped = 0;
     }
     get client() { return dist('processes/strategies/OrderClient').default.getInstance(); }
     inWindow() { const h = new Date().getHours(); return h >= 10 && h < 15; }
@@ -55,7 +55,7 @@ class BuySell {
             }
             return;
         }
-        if (!this.inWindow() || this.dayPnl >= this.maxProfit || Date.now() - this.signalAt < SIGNAL_MS) return;
+        if (!this.inWindow() || this.losses >= MAX_LOSS_TRADES || this.dayPnl >= this.maxProfit || Date.now() - this.signalAt < SIGNAL_MS) return;
         const right = await this.signal();
         if (!right) return;
         const c = await this.contract(Math.round(this.spot / 50) * 50, right);
@@ -76,9 +76,10 @@ class BuySell {
             await this.client.brokerPlaceLimitSellBare(this.userId, { tradingSymbol: t.tsym, quantity: t.quantity, price: Math.round((t.price + TARGET) * 20) / 20 });
             return;
         }
-        this.dayPnl += (t.price - this.leg.entry) * t.quantity;
+        const pnl = (t.price - this.leg.entry) * t.quantity;
+        this.dayPnl += pnl; this.legPnl += pnl;
         this.leg.qty -= t.quantity;
-        if (this.leg.qty <= 0) { this.leg = null; this.signalAt = 0; }
+        if (this.leg.qty <= 0) { if (this.legPnl < 0) this.losses++; this.legPnl = 0; this.leg = null; this.signalAt = 0; }
     }
 }
 
