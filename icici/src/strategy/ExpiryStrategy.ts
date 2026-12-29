@@ -13,33 +13,32 @@ import MomentumSignal from './MomentumSignal';
 import ContractSelection from './ContractSelection';
 import { MOCK_BROKER } from '../constants';
 import { exitDistance, exitRulesFrom, ExitRules } from './exitRules';
-import { ExBroker, ExPending, ExState, MAX_ENTRY_RETRIES, PENDING_MAX_AGE_MS, Right, atmStrike, classifyExit, drifted, nextAfterExit, opposite } from './expiryCycle';
+import { ExBroker, ExState, PENDING_MAX_AGE_MS, Right, atmStrike, classifyExit, drifted } from './expiryCycle';
+import { INDEX_LOT_SIZE } from '../constants';
 
-// Buys one option side of the block's index (NIFTY or SENSEX) once the block is enabled and inside the TimeWindow (10:00-15:00, Strategy.isTimeInRange) and keeps cycling it. Pure rules: expiryCycle.ts.
+// Plain buy and sell on the order-book surplus, for the block's index (NIFTY or SENSEX): buy, sell at the target or the stop, start again. No PCR, no
+// opposite-side hedge, no averaging, no re-buy at the old price and no second (hard) stop. Pure rules: expiryCycle.ts.
 //
-// Per broker (independent: each broker has its own cycle, leg, pending entry and retry count; `startCycle(..., [broker])`):
-//   1. First entry as soon as the strategy is enabled and the TimeWindow is open: the ATM option (nearest expiry, also on its own expiry day) of the side PCR and the order-book surplus BOTH favour (it waits until they agree), ONE limit buy at the
-//      central order price (best bid), quantity from maxInvestment (per broker; maxInvestmentByBroker overrides one broker). Target and stop in option points from the fill.
-//   2. Target hit: the position is sold at the target, and the SAME contract is bought again with a limit at the ORIGINAL bought price.
-//   3. Stop hit (LTP at entry - completeStop): the leg is sold only when PCR and the order-book surplus BOTH point to the OPPOSITE right; otherwise it
-//      is held and checked again. The sell is a limit at the stop price (at the LTP when already below it), resting until filled (order/stopSell.ts).
-//      The broker-side protection sits at entry - 2 x completeStop and sells regardless of the signal. After either, the OPPOSITE right is bought
-//      (fresh ATM, best bid) only once both signals point to it; until then the buy waits (to the end of the TimeWindow).
-//   4. Drift: while ANY buy (the first entry or a re-buy) is unfilled and the option's LTP is more than `driftPoints` above its limit price, the order is
-//      cancelled and the OPPOSITE right is bought (fresh ATM). A buy that has partly filled is not flipped: what filled is protected normally.
-//   5. A close that is neither target nor stop (end of day, a manual sell) ends it on that broker. Nothing is bought after the end-of-day close.
-//   6. Every buy (first, re-buy, opposite, drift flip) is placed only inside the TimeWindow; a pending buy waits for it (runPending).
-//   7. entryEndTime ('HH:mm', optional, block only): from then on no buy of any kind, a pending one is dropped and a resting one cancelled (what had
-//      filled keeps its exits). It can only shorten the TimeWindow. Bypassed in mock mode, like the TimeWindow.
-//   8. maxProfitableTrades (optional): per broker per day, no new buy once profitable minus losing closed trades reaches it (as GammaBurst). -1, 0 or
-//      absent = no count limit (the max-profit latch still applies; there is no maxLoss rule in this strategy).
+// Per broker (independent: each broker has its own cycle, leg, pending entry and loss count; `startCycle(..., [broker])`):
+//   1. Entry, inside the TimeWindow (10:00-15:00): the ATM option (nearest expiry, also on its own expiry day) of the side the order-book surplus
+//      (tbq - tsq) favours, ONE limit buy at the central order price (best bid), quantity from maxInvestment (per broker; maxInvestmentByBroker overrides
+//      one broker). No side, or one lot above the budget: it waits.
+//   2. Exit: target and stop (`completeStop`) in option points from the fill. At the stop the leg is sold by a limit at the stop price (at the LTP
+//      when already below it) that rests until filled (order/stopSell.ts).
+//   3. After a target or stop (or a platform lock sell) the next entry is taken from the signal again. A close that is neither (end of day, a manual
+//      sell) ends it for the day on that broker.
+//   4. A buy with nothing filled (refused, cancelled, entryTimeoutMinutes, or the LTP more than `driftPoints` above its limit) is dropped and the
+//      next entry is taken from the signal again. A buy that has partly filled is kept: what filled is protected normally.
+//   5. maxLossTrades (optional): per broker per day, no new buy once that many trades closed at a loss. -1, 0 or absent = no limit.
+//   6. maxProfitableTrades (optional): no new buy once profitable minus losing closed trades reaches it. -1, 0 or absent = no limit.
+//   7. entryEndTime ('HH:mm', optional, block only): from then on no buy, a pending one is dropped and a resting one cancelled. It can only shorten
+//      the TimeWindow. Bypassed in mock mode, like the TimeWindow. Nothing is bought after the end-of-day close.
 // Every new buy first checks the global max-profit latch of (this strategy, that broker); the order process also refuses a latched buy.
 //
-// Config: right (CE|PE; required by the validator, not used to pick a side), maxInvestment, target, completeStop (points or "N%"; both required, not none; block or settings), driftPoints (option points),
-// brokers, index (NIFTY, the default, or SENSEX). A NIFTY block is driven by NIFTY ticks and steps strikes by 50; a SENSEX block is driven by SENSEX
-// ticks (processSensexQuote), steps strikes by 100 and trades BFO options. entryTimeoutMinutes (block or settings) cancels an unfilled buy; the cycle then retries the same buy up to twice.
-const SIGNAL_CHECK_MS = 15_000; // how often a leg past its stop (or a waiting opposite buy) re-reads PCR and the order book
-const HARD_STOP_MULTIPLE = 2;
+// Config: right (CE|PE; required by the validator, not used), maxInvestment, target, completeStop (the stop; points or "N%"; both required, not none;
+// block or settings), maxLossTrades, driftPoints (option points), brokers, index (NIFTY, the default, or SENSEX). A NIFTY block is driven by NIFTY
+// ticks and steps strikes by 50; a SENSEX block is driven by SENSEX ticks (processSensexQuote), steps strikes by 100 and trades BFO options.
+const SIGNAL_CHECK_MS = 15_000; // how often a waiting entry re-reads the order book
 const ADOPT_CHECK_MS = 60_000; // how often an unknown-outcome entry is looked for at the broker
 
 export default class ExpiryStrategy extends LimitEntryStrategy {
@@ -52,9 +51,8 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
     private driftWarned = false;
     private momentum = new MomentumSignal();
     private selection = new ContractSelection(this, this.momentum);
-    private signalAt = new Map<string, number>(); // `stop:<broker>` / `buy:<broker>` -> last signal read
+    private signalAt = new Map<string, number>(); // `buy:<broker>` -> last signal read
     private signalBusy = new Set<string>();
-    private lastHeld = new Map<string, string>(); // broker -> last 'held' log line (log only on change)
     private lastWaiting = new Map<string, string>(); // broker -> last 'waiting for signal' log line (log only on change; in memory only)
 
     reset(): void {
@@ -136,63 +134,30 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         return { target, stop: Math.max(roundToTick(avg - stopDist), 0.05) };
     }
 
-    // The price of the broker-side protection: HARD_STOP_MULTIPLE x the stop distance below the average. `stop` is exitFor's (the signal stop).
-    private hardStop(avg: number): number {
-        return Math.max(roundToTick(avg - HARD_STOP_MULTIPLE * (avg - this.exitFor(avg).stop)), 0.05);
-    }
-
     private dueForSignal(key: string): boolean {
         if (this.signalBusy.has(key) || Date.now() - (this.signalAt.get(key) ?? 0) < SIGNAL_CHECK_MS) return false;
         this.signalAt.set(key, Date.now());
         return true;
     }
 
-    // The right that PCR and the order-book surplus (tbq - tsq) both favour now; null = they disagree or either is unavailable.
-    private async readSignal(): Promise<{ side: Right | null; text: string; pcrSide?: Right | null; bookSide?: Right | null; pcr?: unknown; ce?: unknown; pe?: unknown }> {
-        const spot = this.underlyingLtp, step = this.strikeStep(), index = this.index();
+    // The right the order-book surplus (tbq - tsq) favours now; null = neither, or unavailable.
+    private async readSignal(): Promise<{ side: Right | null; text: string }> {
+        const spot = this.underlyingLtp;
         if (!(spot > 0)) return { side: null, text: 'no spot yet' };
         try {
-            const pcr = await this.selection.getDirectionByPcr(index, spot);
-            const book = await this.selection.getDirectionBySurplus(index, spot, step, this.skipNearestExpiryDay());
-            return { side: pcr.side === book.side ? book.side : null, pcrSide: pcr.side, bookSide: book.side, pcr: pcr.pcr, ce: book.ce, pe: book.pe, text: `PCR ${pcr.pcr ?? 'n/a'}, surplus CE ${book.ce ?? 'n/a'} PE ${book.pe ?? 'n/a'}` };
+            const book = await this.selection.getDirectionBySurplus(this.index(), spot, this.strikeStep(), this.skipNearestExpiryDay());
+            return { side: book.side, text: `surplus CE ${book.ce ?? 'n/a'} PE ${book.pe ?? 'n/a'}` };
         } catch (e: any) {
             return { side: null, text: `signal unavailable (${e?.message ?? e})` };
         }
     }
 
-    // One line per change while a buy waits for the signals to agree: each signal's own side, so a disagreement is visible.
-    private logWaiting(broker: string, sig: { side: Right | null; text: string; pcrSide?: Right | null; bookSide?: Right | null; pcr?: unknown; ce?: unknown; pe?: unknown }, wanted?: Right): void {
-        const line = sig.pcrSide !== undefined
-            ? `waiting for signal: PCR ${sig.pcr ?? 'n/a'} -> ${sig.pcrSide ?? 'none'}, surplus CE ${sig.ce ?? 'n/a'} PE ${sig.pe ?? 'n/a'} -> ${sig.bookSide ?? 'none'}, agree: ${sig.side ?? 'none'}${wanted && sig.side && sig.side !== wanted ? ` (needs ${wanted})` : ''}`
-            : `waiting for signal: ${sig.text}`; // no spot yet / signal unavailable (error text)
+    // One line per change while an entry waits.
+    private logWaiting(broker: string, why: string): void {
+        const line = `waiting: ${why}`;
         if (this.lastWaiting.get(broker) === line) return;
         this.lastWaiting.set(broker, line);
         Log.log(`[${this.logTag}] ${broker} ${line}`);
-    }
-
-    // A held leg at or below its stop: sold only when both signals point to the opposite right. Not awaited by the tick handler - the order-book
-    // read is answered by option ticks delivered to this same handler.
-    private async checkStop(leg: Leg, ltp: number): Promise<void> {
-        const broker = leg.broker, key = `stop:${broker}`;
-        const right = this.bs(broker).cycleRight;
-        if (!right || !this.dueForSignal(key)) return;
-        this.signalBusy.add(key);
-        try {
-            const sig = await this.readSignal();
-            if (this.state.legs[broker] !== leg || leg.status !== 'filled' || leg.closing || leg.stopSell || leg.soldQty >= leg.filledQty) return;
-            const stop = this.exitFor(this.avgPrice(leg)).stop;
-            if (sig.side !== opposite(right)) {
-                const line = `${leg.tsym}: past the stop ${stop} but HELD - signal ${sig.side ?? 'none'}`;
-                if (this.lastHeld.get(broker) !== line) Log.log(`[${this.logTag}] ${broker} ${line} (${sig.text}, ltp ${ltp}); hard stop ${this.hardStop(this.avgPrice(leg))}`);
-                this.lastHeld.set(broker, line);
-                return;
-            }
-            Log.log(`[${this.logTag}] ${broker} ${leg.tsym}: past the stop ${stop} and the signal is ${sig.side} (${sig.text}) - selling`);
-            leg.stop = roundToTick(Math.min(stop, ltp));
-            await this.restStop(leg, ltp);
-        } finally {
-            this.signalBusy.delete(key);
-        }
     }
 
     // The stop is a limit sell at the calculated stop price (average entry - completeStop), never priced from the market (util/calculatedStop.ts).
@@ -204,7 +169,7 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         const stops = (await OrderClient.getInstance().getPendingSells(this.userId, leg.broker, leg.tsym)).filter((o) => o.stop);
         if (stops.length === 0) return false;
         const covered = stops.reduce((s, o) => s + Number(o.quantity || 0), 0);
-        leg.stop = this.hardStop(this.avgPrice(leg));
+        leg.stop = this.exitFor(this.avgPrice(leg)).stop;
         const price = stops[0].price ?? leg.stop;
         leg.stopSell = { price, covered };
         leg.exit = 'self';
@@ -219,7 +184,7 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         if (await this.takeOverRestingStop(leg)) return;
         if (await this.takeOverRestingSells(leg)) return;
         const ex = this.exitFor(this.avgPrice(leg));
-        await this.protectLeg(leg, ex.target, this.hardStop(this.avgPrice(leg)));
+        await this.protectLeg(leg, ex.target, ex.stop);
     }
 
     // Any resting sell of this contract (a target sell placed before a restart, or for a lot adopted from the broker) is the leg's exit: no second
@@ -230,7 +195,7 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         if (covered <= 0) return false;
         const ex = this.exitFor(this.avgPrice(leg));
         const unsold = leg.filledQty - leg.soldQty;
-        leg.stop = this.hardStop(this.avgPrice(leg));
+        leg.stop = ex.stop;
         this.armSelfStop(leg);
         if (covered < unsold) {
             await OrderClient.getInstance().brokerPlaceLimitSellBare(this.userId, {
@@ -239,7 +204,7 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         }
         leg.exit = 'self';
         this.save();
-        Log.log(`[${this.logTag}] ${leg.broker} ${leg.tsym}: a resting sell of ${covered} is already there - kept as the exit${covered < unsold ? `, the other ${unsold - covered} sells @ ${ex.target}` : ''}; hard stop ${leg.stop} watched on ticks`);
+        Log.log(`[${this.logTag}] ${leg.broker} ${leg.tsym}: a resting sell of ${covered} is already there - kept as the exit${covered < unsold ? `, the other ${unsold - covered} sells @ ${ex.target}` : ''}; stop ${leg.stop} watched on ticks`);
         return true;
     }
 
@@ -301,7 +266,7 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         if (leg.exit === 'exitMonitor') {
             // Attached again: the watch (off once a stop was hit) is back on and holds the levels of the new average.
             const lv = this.exitFor(this.avgPrice(leg));
-            const res = await OrderClient.getInstance().attachProtection(this.userId, { broker: leg.broker as any, tradingSymbol: leg.tsym, targetPrice: lv.target, stopLossPrice: this.hardStop(this.avgPrice(leg)) });
+            const res = await OrderClient.getInstance().attachProtection(this.userId, { broker: leg.broker as any, tradingSymbol: leg.tsym, targetPrice: lv.target, stopLossPrice: lv.stop });
             leg.exit = res.mode;
             return;
         }
@@ -316,11 +281,11 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         await OrderClient.getInstance().brokerPlaceLimitSellBare(this.userId, {
             broker: leg.broker as any, tradingSymbol: leg.tsym, instrumentToken: leg.token, quantity: delta, price: ex.target, exchange: leg.exchange,
         });
-        leg.stop = this.hardStop(this.avgPrice(leg));
-        Log.log(`[${this.logTag}] ${leg.broker} ${leg.tsym}: extra resting sell ${delta} @ ${ex.target} for the later fill, hard stop ${leg.stop}`);
+        leg.stop = ex.stop;
+        Log.log(`[${this.logTag}] ${leg.broker} ${leg.tsym}: extra resting sell ${delta} @ ${ex.target} for the later fill, stop ${leg.stop}`);
     }
 
-    // ---- option ticks: the drift of an unfilled buy, then the usual tick stop of a held leg ----
+    // ---- option ticks: the drift of an unfilled buy, then the stop of a held leg ----
 
     canHandleOptionQuote(quote: OptionQuote): boolean {
         const token = String(quote.token);
@@ -346,23 +311,30 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
                 if (drifted(ltp, leg.price, limit)) await this.onDrift(leg, ltp, limit);
             }
         }
-        await super.processOptionQuote(quote);
-        if (!(ltp > 0) || isPastEodClose()) return;
-        for (const leg of this.legs()) {
-            if (leg.token !== String(quote.token) || !this.held(leg) || leg.closing || leg.stopSell || !(this.avgPrice(leg) > 0)) continue;
-            let stop: number;
-            try { stop = this.exitFor(this.avgPrice(leg)).stop; } catch { continue; } // reported by the exit placement
-            if (ltp <= stop) void this.checkStop(leg, ltp).catch((e: any) => Log.log(`[${this.logTag}] ${leg.broker} ${leg.tsym}: stop check failed: ${e?.message ?? e}`));
+        // The stop, before the base engine's own tick stop, so that the sell is priced at the LTP when the price is already below the stop.
+        if (ltp > 0 && !isPastEodClose()) {
+            for (const leg of this.legs()) {
+                if (leg.token === String(quote.token) && this.held(leg)) await this.checkStop(leg, ltp);
+            }
         }
+        await super.processOptionQuote(quote);
     }
 
-    // The buy is cancelled and the opposite right becomes the broker's pending entry. Only when the cancel really left nothing filled: a partial fill
-    // (or a failed cancel, retried on a later tick) never flips.
+    private async checkStop(leg: Leg, ltp: number): Promise<void> {
+        if (leg.closing || leg.stopSell || !(this.avgPrice(leg) > 0)) return;
+        let stop: number;
+        try { stop = this.exitFor(this.avgPrice(leg)).stop; } catch { return; } // reported by the exit placement
+        if (ltp > stop) return;
+        leg.stop = roundToTick(Math.min(stop, ltp));
+        await this.restStop(leg, ltp);
+    }
+
+    // The buy is cancelled and the next entry is taken from the signal. Only when the cancel really left nothing filled: a partial fill (or a failed
+    // cancel, retried on a later tick) is kept.
     private async onDrift(leg: Leg, ltp: number, limit: number): Promise<void> {
         const broker = leg.broker;
         const b = this.bs(broker);
-        const right = b.cycleRight;
-        if (!right || !b.seq) return;
+        if (!b.seq) return;
         this.drifting.add(broker);
         try {
             Log.log(`[${this.logTag}] DRIFT on ${broker} ${leg.tsym}: ltp ${ltp} is more than ${limit} above the unfilled buy @ ${leg.price} - cancelling it`);
@@ -371,10 +343,9 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
             this.unwatch(leg);
             if (this.entryWindowEnded()) return; // the cancel ran past the entry end: decideCycleEnd closes the cycle
             b.decidedKey = this.cycleKey(broker, b.seq); // this cycle's end is decided here (not the nothing-filled retry)
-            b.retries = 0;
-            b.pending = { right: opposite(right), reason: 'drift: buy the opposite right', at: Date.now() };
+            this.queueEntry(broker, 'drift: start again');
             this.save();
-            Log.log(`[${this.logTag}] ${broker}: ${right} buy cancelled after the drift -> BUY ${b.pending.right} next`);
+            Log.log(`[${this.logTag}] ${broker}: buy cancelled after the drift -> next entry from the signal`);
         } finally {
             this.drifting.delete(broker);
         }
@@ -384,6 +355,14 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
 
     private pastEntryWindow(): boolean {
         return isPastEodClose() || this.entryWindowEnded();
+    }
+
+    private queueEntry(broker: string, reason: string): void {
+        this.bs(broker).pending = { needsSignal: true, reason, at: Date.now() };
+    }
+
+    private lossTrades(broker: string): number {
+        return Object.entries(this.state.tradePnl ?? {}).filter(([k, pnl]) => k.startsWith(`${broker}|`) && pnl < 0).length;
     }
 
     private decideCycleEnd(broker: string): void {
@@ -405,22 +384,13 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         }
         b.decidedKey = key;
         if (!leg || leg.filledQty <= 0) {
-            const tries = b.retries ?? 0;
-            // A permanent rejection (IP, login, order parameters) placed nothing and uses up no retry: the entry waits out the broker's pause.
-            const refused = this.retry.permanent(`entry:${broker}`);
-            if (right && (refused || tries < MAX_ENTRY_RETRIES) && !this.pastEntryWindow()) {
-                b.retries = refused ? tries : tries + 1;
-                b.pending = { needsSignal: b.cycleNeedsSignal, right: b.cycleBySignal ? undefined : right, price: b.cyclePrice, strike: b.cyclePrice !== undefined ? b.cycleStrike : undefined, reason: 'entry not filled', at: Date.now() };
-                Log.log(`[${this.logTag}] ${tag} ended with nothing filled (entry refused, cancelled or unaffordable) - trying ${b.cycleBySignal ? 'the signal side' : right} again (${b.retries}/${MAX_ENTRY_RETRIES})`);
-            } else if (this.entryWindowEnded()) {
-                Log.log(`[${this.logTag}] ${tag} ended with nothing filled after the entry end time - no further entry on ${broker}`);
-            } else {
-                Log.log(`[${this.logTag}] ALERT: ${tag} ended with nothing filled${tries >= MAX_ENTRY_RETRIES ? ` ${tries} times in a row` : ''} - no further entry today on ${broker}`);
+            if (!this.pastEntryWindow()) {
+                this.queueEntry(broker, 'entry not filled');
+                Log.log(`[${this.logTag}] ${tag} ended with nothing filled (entry refused or cancelled) - next entry from the signal`);
             }
             this.save();
             return;
         }
-        b.retries = 0;
         this.recordClosedTrades();
         if (leg.soldQty <= 0 || !right) { this.save(); return; }
         if (this.pastEntryWindow()) {
@@ -436,10 +406,10 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         // Rule: a close the platform's own lock sell made (booked by reconcile as platformClosed) that is neither at the target nor at the stop is a 'lock' exit.
         const lockedByPlatform = byPrice === 'other' && leg.platformClosed === true;
         const kind = lockedByPlatform ? 'lock' : byPrice === 'other' && leg.stopSell ? 'stop' : byPrice; // a triggered stop sell may fill above its price: still the stop
-        const next = nextAfterExit(kind, right, b.cycleStrike, entry);
-        if (next) {
-            b.pending = next;
-            Log.log(`[${this.logTag}] ${kind === 'target' ? 'TARGET' : kind === 'lock' ? 'LOCK' : 'STOP'} on ${broker}: ${right} ${leg.tsym} bought @ ${entry.toFixed(2)}, sold @ ${exitPx.toFixed(2)} (target ${ex.target}, stop ${ex.stop}) -> ${next.reason}${next.price !== undefined ? ` @ ${next.price.toFixed(2)}` : ''}: BUY ${next.right}`);
+        if (kind !== 'other') {
+            this.queueEntry(broker, 'next entry');
+            this.signalAt.delete(`buy:${broker}`);
+            Log.log(`[${this.logTag}] ${kind.toUpperCase()} on ${broker}: ${right} ${leg.tsym} bought @ ${entry.toFixed(2)}, sold @ ${exitPx.toFixed(2)} (target ${ex.target}, stop ${ex.stop}) - losing trades today ${this.lossTrades(broker)} -> next entry from the signal`);
         } else {
             Log.log(`[${this.logTag}] ${tag}: ${right} ${leg.tsym} bought @ ${entry.toFixed(2)}, sold @ ${exitPx.toFixed(2)} - neither the target (${ex.target}) nor the stop (${ex.stop}) (end-of-day or manual close) - no further entry on ${broker}`);
         }
@@ -469,7 +439,7 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
     private maybeFirstEntry(broker: string): void {
         const b = this.bs(broker);
         if (b.seq || b.pending || this.entryWindowEnded()) return; // past the entry end nothing is queued (it would be dropped and queued again every tick)
-        b.pending = { needsSignal: true, reason: 'first entry', at: Date.now() }; // no right: the signals pick it (runPending)
+        this.queueEntry(broker, 'first entry');
         this.save();
     }
 
@@ -479,7 +449,7 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         const b = this.bs(broker);
         const p = b.pending;
         if (!p || this.placingNext) return;
-        const drop = (why: string, alert = false) => { b.pending = undefined; this.save(); Log.log(`[${this.logTag}] ${alert ? 'ALERT: ' : ''}${broker} ${p.reason}: BUY ${p.right ?? '(signal side)'} not placed - ${why}`); };
+        const drop = (why: string, alert = false) => { b.pending = undefined; this.save(); Log.log(`[${this.logTag}] ${alert ? 'ALERT: ' : ''}${broker} ${p.reason}: buy not placed - ${why}`); };
         if (this.entryWindowEnded()) return drop(`the entry end time ${(this.cfg() as any).entryEndTime} has passed`);
         // Every buy waits for the TimeWindow (Strategy.isTimeInRange: 10:00-15:00). Before it the pending entry is kept fresh, so the 2-minute age limit
         // only counts inside the window; after it the entry is dropped. Exits and the stop / target logic never wait for it.
@@ -495,6 +465,8 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         if (!(this.underlyingLtp > 0)) return;
         // Recorded before startCycle replaces this broker's leg, whatever the limit is now (it may be turned on later in the day).
         this.recordClosedTrades();
+        const maxLoss = Number((this.cfg() as any).maxLossTrades) || 0;
+        if (maxLoss > 0 && this.lossTrades(broker) >= maxLoss) return drop(`maxLossTrades ${maxLoss} reached`);
         const limit = Number((this.cfg() as any).maxProfitableTrades) || 0;
         if (limit > 0 && this.netProfitableTrades(broker) >= limit) return drop(`maxProfitableTrades ${limit} reached (net ${this.netProfitableTrades(broker)})`);
         if (this.pastEntryWindow()) return drop('the end-of-day close has passed');
@@ -504,45 +476,43 @@ export default class ExpiryStrategy extends LimitEntryStrategy {
         } catch (e: any) { return drop(String(e?.message ?? e), true); }
         if (await isGlobalMaxProfitLatched(this.userId, normalizeBrokerName(broker))) return drop(`the global max profit is hit today on ${broker}`);
         if (b.pending !== p || this.legBusy(broker) || this.placingNext) return; // changed while awaiting
-        let right = p.right;
-        if (p.needsSignal) {
-            p.at = Date.now(); // waiting for the signal is not staleness
-            const key = `buy:${broker}`;
-            if (!this.dueForSignal(key)) return;
-            this.signalBusy.add(key);
-            let sig: Awaited<ReturnType<typeof this.readSignal>>;
-            try { sig = await this.readSignal(); } finally { this.signalBusy.delete(key); }
-            if (b.pending !== p) return;
-            if (!sig.side || (p.right && sig.side !== p.right)) { this.logWaiting(broker, sig, p.right); return; }
-            if (this.legBusy(broker) || this.placingNext) return;
-            right = sig.side;
-            this.lastWaiting.delete(broker); // the next wait after this trade is logged again
-            Log.log(`[${this.logTag}] ${broker}: the signal is ${sig.side} (${sig.text}) - buying`);
-        }
-        if (!right) return; // a pending without a right is always signal-gated
         const retryKey = `entry:${broker}`;
-        if (!this.retry.due(retryKey)) { // a failed entry waits out its back-off or its broker's pause: not stale while it waits
-            p.at = Date.now();
-            if (this.retry.permanent(retryKey) && p.price !== undefined) { p.price = undefined; p.strike = undefined; this.save(); } // the old price is not used later
-            return;
+        if (!this.retry.due(retryKey)) { p.at = Date.now(); return; } // a failed entry waits out its back-off or its broker's pause
+        p.at = Date.now(); // waiting for the signal or an affordable price is not staleness
+        const key = `buy:${broker}`;
+        if (!this.dueForSignal(key)) return;
+        this.signalBusy.add(key);
+        let right: Right | null = null;
+        const index = this.index();
+        const strike = atmStrike(this.underlyingLtp, this.strikeStep());
+        try {
+            const sig = await this.readSignal();
+            if (!sig.side) return this.logWaiting(broker, `no side from the order book (${sig.text})`);
+            // Checked before a cycle is started: a budget below one lot must not use up a cycle every time.
+            const client = OrderClient.getInstance();
+            const c = await client.resolveOptionContract(this.userId, { broker: broker as any, index, strike, right: sig.side, skipNearestExpiryDay: this.skipNearestExpiryDay() });
+            const price = (await client.getOrderPrice(this.userId, { tradingSymbol: c.tsym, token: c.token, exchange: c.exchange, side: 'BUY', broker })).price;
+            const budget = investmentForBroker(this.cfg() as any, broker);
+            if (!(this.sizeOrder(budget, price, index) > 0)) return this.logWaiting(broker, `one lot of ${c.tsym} at ${price} is above the budget ${budget} (lot ${INDEX_LOT_SIZE[index]})`);
+            right = sig.side;
+            Log.log(`[${this.logTag}] ${broker}: the order book favours ${right} (${sig.text}) - buying`);
+        } catch (e: any) {
+            return this.logWaiting(broker, `the contract or its price could not be read (${e?.message ?? e})`);
+        } finally {
+            this.signalBusy.delete(key);
         }
+        if (b.pending !== p || this.legBusy(broker) || this.placingNext) return; // changed while awaiting
+        this.lastWaiting.delete(broker);
         this.placingNext = true;
         try {
             b.seq = (b.seq ?? 0) + 1;
-            const key = this.cycleKey(broker, b.seq);
-            const index = this.index();
-            const strike = p.price !== undefined && p.strike ? p.strike : atmStrike(this.underlyingLtp, this.strikeStep());
+            const cycle = this.cycleKey(broker, b.seq);
             b.pending = undefined;
             b.cycleRight = right;
-            b.cycleBySignal = !p.right;
             b.cycleStrike = strike;
-            b.cyclePrice = p.price;
-            b.cycleNeedsSignal = p.needsSignal;
             this.save();
-            Log.log(`[${this.logTag}] ${broker} ${p.reason}: BUY ${right} ${strike} (nearest expiry)${p.price !== undefined ? ` limit ${p.price.toFixed(2)}` : ' limit at the best bid'} [${key}]`);
-            await this.startCycle(key, { index, strike, right },(br) => investmentForBroker(this.cfg() as any, br),
-                // A fixed price (buy again at the original price) stays as given; otherwise undefined = the central order price (the best bid).
-                p.price !== undefined ? async () => roundToTick(p.price as number) : undefined, [broker]);
+            Log.log(`[${this.logTag}] ${broker} ${p.reason}: BUY ${right} ${strike} (nearest expiry) limit at the best bid [${cycle}]`);
+            await this.startCycle(cycle, { index, strike, right }, (br) => investmentForBroker(this.cfg() as any, br), undefined, [broker]);
             const leg = this.state.legs[broker];
             if (leg && this.unfilledBuy(leg) && this.driftPoints() !== null) this.armSelfStop(leg);
         } finally {

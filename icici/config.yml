@@ -523,8 +523,9 @@ strategies:
     right: CE
     maxInvestment: 10000
     maxProfit: 20000
-    target: 5
+    target: 15
     completeStop: 10
+    maxLossTrades: 2
     driftPoints: 10
     entryEndTime: '15:00'
     index: NIFTY
@@ -541,8 +542,9 @@ strategies:
     right: PE
     maxInvestment: 100000
     maxProfit: 20000
-    target: 5
-    completeStop: 50
+    target: 15
+    completeStop: 10
+    maxLossTrades: 2
     driftPoints: 10
     index: SENSEX
     brokers:

@@ -2,10 +2,6 @@
 
 export type Right = 'CE' | 'PE';
 
-export function opposite(r: Right): Right {
-    return r === 'CE' ? 'PE' : 'CE';
-}
-
 // What one broker is to buy next. `price` set = a limit at exactly that price on the SAME strike (the re-buy at the bought price after a target);
 // absent = the ATM strike of the NIFTY level at that moment, limit at the central order price (best bid).
 export interface ExPending {
@@ -47,15 +43,6 @@ export function classifyExit(entry: number, exitPrice: number, target: number, s
     if (exitPrice > entry && exitPrice >= entry + (target - entry) / 2) return 'target';
     if (exitPrice < entry && exitPrice <= entry - (entry - stop) / 2) return 'stop';
     return 'other';
-}
-
-// What follows a closed cycle: a target re-buys the same contract at the bought price, a stop buys the opposite right at the ATM, a platform lock close buys the SAME right again at a fresh ATM (no hedge, no opposite), anything else nothing.
-export function nextAfterExit(kind: ExitKind, right: Right, strike: number | undefined, entryAvg: number): ExPending | null {
-    const at = Date.now();
-    if (kind === 'target') return { right, price: entryAvg, strike, reason: 'target hit: buy again at the same price', at };
-    if (kind === 'stop') return { right: opposite(right), needsSignal: true, reason: 'stop hit: buy the opposite right', at };
-    if (kind === 'lock') return { right, reason: 'platform lock closed the leg: buy the same right again', at };
-    return null;
 }
 
 // A resting BUY limit has drifted away when the market is more than `driftPoints` above its price (it cannot fill unless the price comes back).

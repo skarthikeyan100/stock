@@ -19,7 +19,7 @@ function assert(condition: boolean, message: string) {
 
 let calls: { fn: string; args: any[] }[] = [];
 let optionLtp = 100;
-let signal: 'CE' | 'PE' | null = 'PE'; // what PCR and the order book both favour
+let signal: 'CE' | 'PE' | null = 'CE'; // what the order book favours
 const fake: any = new Proxy({}, {
     get: (_t, fn: string) => async (...args: any[]) => {
         calls.push({ fn, args });
@@ -29,7 +29,6 @@ const fake: any = new Proxy({}, {
             case 'getOptionLtp': return optionLtp;
             case 'getOrderPrice': return { price: optionLtp, bid: optionLtp, ask: optionLtp, ltp: optionLtp, spread: 0 };
             case 'attachProtection': return { mode: 'gtt' };
-            case 'getPCR': return signal === 'PE' ? 1.5 : 0.5;
             case 'restStopSell': return { restingQuantity: 65, placedQuantity: 65 };
             case 'getPendingSells': return []; // no calculated-stop sell resting
             case 'cancelRestingLimitSells': return { cancelFailed: false, filledQty: 0 };
@@ -57,16 +56,13 @@ const trade = (s: any, tsym: string, action: 'Buy' | 'Sell', price: number, brok
 
 const files: string[] = [];
 let timeOpen = true; // stands in for the TimeWindow (Strategy.isTimeInRange, 10:00-15:00)
-// Unless `realFirst`, the signals favour cfg.right for the FIRST entry only, so a case starts on a known side.
-function make(userId: string, extra: any = {}, realFirst = false): any {
+function make(userId: string, extra: any = {}): any {
     const cfg: any = { type: 'ExpiryStrategy', userId, right: 'CE', maxInvestment: 6600, target: 10, completeStop: 10, driftPoints: 10, brokers: ['kite'], index: 'NIFTY', ...extra };
     const s: any = new ExpiryStrategy(userId);
     s.enabled = true;
     s.momentum.readDepth = async (_s: any, tokens: string[]) => new Map(tokens.map((t) => [t, { tbq: signal && t.startsWith(signal) ? 200 : 50, tsq: 100 }]));
     s.isTimeInRange = () => timeOpen;
     s.cfg = () => cfg;
-    const real = s.readSignal.bind(s);
-    s.readSignal = async () => (!realFirst && Object.values<any>(s.state.ex?.brokers ?? {}).some((b) => b.pending?.reason === 'first entry') ? (s.signalAt.clear(), { side: cfg.right, text: 'test' }) : real());
     s.setting = (key: string) => settingFor(cfg, settings, key);
     const file = `/tmp/expiry-test-${userId}-${process.pid}.json`;
     files.push(file);
@@ -107,59 +103,54 @@ function make(userId: string, extra: any = {}, realFirst = false): any {
     await nifty(s);
     assert(buys()[0]?.args[3] === 130, `13500 / (100 x 65) = 2 lots = 130 (got ${buys()[0]?.args[3]})`);
 
-    console.log('  target hit -> buy again at the SAME bought price on the same contract');
+    console.log('  target hit -> sold, then a new ATM entry from the signal (no re-buy at the old price)');
     calls = [];
     s = make('EX-target');
     await nifty(s);
     await trade(s, 'NIFTY23500CE', 'Buy', 100, 'B1');
     const prot = calls.find((c) => c.fn === 'attachProtection');
-    assert(!!prot && prot.args[1].targetPrice === 110 && prot.args[1].stopLossPrice === 80, 'target 110 / hard stop 80 attached on the fill');
+    assert(!!prot && prot.args[1].targetPrice === 110 && prot.args[1].stopLossPrice === 90, 'target 110 / stop 90 attached on the fill');
     await trade(s, 'NIFTY23500CE', 'Sell', 110, 'S1');
-    optionLtp = 125;
+    signal = 'PE';
+    optionLtp = 80;
     await nifty(s, 23620);
-    assert(buys().length === 2 && resolves()[1].right === 'CE' && resolves()[1].strike === 23500, `re-buy on the same CE 23500 although NIFTY moved to 23620 (got ${JSON.stringify(resolves()[1])})`);
-    assert(buys()[1].args[4] === 100, `at the original bought price 100, not the LTP 125 (got ${buys()[1].args[4]})`);
-    optionLtp = 100;
+    assert(buys().length === 2 && resolves().at(-1).right === 'PE' && resolves().at(-1).strike === 23600 && buys()[1].args[4] === 80, `PE at the fresh ATM 23600, at its current price (got ${JSON.stringify(resolves().at(-1))})`);
 
-    console.log('  stop hit -> buy the OPPOSITE right at a fresh ATM');
-    calls = [];
+    console.log('  stop hit -> the next entry follows the signal, which may be the same side');
+    calls = []; signal = 'CE'; optionLtp = 100;
     s = make('EX-stop');
     await nifty(s);
     await trade(s, 'NIFTY23500CE', 'Buy', 100, 'B1');
     await trade(s, 'NIFTY23500CE', 'Sell', 90, 'S1');
-    optionLtp = 70;
     await nifty(s, 23620);
-    assert(buys().length === 2 && resolves()[1].right === 'PE' && resolves()[1].strike === 23600, `PE at the fresh ATM 23600 (got ${JSON.stringify(resolves()[1])})`);
-    assert(buys()[1].args[4] === 70, 'limit at the PE\'s LTP');
-    optionLtp = 100;
+    assert(buys().length === 2 && resolves().at(-1).right === 'CE' && resolves().at(-1).strike === 23600, `CE again, fresh ATM (got ${JSON.stringify(resolves().at(-1))})`);
 
-    console.log('  a stop on the opposite side flips back to CE, only once the signal is CE');
-    await trade(s, 'NIFTY23600PE', 'Buy', 70, 'B2');
-    await trade(s, 'NIFTY23600PE', 'Sell', 60, 'S2');
-    await nifty(s, 23400);
-    assert(buys().length === 2, 'signal still PE: the CE is not bought');
-    signal = 'CE';
-    s.signalAt.clear();
-    await nifty(s, 23400);
-    assert(buys().length === 3 && resolves()[2].right === 'CE' && resolves()[2].strike === 23400, 'PE stopped: CE at the fresh ATM 23400');
-
-    console.log('  past the stop: held while the signal is not the opposite right, sold at the stop price when it is');
+    console.log('  at the stop: sold whatever the signal says, at the LTP when already below the stop');
     calls = []; signal = 'CE';
     s = make('EX-hold');
     await nifty(s);
     await trade(s, 'NIFTY23500CE', 'Buy', 100, 'B1');
-    assert(calls.find((c) => c.fn === 'attachProtection')!.args[1].stopLossPrice === 80, 'protection at the hard stop 80');
-    const settle = () => new Promise((r) => setTimeout(r, 20));
-    await opt(s, 'CE-T', 89); await settle();
-    assert(count('restStopSell') === 0, 'signal CE (the losing side): held');
-    signal = null; s.signalAt.clear();
-    await opt(s, 'CE-T', 89); await settle();
-    assert(count('restStopSell') === 0, 'no agreed signal: held');
-    signal = 'PE'; s.signalAt.clear();
-    await opt(s, 'CE-T', 89); await settle();
-    assert(calls.find((c) => c.fn === 'restStopSell')?.args[1].price === 89, 'signal PE: sold with a limit at the LTP 89 (below the stop 90)');
+    await opt(s, 'CE-T', 91);
+    assert(count('restStopSell') === 0, 'above the stop: held');
+    await opt(s, 'CE-T', 89);
+    assert(calls.find((c) => c.fn === 'restStopSell')?.args[1].price === 89, 'ltp 89 below the stop 90: a limit sell at 89');
 
-    console.log('  drift of the FIRST (unfilled) buy -> cancel, buy the opposite');
+    console.log('  maxLossTrades 2: no more buys after the second losing trade');
+    calls = [];
+    s = make('EX-loss', { maxLossTrades: 2 });
+    await nifty(s);
+    await trade(s, 'NIFTY23500CE', 'Buy', 100, 'B1');
+    await trade(s, 'NIFTY23500CE', 'Sell', 90, 'S1');
+    await nifty(s);
+    assert(buys().length === 2, 'one loss: the next entry is placed');
+    await new Promise((r) => setTimeout(r, 5));
+    await trade(s, 'NIFTY23500CE', 'Buy', 100, 'B2');
+    await trade(s, 'NIFTY23500CE', 'Sell', 90, 'S2');
+    await nifty(s);
+    await nifty(s);
+    assert(buys().length === 2, `two losses: nothing more (got ${buys().length})`);
+
+    console.log('  drift of an unfilled buy -> cancelled, the next entry comes from the signal');
     calls = [];
     s = make('EX-drift');
     await nifty(s);
@@ -167,26 +158,11 @@ function make(userId: string, extra: any = {}, realFirst = false): any {
     assert(count('cancelRestingLimitBuys') === 0, 'LTP exactly driftPoints above (110 vs 100 + 10): nothing yet');
     await opt(s, 'CE-T', 111);
     assert(count('cancelRestingLimitBuys') === 1, 'LTP 111 > 100 + 10: the unfilled buy is cancelled');
-    assert(s.state.ex.brokers.kite.pending?.right === 'PE', 'the opposite right (PE) is pending');
-    optionLtp = 80;
+    s.signalAt.clear();
     await nifty(s, 23500);
-    assert(buys().length === 2 && resolves()[1].right === 'PE' && resolves()[1].strike === 23500 && buys()[1].args[4] === 80, 'the next tick buys the PE at a fresh ATM, limit at its LTP');
+    assert(buys().length === 2 && resolves().at(-1).right === 'CE', 'a new buy on the side the order book favours');
     await nifty(s, 23500);
-    assert(buys().length === 2, 'and only once (the drift cancel is not read as an unfilled entry to retry)');
-    optionLtp = 100;
-
-    console.log('  drift of a re-buy after a target -> cancel, buy the opposite');
-    calls = [];
-    s = make('EX-drift2');
-    await nifty(s);
-    await trade(s, 'NIFTY23500CE', 'Buy', 100, 'B1');
-    await trade(s, 'NIFTY23500CE', 'Sell', 110, 'S1');
-    await nifty(s);
-    assert(buys().length === 2 && buys()[1].args[4] === 100, 're-buy resting at 100');
-    await opt(s, 'CE-T', 112);
-    assert(count('cancelRestingLimitBuys') === 1 && s.state.ex.brokers.kite.pending?.right === 'PE', 'the market ran to 112 (> 110): re-buy cancelled, PE pending');
-    await nifty(s);
-    assert(buys().length === 3 && resolves()[2].right === 'PE', 'PE bought');
+    assert(buys().length === 2, 'and only once');
 
     console.log('  a partly filled buy is not flipped');
     calls = [];
@@ -227,30 +203,24 @@ function make(userId: string, extra: any = {}, realFirst = false): any {
     await nifty(s);
     await trade(s, 'NIFTY23500CE', 'Buy', 100, 'B1');
     await trade(s, 'NIFTY23500CE', 'Sell', 90, 'S1');
-    signal = 'PE';
     latchedBrokers.add('kite');
     await nifty(s);
-    assert(buys().length === 1 && !s.state.ex.brokers.kite.pending, 'latched: the stop flip is dropped');
+    assert(buys().length === 1 && !s.state.ex.brokers.kite.pending, 'latched: the next entry is dropped');
     latchedBrokers.clear();
 
-    console.log('  unfilled entry is retried (twice), then given up');
+    console.log('  an unfilled entry is taken again from the signal; one lot above the budget waits');
     calls = [];
-    signal = 'CE'; // the retries pick the side again
     s = make('EX-retry');
     await nifty(s);
-    const cancelled = (id: string) => s.onOrderCancelled({ action: 'Buy', tradingSymbol: 'NIFTY23500CE', broker: 'kite', orderId: id, reason: 'cancelled' });
-    await cancelled('B1');
-    await nifty(s);
-    assert(buys().length === 2, 'cancelled with nothing filled: the same buy is tried again (1/2)');
-    await cancelled('B2');
+    await s.onOrderCancelled({ action: 'Buy', tradingSymbol: 'NIFTY23500CE', broker: 'kite', orderId: 'B1', reason: 'cancelled' });
     s.signalAt.clear();
     await nifty(s);
-    assert(buys().length === 3, 'again (2/2)');
-    await cancelled('B3');
     await nifty(s);
+    assert(buys().length === 2, `cancelled with nothing filled: bought again (got ${buys().length})`);
+    calls = [];
+    s = make('EX-dear', { maxInvestment: 1000 });
     await nifty(s);
-    assert(buys().length === 3, 'then no further entry');
-    signal = 'PE';
+    assert(buys().length === 0 && s.state.ex.brokers.kite.pending && !s.state.ex.brokers.kite.seq, 'budget below one lot: no cycle used, still waiting');
 
     console.log('  brokers act independently (kite and ant)');
     calls = [];
@@ -261,26 +231,22 @@ function make(userId: string, extra: any = {}, realFirst = false): any {
     await trade(s, 'NIFTY23500CE', 'Buy', 100, 'B2', 'ant');
     await trade(s, 'NIFTY23500CE', 'Sell', 90, 'S1', 'kite');
     await nifty(s, 23500);
-    assert(buys().length === 3 && buys()[2].args[6] === 'kite' && buys()[2].args[1] === 'NIFTY23500PE', 'kite stopped: kite alone flips to PE');
+    assert(buys().length === 3 && buys()[2].args[6] === 'kite', 'kite stopped: kite alone buys again');
     assert(!s.state.ex.brokers.ant.pending && s.state.legs.ant.soldQty === 0, 'ant is untouched (still holding its CE)');
 
-    console.log('  first entry: the side comes from PCR and the order-book surplus, not from `right`');
+    console.log('  the side comes from the order-book surplus, not from `right`');
     calls = []; signal = null;
-    s = make('EX-pick', {}, true);
+    s = make('EX-pick');
     await nifty(s);
-    assert(buys().length === 0, 'no agreed signal: nothing bought');
+    assert(buys().length === 0, 'no side: nothing bought');
     signal = 'PE'; s.signalAt.clear();
     await nifty(s);
-    assert(buys().length === 1 && resolves()[0].right === 'PE', `right CE but the signals say PE: PE bought (got ${JSON.stringify(resolves())})`);
-    await s.cancelEntry(s.state.legs.kite, 'test');
-    signal = 'CE'; s.signalAt.clear();
-    await nifty(s);
-    await nifty(s);
-    assert(buys().length === 2 && resolves()[1].right === 'CE', `an unfilled first entry is retried on the side the signals favour then (got ${JSON.stringify(resolves()[1])})`);
+    assert(buys().length === 1 && resolves().at(-1).right === 'PE', 'right CE but the order book says PE: PE bought');
+    assert(count('getPCR') === 0, 'PCR is not read');
 
     console.log('  maxProfitableTrades: no new buy once net profitable trades reach it; -1 = no limit');
     for (const [limit, expected] of [[1, 1], [-1, 2]]) {
-        calls = []; signal = 'PE';
+        calls = []; signal = 'CE';
         s = make(`EX-max${limit}`, { maxProfitableTrades: limit });
         await nifty(s);
         await trade(s, 'NIFTY23500CE', 'Buy', 100, 'B1');
@@ -303,7 +269,7 @@ function make(userId: string, extra: any = {}, realFirst = false): any {
     assert(buys().length === 0, "target 'none': nothing bought");
 
     console.log('  SENSEX block: driven by SENSEX ticks only, ATM step 100, BFO');
-    calls = [];
+    calls = []; signal = 'CE';
     s = make('EX-sensex', { index: 'SENSEX' });
     await nifty(s, 23500);
     assert(buys().length === 0, 'a NIFTY tick does not drive a SENSEX block');
@@ -311,7 +277,7 @@ function make(userId: string, extra: any = {}, realFirst = false): any {
     assert(buys().length === 1 && resolves()[0].strike === 81500 && resolves()[0].right === 'CE', `SENSEX 81540 -> CE 81500 (got ${JSON.stringify(resolves()[0])})`);
     assert(resolves()[0].index === 'SENSEX', `order resolved on SENSEX (got ${resolves()[0]?.index})`);
     const sensexPe = make('EX-sensex-pe', { index: 'SENSEX', right: 'PE' });
-    calls = [];
+    calls = []; signal = 'PE';
     await sensexPe.processSensexQuote({ ltp: 81551, ltt: String(1_700_000_000 + (tickSeq++)) });
     assert(buys().length === 1 && resolves()[0].strike === 81600 && resolves()[0].right === 'PE', `SENSEX 81551 -> PE 81600 (got ${JSON.stringify(resolves()[0])})`);
 

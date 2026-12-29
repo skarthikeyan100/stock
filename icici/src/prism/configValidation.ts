@@ -512,6 +512,9 @@ export function validateConfigFile(parsed: any): string[] {
         if ((s.type === 'ExpiryStrategy' || s.type === 'ExpiryRocStrategy') && s.maxProfitableTrades !== undefined && s.maxProfitableTrades !== null && !(isNum(s.maxProfitableTrades) && Number.isInteger(s.maxProfitableTrades) && s.maxProfitableTrades >= -1)) {
             errors.push(`${s.type}.maxProfitableTrades must be a positive whole number, or -1 / 0 for no limit (got ${JSON.stringify(s.maxProfitableTrades)})`);
         }
+        if (s.type === 'ExpiryStrategy' && s.maxLossTrades !== undefined && s.maxLossTrades !== null && !(isNum(s.maxLossTrades) && Number.isInteger(s.maxLossTrades) && s.maxLossTrades >= -1)) {
+            errors.push(`${s.type}.maxLossTrades must be a positive whole number, or -1 / 0 for no limit (got ${JSON.stringify(s.maxLossTrades)})`);
+        }
         if (s.type === 'GammaBurstStrategy') {
             // Sized from the rupee budget per broker (maxInvestment / maxInvestmentByBroker), never a fixed quantity.
             if (s.quantity !== undefined) errors.push(`${s.type}.quantity is not used - size with maxInvestment (per broker)`);
