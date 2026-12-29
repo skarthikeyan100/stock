@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Backtest of Expiry with target 15 / stop 10 / surplus only over the backup days, in a scratch dir with a copy of dist/ (repo untouched), no network.
+# Backtest of plain buy / sell (target 15, stop 10, surplus only) over the backup days, in a scratch dir with a copy of dist/ (repo untouched), no network.
 #   scripts/claude/expiry-surplus-backtest.sh [day ...]     backups dir: $BACKUPS (default ~/work/data/backups)
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

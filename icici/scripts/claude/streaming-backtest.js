@@ -113,14 +113,6 @@ async function runDay({ day, niftyFile, optionFile, strategyType, Strategy, vari
         cancelRestingLimitSells: async (u, p) => cancel(users.get(u).sells, p.tradingSymbol),
         chunkedSquareOff: async (u, p) => { const ctx = users.get(u); await sell(ctx, p.tradingSymbol, p.quantity, price(byTsym.get(p.tradingSymbol).token), ctx.closeWhy.get(p.tradingSymbol) || 'market close'); return { quantity: p.quantity }; },
         getOpenTrades: async () => [],
-        getPendingSells: async (u, _broker, tsym) => [...users.get(u).sells.values()].filter((x) => x.tsym === tsym).map((x) => ({ quantity: x.qty, price: x.limit, stop: x.stop })),
-        // A stop sell replaces the contract's resting sells: the whole held quantity, as a limit at the given price.
-        restStopSell: async (u, p) => {
-            const ctx = users.get(u), h = ctx.held.get(p.tradingSymbol), q = h ? h.qty : 0;
-            cancel(ctx.sells, p.tradingSymbol);
-            if (q) ctx.sells.set(`X${++seq}`, { tsym: p.tradingSymbol, qty: q, limit: p.price, stop: true });
-            return { restingQuantity: q, placedQuantity: q };
-        },
         stats: async () => ({}),
     };
     dist('processes/strategies/OrderClient').default.getInstance = () => client;
@@ -199,7 +191,7 @@ async function runDay({ day, niftyFile, optionFile, strategyType, Strategy, vari
                 if (s.tsym !== c.tsym || !(tick.ltp >= s.limit)) continue;
                 ctx.sells.delete(id);
                 const h = ctx.held.get(s.tsym);
-                if (h) { ctx.trades.push({ tsym: s.tsym, entryAt: h.at, exitAt: fakeNow, entry: h.avg, exit: s.limit, qty: s.qty, pnl: (s.limit - h.avg) * s.qty, why: s.stop ? 'stop' : 'target' }); h.qty -= s.qty; if (h.qty <= 0) ctx.held.delete(s.tsym); }
+                if (h) { ctx.trades.push({ tsym: s.tsym, entryAt: h.at, exitAt: fakeNow, entry: h.avg, exit: s.limit, qty: s.qty, pnl: (s.limit - h.avg) * s.qty, why: 'target' }); h.qty -= s.qty; if (h.qty <= 0) ctx.held.delete(s.tsym); }
                 await ctx.strategy.updateTrade({ tsym: s.tsym, broker: ctx.broker, action: 'Sell', quantity: s.qty, price: s.limit, brokerOrderId: id });
             }
             const quote = { token: c.token, ltp: tick.ltp, ltt: String(tick.ltt / 1000), tbq: tick.tbq, tsq: tick.tsq };
