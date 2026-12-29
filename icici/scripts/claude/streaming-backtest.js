@@ -36,6 +36,7 @@ function* niftyRows(file) {
         if (f[col.index] !== 'NIFTY') continue;
         const t = { ltp: Number(f[col.ltp]), ltt: Number(f[col.ltt]) * 1000 };
         if (col.strike !== undefined) { t.strike = Number(f[col.strike]); t.optionType = f[col.optionType]; t.tsym = f[col.tsym]; }
+        if (col.tbq !== undefined && f[col.tbq] && f[col.tsq]) { t.tbq = Number(f[col.tbq]); t.tsq = Number(f[col.tsq]); }
         yield t;
     }
 }
@@ -56,10 +57,21 @@ function* inTimeOrder(rows, file) {
     while (head < pending.length) yield pending[head++];
 }
 
-// opts: day, niftyFile, optionFile, strategyType (the config.yml block's type), Strategy (its class), variants.
+// NIFTY rows of Pcr.csv as [{ at, v }] in time order. Its contracts column is quoted JSON with commas, so only the columns around it are matched.
+function pcrRows(file) {
+    const out = [];
+    for (const line of lines(file)) {
+        const m = /^"[^"]*","NIFTY",([0-9.]+),.*,"(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)"\s*$/.exec(line);
+        if (m) out.push({ at: RealDate.parse(`${m[2]}T${m[3]}`), v: Number(m[1]) });
+    }
+    return out.sort((a, b) => a.at - b.at);
+}
+
+// opts: pcrFile (optional; without it getPCR gives null), day, niftyFile, optionFile, strategyType (the config.yml block's type), Strategy (its class), variants.
 // Each variant: { userId, overrides (config keys), setup?(strategy, { contractOf }) }. Returns { from, to, variants: [{ day, trades, alerts }] },
 // or null when a file has no NIFTY tick.
-async function runDay({ day, niftyFile, optionFile, strategyType, Strategy, variants }) {
+async function runDay({ day, niftyFile, optionFile, pcrFile, strategyType, Strategy, variants }) {
+    const pcr = pcrFile ? pcrRows(pcrFile) : [];
     const niftyIt = inTimeOrder(niftyRows(niftyFile), niftyFile), optionIt = inTimeOrder(niftyRows(optionFile), optionFile);
     let n = niftyIt.next().value, o = optionIt.next().value;
     if (!n || !o) return null;
@@ -96,7 +108,7 @@ async function runDay({ day, niftyFile, optionFile, strategyType, Strategy, vari
     const cancel = (book, tsym) => { for (const [id, x] of book) if (x.tsym === tsym) book.delete(id); return { filledQty: 0, cancelFailed: false }; };
     // One client for all variants; every call carries the strategy's userId, which picks that variant's books.
     const client = {
-        getPCR: async () => null,
+        getPCR: async () => { let v = null; for (const r of pcr) { if (r.at > fakeNow) break; v = r.v; } return v; },
         resolveOptionContract: async (_u, p) => {
             const c = dirMap.get(U.contractKey(p.strike, p.right));
             if (!c) throw new Error(`no ticks for ${p.strike}${p.right}`);
@@ -193,7 +205,7 @@ async function runDay({ day, niftyFile, optionFile, strategyType, Strategy, vari
                 if (h) { ctx.trades.push({ tsym: s.tsym, entryAt: h.at, exitAt: fakeNow, entry: h.avg, exit: s.limit, qty: s.qty, pnl: (s.limit - h.avg) * s.qty, why: 'target' }); h.qty -= s.qty; if (h.qty <= 0) ctx.held.delete(s.tsym); }
                 await ctx.strategy.updateTrade({ tsym: s.tsym, broker: ctx.broker, action: 'Sell', quantity: s.qty, price: s.limit, brokerOrderId: id });
             }
-            const quote = { token: c.token, ltp: tick.ltp, ltt: String(tick.ltt / 1000) };
+            const quote = { token: c.token, ltp: tick.ltp, ltt: String(tick.ltt / 1000), tbq: tick.tbq, tsq: tick.tsq };
             if (ctx.strategy.canHandleOptionQuote(quote)) await ctx.strategy.processOptionQuote(quote);
         }
     }
