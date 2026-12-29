@@ -5,6 +5,7 @@ This file is a snapshot of pending/in-progress work, kept current by hand (there
 
 ## Open decisions / unfinished work
 
+- **Candles from the `data` process (2026-12-29, `tickFeed: ant`, `processes/data/CandleService.ts`):** not loaded until the orchestrator is restarted outside market hours, and not live-verified. First-live check: the `[candles] Serving` log line, then compare a few candles in a strategy log with the chart.
 - **WeeklyMomentumStrategy (2026-12-12, guide `docs/guides/momentum-weekly.md`):** ships `enabled: false`. The equity delivery order fields for Kite, ANT, Breeze and Prism are not live-verified: before enabling, test each broker with one share and check its order book. `investment` is per broker; a stock above its share of it gets quantity 0.
 - **First live check of service candles (2026-12-08).** HighLow and OptimizedTrade read candles only from the data service (`later/data`, port 4000), which must be running; not live-verified. Compare a few candles in the HighLow log with the chart, and see that a just-closed candle arrives within the 8 s wait.
 - **No ANT bracket on manual buys (2026-11-27, item 184 in `open-review-items.md`; the server half loaded at the 2026-12-01 22:34 start):** the platform watches target / stop itself; no stop rests at AliceBlue. Not live-verified.

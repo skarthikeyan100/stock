@@ -98,3 +98,6 @@ data/server.out
 pm2-icici.sh
 problems.txt
 __pycache__/
+
+# Today's candles saved by the data process (CandleService)
+data/candles/

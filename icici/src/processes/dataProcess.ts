@@ -16,6 +16,7 @@ import configService from '../prism/ConfigService';
 import { DataStream } from './data/DataStream';
 import { DataServer } from './data/DataServer';
 import { getTickStore } from './data/TickStore';
+import { CandleService } from './data/CandleService';
 import { FeedSource, DEFAULT_FEED_SOURCE } from '../ipc/feedSource';
 
 // Entry point for the `data` process. Its only tick source is the Prism capture's local tick socket (PrismDataStream); ANT and Breeze do
@@ -35,8 +36,15 @@ async function main() {
     if (tickFeed !== 'prism' && tickFeed !== 'ant') Log.log(`[data] settings.tickFeed '${tickFeed}' is not 'prism' or 'ant'; using 'prism'`);
     const useAnt = tickFeed === 'ant';
     Log.log(`[data] Tick feed: ${useAnt ? 'ANT websocket' : 'Prism capture'} (settings.tickFeed)`);
+    // With the ANT feed the capture service is not there to supply candles (strategy/Candles.ts): this process builds them from its own ticks
+    // and serves them on the capture's port. With 'prism' the capture serves them itself.
+    const candles = useAnt ? new CandleService() : null;
+    const onTick = (tick: any): void => {
+        server.broadcast(tick);
+        try { candles?.onTick(tick); } catch (e) { Log.log('[data] candle tick failed:', e); }
+    };
     const streams: Partial<Record<FeedSource, DataStream>> = {
-        ant: useAnt ? AntDataStream.getInstance((tick) => server.broadcast(tick)) : PrismDataStream.getInstance((tick) => server.broadcast(tick)),
+        ant: useAnt ? AntDataStream.getInstance(onTick) : PrismDataStream.getInstance(onTick),
     };
     const reloadSessionFns: Partial<Record<FeedSource, () => void>> = {
         // A fresh OAuth login writes the session file from the frontend process, so re-read it before reconnecting the ANT feed.
@@ -78,10 +86,12 @@ async function main() {
         },
     });
     server.start();
+    candles?.start();
     // Tick history of option contracts (settings.storeTicks): starts its own flush timer; Mongo may still be down (retried, never fatal).
     getTickStore().start();
     process.on('SIGTERM', () => {
         server.stop();
+        candles?.stop();
         const done = () => process.exit(0);
         setTimeout(done, 2000).unref?.(); // flush what is buffered, but never hold the shutdown
         getTickStore().stop().then(done, done);
