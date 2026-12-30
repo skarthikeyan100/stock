@@ -65,20 +65,29 @@ const option = (s: any, token: string, ltp: number) => s.processOptionQuote({ to
     await nifty(s);
     assert(buys.length === 2, 'no second entry the same day');
 
-    await option(s, 'CE-T', 109.9);
-    assert(sells.length === 0, 'below 10%: held');
-    await Promise.all([option(s, 'CE-T', 110), option(s, 'CE-T', 111)]);
-    assert(sells.join() === 'NIFTY23500CE', 'CE alone sold once at +10%; PE kept');
+    await option(s, 'CE-T', 130);
+    assert(sells.length === 0, 'one leg priced only: not judged');
+    await option(s, 'PE-T', 89);
+    assert(sells.length === 0, 'CE +30%, PE -11%: combined +9.5%, both held');
 
-    console.log('  restart keeps the open leg');
+    console.log('  restart keeps both legs');
     s = await make();
-    assert(s.isRunning() && s.canHandleOptionQuote({ token: 'PE-T' }) && !s.canHandleOptionQuote({ token: 'CE-T' }), 'only the PE is restored as open');
+    assert(s.isRunning() && s.canHandleOptionQuote({ token: 'PE-T' }) && s.canHandleOptionQuote({ token: 'CE-T' }), 'both restored as open');
+    await option(s, 'CE-T', 130);
+    await Promise.all([option(s, 'PE-T', 90), option(s, 'PE-T', 91)]);
+    assert([...sells].sort().join() === 'NIFTY23500CE,NIFTY23500PE' && !s.isRunning(), 'combined +10%: both sold, once each');
+
+    console.log('  time exit');
+    store.doc = null; buys = []; sells = [];
+    clock = new Date(2026, 11, 30, 10, 0, 5);
+    s = await make();
+    await nifty(s);
     clock = new Date(2027, 0, 4, 15, 14, 0);
     await nifty(s);
-    assert(sells.length === 1, 'Monday 15:14: still held');
+    assert(sells.length === 0, 'Monday 15:14: still held');
     clock = new Date(2027, 0, 4, 15, 15, 0);
     await nifty(s);
-    assert(sells.join() === 'NIFTY23500CE,NIFTY23500PE' && !s.isRunning(), 'sold at Monday 15:15');
+    assert(sells.length === 2 && !s.isRunning(), 'both sold at Monday 15:15');
 
     console.log('  a leg already sold elsewhere is dropped, not retried for ever');
     store.doc = null; buys = []; sells = []; held = [];
@@ -87,11 +96,15 @@ const option = (s: any, token: string, ltp: number) => s.processOptionQuote({ to
     await nifty(s);
     failSell = true;
     await option(s, 'CE-T', 120);
-    assert(store.doc.legs.find((l: any) => l.right === 'CE').status === 'closed', 'CE closed when the books hold nothing');
+    await option(s, 'PE-T', 100);
+    assert(store.doc.legs.every((l: any) => l.status === 'closed'), 'closed when the books hold nothing');
 
     console.log('  disabled: no order');
+    store.doc = null; sells = []; failSell = false;
+    s = await make();
+    await nifty(s);
     s.enabled = false;
-    failSell = false;
+    await option(s, 'CE-T', 200);
     await option(s, 'PE-T', 200);
     assert(sells.length === 0, 'no sell while disabled');
 
@@ -103,8 +116,14 @@ const option = (s: any, token: string, ltp: number) => s.processOptionQuote({ to
     assert(store.doc.legs.every((l: any) => l.status === 'buying'), 'both legs unknown');
     held = [{ tsym: 'NIFTY23500CE', broker: 'paper', quantity: 65, price: 90 }];
     await nifty(s);
-    await option(s, 'CE-T', 99);
-    assert(sells.join() === 'NIFTY23500CE', 'adopted CE sold at 10% above 90');
+    await option(s, 'CE-T', 200);
+    assert(sells.length === 0, 'PE still unknown: the pair is incomplete, no target');
+    held.push({ tsym: 'NIFTY23500PE', broker: 'paper', quantity: 65, price: 110 });
+    s = await make(); // a restart adopts it
+    s.ops = () => ({ sell: async (_u: string, tsym: string) => { sells.push(tsym); } });
+    await option(s, 'CE-T', 120);
+    await option(s, 'PE-T', 100);
+    assert(sells.length === 2, 'adopted pair sold at combined +10% on 200');
 
     console.log(process.exitCode ? 'TESTS FAILED' : 'ALL TESTS PASSED');
     process.exit(process.exitCode ?? 0);

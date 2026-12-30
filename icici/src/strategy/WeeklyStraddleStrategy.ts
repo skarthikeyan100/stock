@@ -1,6 +1,6 @@
 import Log from '../util/Log';
 import { NiftyQuote, OptionQuote, Trade } from '../model/model';
-import { NOT_PLACED_TAG } from '../ipc/orderProtocol';
+import { NOT_PLACED_TAG, NOT_FILLED_TAG } from '../ipc/orderProtocol';
 import configService from '../prism/ConfigService';
 import OrderClient from '../processes/strategies/OrderClient';
 import Mongo from '../tools/mongo';
@@ -14,7 +14,7 @@ import { localDayKey } from './dayKey';
 import { brokerLegOps, LegBrokerOps, PartialSellError } from './LegBrokerOps';
 
 // Weekly long straddle on NIFTY. On Wednesday at 10:00, or as soon after it that day as the strategy is
-// enabled and ticking, buy the ATM CE and the ATM PE of the current weekly expiry, once that day. Each leg is sold on its own when its premium is `targetPercent` above its own buy price; the other leg stays open. A leg still open is
+// enabled and ticking, buy the ATM CE and the ATM PE of the current weekly expiry, once that day. Both legs are sold together when their combined value is `targetPercent` above their combined buy cost (per broker). Legs still open are
 // sold at 15:15 on the last weekday before expiry. No stop loss. Positions are held overnight: state is kept in Mongo, and the
 // block must be enabled on every day a leg is open (a disabled strategy takes no action).
 //
@@ -25,6 +25,7 @@ const ENTRY_DAY = 3; // Wednesday (Date.getDay)
 const ENTRY_TIME = '10:00';
 const EXIT_TIME = '15:15';
 const RETRY_MS = 30_000;
+const STALE_QUOTE_MS = 60_000; // an older premium does not count towards the combined value
 const STATE_COLLECTION = 'weeklyStraddleState';
 const DAY_MS = 86400000;
 
@@ -36,8 +37,9 @@ export interface StraddleLeg {
     exchange: 'NFO' | 'BFO';
     qty: number; // still to be sold
     buyPrice: number;
-    // 'buying': the order is out, or its outcome is unknown. 'open': held. 'closed': sold. 'failed': definitely never placed.
+    // 'buying': the order is out, or its outcome is unknown. 'open': held. 'closed': sold. 'failed': definitely nothing bought.
     status: 'buying' | 'open' | 'closed' | 'failed';
+    targetHit?: boolean; // the combined target was reached: sell it even if the price has since fallen (saved, so a restart still sells)
 }
 
 export interface StraddleState {
@@ -65,6 +67,7 @@ export default class WeeklyStraddleStrategy extends Strategy {
     private entering = false;
     private selling = new Set<StraddleLeg>();
     private retryAt = new Map<StraddleLeg, number>();
+    private quotes = new Map<string, { ltp: number; at: number }>(); // token -> last premium
 
     constructor(userId?: string) {
         super(userId);
@@ -136,13 +139,31 @@ export default class WeeklyStraddleStrategy extends Strategy {
     // A buy whose outcome was unknown: take it as held when the books show it.
     private async adopt(leg: StraddleLeg): Promise<void> {
         const held = await this.heldQty(leg);
-        if (!(held.qty > 0) || leg.status !== 'buying') return; // the buy itself already raised the ALERT
+        if (leg.status !== 'buying') return;
+        if (!(held.qty > 0)) return this.dropUnfilled(leg); // the buy itself already raised the ALERT
         leg.qty = held.qty;
         leg.buyPrice = held.price;
         leg.status = 'open';
         await this.save();
         this.watch(leg);
         Log.log(`[${this.tag}] ${leg.broker} ${leg.tsym}: adopted ${held.qty} @ ${held.price.toFixed(2)} from the books`);
+    }
+
+    // A leg still 'buying' on a later day than its entry: its day order can no longer rest at the broker, so with nothing in the books
+    // and a flat broker position nothing was bought. On the entry day itself the order may still be live, so the leg is left alone.
+    private async dropUnfilled(leg: StraddleLeg): Promise<void> {
+        if (this.entering || !this.state.entryDay || this.state.entryDay === localDayKey()) return;
+        let live: number;
+        try {
+            live = await OrderClient.getInstance().getLiveQuantity(this.userId, leg.broker, leg.tsym);
+        } catch (e: any) {
+            Log.log(`[${this.tag}] could not read the broker position of ${leg.tsym}: ${e?.message ?? e}`);
+            return;
+        }
+        if (live !== 0 || leg.status !== 'buying') return;
+        leg.status = 'failed';
+        await this.save();
+        Log.log(`[${this.tag}] ${leg.broker} ${leg.tsym}: nothing held in the books or at the broker - the buy of ${this.state.entryDay} did not fill`);
     }
 
     isRunning(): boolean {
@@ -159,6 +180,7 @@ export default class WeeklyStraddleStrategy extends Strategy {
         if (!this.enabled || !this.loaded) return;
         await this.adoptLateFills();
         await this.timeExit();
+        await this.sellTargetHit();
         const now = this.now();
         const today = localDayKey();
         const ltp = Number(quote.ltp);
@@ -222,13 +244,13 @@ export default class WeeklyStraddleStrategy extends Strategy {
             leg.status = leg.qty > 0 && leg.buyPrice > 0 ? 'open' : 'buying';
         } catch (e: any) {
             const message = String(e?.message ?? e);
-            if (message.includes(NOT_PLACED_TAG)) leg.status = 'failed';
-            Log.log(`[${this.tag}] ALERT: ${broker} ${leg.tsym}: buy ${leg.status === 'failed' ? 'refused' : 'outcome UNKNOWN, check the broker'}: ${message}`);
+            if (message.includes(NOT_PLACED_TAG) || message.includes(NOT_FILLED_TAG)) leg.status = 'failed';
+            Log.log(`[${this.tag}] ALERT: ${broker} ${leg.tsym}: buy ${leg.status === 'failed' ? 'did not happen, nothing bought' : 'outcome UNKNOWN, check the broker'}: ${message}`);
         }
         await this.save();
         if (leg.status === 'open') {
             this.watch(leg);
-            Log.log(`[${this.tag}] ${broker}: bought ${leg.tsym} ${leg.qty} @ ${leg.buyPrice} - target ${(leg.buyPrice * (1 + this.targetPercent() / 100)).toFixed(2)}, else sold ${this.state.exitDay} ${EXIT_TIME}`);
+            Log.log(`[${this.tag}] ${broker}: bought ${leg.tsym} ${leg.qty} @ ${leg.buyPrice} - sold at ${this.targetPercent()}% combined profit, else ${this.state.exitDay} ${EXIT_TIME}`);
         }
     }
 
@@ -240,11 +262,35 @@ export default class WeeklyStraddleStrategy extends Strategy {
         if (!this.enabled || !this.loaded) return;
         const ltp = Number(quote.ltp);
         if (!(ltp > 0)) return;
-        for (const leg of this.state.legs) {
-            if (leg.status !== 'open' || leg.token !== quote.token) continue;
-            const target = leg.buyPrice * (1 + this.targetPercent() / 100);
-            if (ltp >= target - 1e-9) await this.sellLeg(leg, `target: ltp ${ltp} >= ${target.toFixed(2)}`);
+        this.quotes.set(quote.token, { ltp, at: this.now().getTime() });
+        await this.checkTarget();
+        await this.sellTargetHit();
+    }
+
+    // Per broker: the open legs' value against their buy cost. Not judged while a leg of that broker is still being bought (the pair is
+    // incomplete), nor until every open leg has a fresh premium.
+    private async checkTarget(): Promise<void> {
+        if (this.entering) return;
+        let hit = false;
+        for (const broker of new Set(this.state.legs.map((l) => l.broker))) {
+            const legs = this.state.legs.filter((l) => l.broker === broker);
+            const open = legs.filter((l) => l.status === 'open');
+            if (open.length === 0 || legs.some((l) => l.status === 'buying') || open.some((l) => l.targetHit)) continue;
+            const fresh = open.every((l) => this.now().getTime() - (this.quotes.get(l.token)?.at ?? 0) <= STALE_QUOTE_MS);
+            if (!fresh) continue;
+            const cost = open.reduce((s, l) => s + l.buyPrice * l.qty, 0);
+            const value = open.reduce((s, l) => s + this.quotes.get(l.token)!.ltp * l.qty, 0);
+            const target = cost * (1 + this.targetPercent() / 100);
+            if (value < target - 1e-6) continue;
+            Log.log(`[${this.tag}] ${broker}: combined target: value ${value.toFixed(2)} >= ${target.toFixed(2)} (cost ${cost.toFixed(2)})`);
+            for (const leg of open) leg.targetHit = true;
+            hit = true;
         }
+        if (hit) await this.save();
+    }
+
+    private async sellTargetHit(): Promise<void> {
+        await Promise.all(this.state.legs.filter((l) => l.status === 'open' && l.targetHit).map((l) => this.sellLeg(l, 'combined target')));
     }
 
     private async timeExit(): Promise<void> {
