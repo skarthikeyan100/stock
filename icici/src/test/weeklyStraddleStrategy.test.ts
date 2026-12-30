@@ -125,6 +125,45 @@ const option = (s: any, token: string, ltp: number) => s.processOptionQuote({ to
     await option(s, 'PE-T', 100);
     assert(sells.length === 2, 'adopted pair sold at combined +10% on 200');
 
+    console.log('  half-hourly scalp');
+    let rows: any[] = [], resting: any[] = [], orders: string[] = [];
+    fake.getOpenTrades = async (u: string) => (u.endsWith('-Scalp') ? rows : []);
+    fake.getPendingSells = async () => resting;
+    fake.getPendingBuys = async () => [];
+    fake.brokerPlaceLimitSellBare = async (u: string, p: any) => { orders.push(`${u} SELL ${p.quantity} ${p.tradingSymbol} @ ${p.price}`); resting = [{ quantity: p.quantity }]; return {}; };
+    fake.cancelRestingLimitSells = async () => { orders.push('cancel'); resting = []; return { cancelFailed: false }; };
+    store.doc = null; failSell = false;
+    clock = new Date(2026, 11, 30, 10, 0, 5);
+    s = await make();
+    s.cfg = () => ({ quantity: 65, targetPercent: 10, scalpQuantity: 1755, brokers: ['paper'] });
+    s.ops = () => ({
+        buy: async (u: string, tsym: string, _t: string, quantity: number) => { orders.push(`${u} BUY ${quantity} ${tsym}`); if (u.endsWith('-Scalp')) rows = [{ tsym, broker: 'paper', quantity, price: 120 }]; return { quantity, price: u.endsWith('-Scalp') ? 120 : 100 }; },
+        sell: async (u: string, tsym: string, _t: string, quantity: number) => { orders.push(`${u} MARKET SELL ${quantity} ${tsym}`); if (u.endsWith('-Scalp')) rows = []; },
+    });
+    const flush = async () => { await nifty(s); await s.scalpWork; };
+    const half = async (h: number, m: number, ce: number, pe: number, day = 30, month = 11, year = 2026) => {
+        clock = new Date(year, month, day, h, m, 5);
+        await option(s, 'CE-T', ce); await option(s, 'PE-T', pe); await flush();
+    };
+    await flush();
+    orders = [];
+    await half(10, 0, 100, 100);
+    assert(orders.length === 0, 'the first note buys nothing');
+    await half(10, 30, 96, 98);
+    assert(orders.length === 0, 'both fell: nothing');
+    await half(11, 0, 104, 101);
+    assert(orders.join(';') === 'WS-test-Scalp BUY 1755 NIFTY23500CE;WS-test-Scalp SELL 1755 NIFTY23500CE @ 122', 'CE rose 8 vs PE 3: buys 1755 CE, sell rests at +2');
+    orders = [];
+    await half(11, 30, 90, 110);
+    assert(orders.length === 0, 'previous scalp still open: skipped');
+    rows = []; resting = [];
+    await half(12, 0, 89, 112);
+    assert(orders[0] === 'WS-test-Scalp BUY 1755 NIFTY23500PE', 'after the +2 sell filled, the next buys the PE');
+    orders = [];
+    await half(15, 24, 89, 112, 4, 0, 2027);
+    await s.scalpWork;
+    assert(orders.includes('cancel') && orders.includes('WS-test-Scalp MARKET SELL 1755 NIFTY23500PE'), 'Monday 15:24: resting sell cancelled, rest sold');
+
     console.log(process.exitCode ? 'TESTS FAILED' : 'ALL TESTS PASSED');
     process.exit(process.exitCode ?? 0);
 })();

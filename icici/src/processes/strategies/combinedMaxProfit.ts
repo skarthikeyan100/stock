@@ -13,6 +13,7 @@ import { markPrice } from './markPrice';
 import { restingByContract, cappedMarks } from './restingMarks';
 import type { RestingSell } from '../../strategy/restingCover';
 import { loadCopyBook, ownStats } from '../../util/copyTrades';
+import { isScalpUser } from '../../util/scalpUser';
 
 // settings.combinedMaxProfit (rupees, optional, absent = off): when the COMBINED day P&L of every strategy on every real broker (realized + open positions at
 // the last tick price, markPrice.ts, trades opened today; the paper broker is not counted) reaches it, the lock-profits action runs once - every strategy is disabled in
@@ -37,7 +38,7 @@ export function combinedMaxProfit(settings?: Record<string, any> | null): number
     return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
 }
 
-const counted = (listed: Set<string>) => (t: any) => isLockOwner(t.user, listed) && String(t.broker || 'kite') !== 'paper' && isOpenedToday(t.entryTime);
+const counted = (listed: Set<string>) => (t: any) => isLockOwner(t.user, listed) && !isScalpUser(t.user) && String(t.broker || 'kite') !== 'paper' && isOpenedToday(t.entryTime);
 export const countedOpen = (stats: { trades: any[] }, listed: Set<string>) => stats.trades.filter((t) => counted(listed)(t)
     && num(t.quantity) > 0 && Number.isFinite(Number(t.price)) && Number(t.price) > 0);
 
