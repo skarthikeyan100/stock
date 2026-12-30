@@ -13,15 +13,17 @@ import { Strategy } from './strategy';
 import { localDayKey } from './dayKey';
 import { brokerLegOps, LegBrokerOps, PartialSellError } from './LegBrokerOps';
 
-// Weekly long straddle on NIFTY. On `entryDay` (default Wednesday) at `entryTime` (10:00), or as soon after it that day as the strategy is
+// Weekly long straddle on NIFTY. On Wednesday at 10:00, or as soon after it that day as the strategy is
 // enabled and ticking, buy the ATM CE and the ATM PE of the current weekly expiry, once that day. Each leg is sold on its own when its premium is `targetPercent` above its own buy price; the other leg stays open. A leg still open is
-// sold at `exitTime` (15:15) on the last weekday before expiry. No stop loss. Positions are held overnight: state is kept in Mongo, and the
+// sold at 15:15 on the last weekday before expiry. No stop loss. Positions are held overnight: state is kept in Mongo, and the
 // block must be enabled on every day a leg is open (a disabled strategy takes no action).
 //
-// Config: quantity (units per broker per leg, whole lots), targetPercent, entryDay, entryTime, exitTime, maxInvestment, brokers.
+// Config: quantity (units per broker per leg, whole lots), targetPercent, maxInvestment, brokers. The entry day and the entry and exit times are fixed.
 // Limits: there is no exchange holiday list, so when the day before expiry is a holiday the leg is sold on the next day the platform gets ticks.
 
-export const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const ENTRY_DAY = 3; // Wednesday (Date.getDay)
+const ENTRY_TIME = '10:00';
+const EXIT_TIME = '15:15';
 const RETRY_MS = 30_000;
 const STATE_COLLECTION = 'weeklyStraddleState';
 const DAY_MS = 86400000;
@@ -148,11 +150,9 @@ export default class WeeklyStraddleStrategy extends Strategy {
     }
 
     private targetPercent(): number { return Number(this.cfg().targetPercent); }
-    private entryTime(): string { return String(this.cfg().entryTime ?? '10:00'); }
-    private exitTime(): string { return String(this.cfg().exitTime ?? '15:15'); }
 
     private entryDue(now: Date): boolean {
-        return WEEKDAYS[now.getDay()] === String(this.cfg().entryDay ?? 'Wednesday') && isPastTime(this.entryTime(), '10:00', now);
+        return now.getDay() === ENTRY_DAY && isPastTime(ENTRY_TIME, ENTRY_TIME, now);
     }
 
     async processNiftyQuote(quote: NiftyQuote): Promise<void> {
@@ -228,7 +228,7 @@ export default class WeeklyStraddleStrategy extends Strategy {
         await this.save();
         if (leg.status === 'open') {
             this.watch(leg);
-            Log.log(`[${this.tag}] ${broker}: bought ${leg.tsym} ${leg.qty} @ ${leg.buyPrice} - target ${(leg.buyPrice * (1 + this.targetPercent() / 100)).toFixed(2)}, else sold ${this.state.exitDay} ${this.exitTime()}`);
+            Log.log(`[${this.tag}] ${broker}: bought ${leg.tsym} ${leg.qty} @ ${leg.buyPrice} - target ${(leg.buyPrice * (1 + this.targetPercent() / 100)).toFixed(2)}, else sold ${this.state.exitDay} ${EXIT_TIME}`);
         }
     }
 
@@ -252,8 +252,8 @@ export default class WeeklyStraddleStrategy extends Strategy {
         if (!exitDay) return;
         const now = this.now();
         const today = isoDay(now);
-        if (today < exitDay || (today === exitDay && !isPastTime(this.exitTime(), '15:15', now))) return;
-        await Promise.all(this.state.legs.filter((l) => l.status === 'open').map((l) => this.sellLeg(l, `time exit (${exitDay} ${this.exitTime()})`)));
+        if (today < exitDay || (today === exitDay && !isPastTime(EXIT_TIME, EXIT_TIME, now))) return;
+        await Promise.all(this.state.legs.filter((l) => l.status === 'open').map((l) => this.sellLeg(l, `time exit (${exitDay} ${EXIT_TIME})`)));
     }
 
     private async sellLeg(leg: StraddleLeg, why: string): Promise<void> {

@@ -479,8 +479,6 @@ export function validateConfigFile(parsed: any): string[] {
         if (s.type === 'WeeklyStraddleStrategy') {
             if (!(isNum(s.quantity) && s.quantity > 0 && Number.isInteger(s.quantity) && s.quantity % INDEX_LOT_SIZE.NIFTY === 0)) errors.push(`${s.type}.quantity must be a positive multiple of the NIFTY lot size ${INDEX_LOT_SIZE.NIFTY} (per broker per leg; got ${JSON.stringify(s.quantity)})`);
             if (!(isNum(s.targetPercent) && s.targetPercent > 0)) errors.push(`${s.type}.targetPercent must be a positive number (got ${JSON.stringify(s.targetPercent)})`);
-            for (const key of ['entryTime', 'exitTime']) if (s[key] !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(s[key]))) errors.push(`${s.type}.${key} must be HH:mm (got ${JSON.stringify(s[key])})`);
-            if (s.entryDay !== undefined && !['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'].includes(s.entryDay)) errors.push(`${s.type}.entryDay must be a weekday name such as Wednesday (got ${JSON.stringify(s.entryDay)})`);
         }
         if (s.type === 'HighLowStrategy') {
             // Exactly one sizing key: a fixed quantity (whole lots) or a rupee budget (maxInvestment, per broker).

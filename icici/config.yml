@@ -506,9 +506,6 @@ strategies:
     userId: WeeklyStraddle-NIFTY
     quantity: 65
     targetPercent: 10
-    entryDay: Wednesday
-    entryTime: '10:00'
-    exitTime: '15:15'
     maxInvestment: 100000
     brokers:
       - kite
