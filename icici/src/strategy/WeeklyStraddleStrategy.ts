@@ -13,8 +13,8 @@ import { Strategy } from './strategy';
 import { localDayKey } from './dayKey';
 import { brokerLegOps, LegBrokerOps, PartialSellError } from './LegBrokerOps';
 
-// Weekly long straddle on NIFTY. On `entryDay` (default Wednesday) at `entryTime` (10:00) buy the ATM CE and the ATM PE of the current weekly
-// expiry. Each leg is sold on its own when its premium is `targetPercent` above its own buy price; the other leg stays open. A leg still open is
+// Weekly long straddle on NIFTY. On `entryDay` (default Wednesday) at `entryTime` (10:00), or as soon after it that day as the strategy is
+// enabled and ticking, buy the ATM CE and the ATM PE of the current weekly expiry, once that day. Each leg is sold on its own when its premium is `targetPercent` above its own buy price; the other leg stays open. A leg still open is
 // sold at `exitTime` (15:15) on the last weekday before expiry. No stop loss. Positions are held overnight: state is kept in Mongo, and the
 // block must be enabled on every day a leg is open (a disabled strategy takes no action).
 //
@@ -22,7 +22,6 @@ import { brokerLegOps, LegBrokerOps, PartialSellError } from './LegBrokerOps';
 // Limits: there is no exchange holiday list, so when the day before expiry is a holiday the leg is sold on the next day the platform gets ticks.
 
 export const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-export const ENTRY_WINDOW_MINUTES = 5; // an enable or restart later than this after entryTime takes no entry that week
 const RETRY_MS = 30_000;
 const STATE_COLLECTION = 'weeklyStraddleState';
 const DAY_MS = 86400000;
@@ -152,11 +151,8 @@ export default class WeeklyStraddleStrategy extends Strategy {
     private entryTime(): string { return String(this.cfg().entryTime ?? '10:00'); }
     private exitTime(): string { return String(this.cfg().exitTime ?? '15:15'); }
 
-    private inEntryWindow(now: Date): boolean {
-        if (WEEKDAYS[now.getDay()] !== String(this.cfg().entryDay ?? 'Wednesday')) return false;
-        const [h, m] = this.entryTime().split(':').map(Number);
-        const past = now.getHours() * 60 + now.getMinutes() - (h * 60 + m);
-        return past >= 0 && past < ENTRY_WINDOW_MINUTES;
+    private entryDue(now: Date): boolean {
+        return WEEKDAYS[now.getDay()] === String(this.cfg().entryDay ?? 'Wednesday') && isPastTime(this.entryTime(), '10:00', now);
     }
 
     async processNiftyQuote(quote: NiftyQuote): Promise<void> {
@@ -166,7 +162,7 @@ export default class WeeklyStraddleStrategy extends Strategy {
         const now = this.now();
         const today = localDayKey();
         const ltp = Number(quote.ltp);
-        if (this.entering || !(ltp > 0) || this.state.entryDay === today || !this.inEntryWindow(now)) return;
+        if (this.entering || !(ltp > 0) || this.state.entryDay === today || !this.entryDue(now)) return;
         // An earlier week's buy that never showed up in the books does not block this week.
         if (this.state.legs.some((l) => l.status === 'open' || (l.status === 'buying' && (this.state.exitDay ?? '') >= isoDay(now)))) return;
         this.entering = true; // before any await: a second tick must not enter too

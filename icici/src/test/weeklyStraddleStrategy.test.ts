@@ -57,11 +57,9 @@ const option = (s: any, token: string, ltp: number) => s.processOptionQuote({ to
     assert(buys.length === 0, 'no buy on a Tuesday');
     clock = new Date(2026, 11, 30, 9, 59, 0);
     await nifty(s);
-    clock = new Date(2026, 11, 30, 10, 6, 0);
-    await nifty(s);
-    assert(buys.length === 0, 'no buy before 10:00 or after the entry window');
+    assert(buys.length === 0, 'no buy before 10:00');
 
-    clock = new Date(2026, 11, 30, 10, 0, 5);
+    clock = new Date(2026, 11, 30, 14, 40, 0); // enabled late on Wednesday
     await Promise.all([nifty(s), nifty(s)]);
     assert(buys.join() === 'NIFTY23500CE,NIFTY23500PE', 'one ATM CE and one ATM PE, once');
     await nifty(s);
