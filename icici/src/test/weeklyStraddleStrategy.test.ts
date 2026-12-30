@@ -1,0 +1,113 @@
+/**
+ * WeeklyStraddleStrategy against a stubbed OrderClient, leg ops, clock and state store (no broker, no Mongo, no network).
+ * Run: npx tsc, then: node ./dist/test/weeklyStraddleStrategy.test.js
+ */
+import '../util/tz';
+import OrderClient from '../processes/strategies/OrderClient';
+import WeeklyStraddleStrategy, { exitDayOf } from '../strategy/WeeklyStraddleStrategy';
+const tokenRouter = require('../processes/strategies/tokenRouter');
+
+function assert(condition: boolean, message: string) {
+    console.log(`  ${condition ? 'PASS' : 'FAIL'}: ${message}`);
+    if (!condition) process.exitCode = 1;
+}
+
+let held: any[] = [];
+const fake: any = {
+    resolveOptionContract: async (_u: string, p: any) => ({ tsym: `NIFTY${p.strike}${p.right}`, token: `${p.right}-T`, exchange: 'NFO' }),
+    getOrderPrice: async () => ({ price: 100 }),
+    getOpenTrades: async () => held,
+};
+(OrderClient as any).getInstance = () => fake;
+tokenRouter.watchTokenOnSource = () => undefined;
+tokenRouter.unwatchTokenOnSource = () => undefined;
+
+let buys: string[] = [], sells: string[] = [], failSell = false;
+const store: { doc: any } = { doc: null };
+let clock = new Date(2026, 11, 30, 10, 0, 5); // Wednesday 30 Dec 2026
+const expiry = Date.UTC(2027, 0, 5); // Tuesday
+
+async function make(): Promise<any> {
+    const s: any = new WeeklyStraddleStrategy('WS-test');
+    s.enabled = true;
+    s.cfg = () => ({ quantity: 65, targetPercent: 10, brokers: ['paper'] });
+    s.now = () => clock;
+    s.expiryMsOf = () => expiry;
+    s.readState = async () => (store.doc ? JSON.parse(JSON.stringify(store.doc)) : null);
+    s.writeState = async (d: any) => { store.doc = d; };
+    s.ops = () => ({
+        buy: async (_u: string, tsym: string, _t: string, quantity: number) => { buys.push(tsym); return { quantity, price: 100 }; },
+        sell: async (_u: string, tsym: string) => { if (failSell) throw new Error('no position'); sells.push(tsym); },
+    });
+    await s.reconcile();
+    return s;
+}
+const nifty = (s: any) => s.processNiftyQuote({ ltp: 23512 });
+const option = (s: any, token: string, ltp: number) => s.processOptionQuote({ token, ltp });
+// localDayKey reads the real clock; the entry dedupe only needs it to be stable within one run.
+
+(async () => {
+    console.log('WeeklyStraddleStrategy');
+    assert(exitDayOf(expiry) === '2027-01-04', 'Tuesday expiry is sold on Monday');
+    assert(exitDayOf(Date.UTC(2027, 0, 4)) === '2027-01-01', 'Monday (holiday-shifted) expiry is sold on Friday');
+
+    clock = new Date(2026, 11, 29, 10, 0, 5);
+    let s = await make();
+    await nifty(s);
+    assert(buys.length === 0, 'no buy on a Tuesday');
+    clock = new Date(2026, 11, 30, 9, 59, 0);
+    await nifty(s);
+    clock = new Date(2026, 11, 30, 10, 6, 0);
+    await nifty(s);
+    assert(buys.length === 0, 'no buy before 10:00 or after the entry window');
+
+    clock = new Date(2026, 11, 30, 10, 0, 5);
+    await Promise.all([nifty(s), nifty(s)]);
+    assert(buys.join() === 'NIFTY23500CE,NIFTY23500PE', 'one ATM CE and one ATM PE, once');
+    await nifty(s);
+    assert(buys.length === 2, 'no second entry the same day');
+
+    await option(s, 'CE-T', 109.9);
+    assert(sells.length === 0, 'below 10%: held');
+    await Promise.all([option(s, 'CE-T', 110), option(s, 'CE-T', 111)]);
+    assert(sells.join() === 'NIFTY23500CE', 'CE alone sold once at +10%; PE kept');
+
+    console.log('  restart keeps the open leg');
+    s = await make();
+    assert(s.isRunning() && s.canHandleOptionQuote({ token: 'PE-T' }) && !s.canHandleOptionQuote({ token: 'CE-T' }), 'only the PE is restored as open');
+    clock = new Date(2027, 0, 4, 15, 14, 0);
+    await nifty(s);
+    assert(sells.length === 1, 'Monday 15:14: still held');
+    clock = new Date(2027, 0, 4, 15, 15, 0);
+    await nifty(s);
+    assert(sells.join() === 'NIFTY23500CE,NIFTY23500PE' && !s.isRunning(), 'sold at Monday 15:15');
+
+    console.log('  a leg already sold elsewhere is dropped, not retried for ever');
+    store.doc = null; buys = []; sells = []; held = [];
+    clock = new Date(2026, 11, 30, 10, 0, 5);
+    s = await make();
+    await nifty(s);
+    failSell = true;
+    await option(s, 'CE-T', 120);
+    assert(store.doc.legs.find((l: any) => l.right === 'CE').status === 'closed', 'CE closed when the books hold nothing');
+
+    console.log('  disabled: no order');
+    s.enabled = false;
+    failSell = false;
+    await option(s, 'PE-T', 200);
+    assert(sells.length === 0, 'no sell while disabled');
+
+    console.log('  a buy with an unknown outcome is taken over when the books show it');
+    store.doc = null; buys = []; sells = [];
+    s = await make();
+    s.ops = () => ({ buy: async () => { throw new Error('timeout'); }, sell: async (_u: string, tsym: string) => { sells.push(tsym); } });
+    await nifty(s);
+    assert(store.doc.legs.every((l: any) => l.status === 'buying'), 'both legs unknown');
+    held = [{ tsym: 'NIFTY23500CE', broker: 'paper', quantity: 65, price: 90 }];
+    await nifty(s);
+    await option(s, 'CE-T', 99);
+    assert(sells.join() === 'NIFTY23500CE', 'adopted CE sold at 10% above 90');
+
+    console.log(process.exitCode ? 'TESTS FAILED' : 'ALL TESTS PASSED');
+    process.exit(process.exitCode ?? 0);
+})();
