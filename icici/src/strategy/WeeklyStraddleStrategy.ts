@@ -6,7 +6,7 @@ import OrderClient from '../processes/strategies/OrderClient';
 import Mongo from '../tools/mongo';
 import AntContractMaster from '../ant/AntContractMaster';
 import { watchTokenOnSource, unwatchTokenOnSource } from '../processes/strategies/tokenRouter';
-import { INDEX_LOT_SIZE } from '../constants';
+import { INDEX_LOT_SIZE, NIFTY_FREEZE_QUANTITY } from '../constants';
 import { BrokerName, configuredBrokersOf } from '../util/brokerName';
 import { isPastTime } from '../util/marketHours';
 import { Strategy } from './strategy';
@@ -19,13 +19,14 @@ import { brokerLegOps, LegBrokerOps, PartialSellError } from './LegBrokerOps';
 // enabled and ticking, buy the ATM CE and the ATM PE of the current weekly expiry, once that day. Both legs are sold together when their combined value is `targetPercent` above their combined buy cost (per broker). Legs still open are
 // sold at 15:15 on the last weekday before expiry. No stop loss.
 //
-// Scalp (`scalpQuantity` units, 0 / absent = off): while a straddle leg is open, every half hour (09:30 .. 15:00) the premiums of the straddle's
+// Scalp (`scalpAmount` rupees per buy, in whole lots; 0 / absent = off): while a straddle leg is open, every half hour (09:45, 10:15 .. 15:15;
+// 09:45 compares with the last note of the day before) the premiums of the straddle's
 // own CE and PE are noted. The one that rose by more points since the last note (none if neither rose) is bought, and a limit sell rests 2 points
 // above the fill. No stop. One scalp at a time per broker; what is still open is sold at 15:24 on the straddle's exit day (ticks end 15:25).
 // Scalps are booked under `<userId>-Scalp`, outside the strategy's P&L and the combined profit / loss limits (util/scalpUser.ts). Positions are held overnight: state is kept in Mongo, and the
 // block must be enabled on every day a leg is open (a disabled strategy takes no action).
 //
-// Config: quantity (units per broker per leg, whole lots), targetPercent, maxInvestment, brokers. The entry day and the entry and exit times are fixed.
+// Config: quantity (units per broker per leg, whole lots), targetPercent, scalpAmount, maxInvestment, brokers. The entry day and the entry and exit times are fixed.
 // Limits: there is no exchange holiday list, so when the day before expiry is a holiday the leg is sold on the next day the platform gets ticks.
 
 const ENTRY_DAY = 3; // Wednesday (Date.getDay)
@@ -34,8 +35,9 @@ const EXIT_TIME = '15:15';
 const RETRY_MS = 30_000;
 const SCALP_TARGET_POINTS = 2;
 const SCALP_EXIT_TIME = '15:24';
-const SCALP_FIRST_SLOT = 9 * 60 + 30;
-const SCALP_LAST_SLOT = 15 * 60;
+const MARKET_OPEN = 9 * 60 + 15; // half hours are counted from here
+const SCALP_FIRST_SLOT = MARKET_OPEN + 30;
+const SCALP_LAST_SLOT = 15 * 60 + 15;
 const STALE_QUOTE_MS = 60_000; // an older premium does not count towards the combined value
 const STATE_COLLECTION = 'weeklyStraddleState';
 const DAY_MS = 86400000;
@@ -410,18 +412,21 @@ export default class WeeklyStraddleStrategy extends Strategy {
         const resting = (await client.getPendingSells(this.scalpUser, scalp.broker, scalp.tsym)).reduce((s, o) => s + Number(o.quantity), 0);
         if (resting >= held.qty) return;
         const price = roundToTick(scalp.buyPrice + SCALP_TARGET_POINTS);
-        await client.brokerPlaceLimitSellBare(this.scalpUser, { broker: scalp.broker, tradingSymbol: scalp.tsym, instrumentToken: scalp.token, quantity: held.qty - resting, price, exchange: scalp.exchange });
+        const perOrder = Math.floor(NIFTY_FREEZE_QUANTITY / INDEX_LOT_SIZE.NIFTY) * INDEX_LOT_SIZE.NIFTY;
+        for (let left = held.qty - resting; left > 0; left -= perOrder) {
+            await client.brokerPlaceLimitSellBare(this.scalpUser, { broker: scalp.broker, tradingSymbol: scalp.tsym, instrumentToken: scalp.token, quantity: Math.min(left, perOrder), price, exchange: scalp.exchange });
+        }
         Log.log(`[${this.tag}] scalp ${scalp.broker}: limit SELL ${held.qty - resting} ${scalp.tsym} @ ${price} resting`);
     }
 
     private async halfHour(): Promise<void> {
         const now = this.now();
         const minutes = now.getHours() * 60 + now.getMinutes();
-        const at = minutes - (minutes % 30);
+        const at = minutes - ((minutes - MARKET_OPEN) % 30);
         const slot = `${isoDay(now)} ${at}`;
         if (at < SCALP_FIRST_SLOT || at > SCALP_LAST_SLOT || this.entering || !this.straddleExists() || this.state.snapshot?.slot === slot) return;
-        const quantity = Number(this.cfg().scalpQuantity ?? 0);
-        if (!(quantity > 0 && quantity % INDEX_LOT_SIZE.NIFTY === 0)) return;
+        const amount = Number(this.cfg().scalpAmount ?? 0);
+        if (!(amount > 0)) return;
         const ce = this.state.legs.find((l) => l.right === 'CE'), pe = this.state.legs.find((l) => l.right === 'PE');
         const price = (leg?: StraddleLeg) => {
             const q = leg && this.quotes.get(leg.token);
@@ -440,21 +445,27 @@ export default class WeeklyStraddleStrategy extends Strategy {
         if (isoDay(now) > exitDay || (isoDay(now) === exitDay && isPastTime(EXIT_TIME, EXIT_TIME, now))) return;
         for (const broker of new Set(this.state.legs.map((l) => l.broker))) {
             const own = this.state.legs.find((l) => l.broker === broker && l.right === leg.right);
-            if (own) await this.buyScalp(own, quantity, exitDay);
+            if (own) await this.buyScalp(own, amount, exitDay);
         }
     }
 
-    private async buyScalp(leg: StraddleLeg, quantity: number, exitDay: string): Promise<void> {
+    private async buyScalp(leg: StraddleLeg, amount: number, exitDay: string): Promise<void> {
         const scalps = this.state.scalps ?? (this.state.scalps = []);
         if (scalps.some((c) => c.broker === leg.broker && (c.status === 'open' || c.status === 'buying'))) {
             Log.log(`[${this.tag}] scalp ${leg.broker}: the previous one is still open - skipped`);
+            return;
+        }
+        const premium = this.quotes.get(leg.token)!.ltp;
+        const quantity = Math.floor(amount / (premium * INDEX_LOT_SIZE.NIFTY)) * INDEX_LOT_SIZE.NIFTY;
+        if (!(quantity > 0)) {
+            Log.log(`[${this.tag}] ALERT: scalpAmount ${amount} does not buy one lot of ${leg.tsym} at ${premium} - skipped`);
             return;
         }
         const scalp: Scalp = { broker: leg.broker, right: leg.right, tsym: leg.tsym, token: leg.token, exchange: leg.exchange, qty: quantity, buyPrice: 0, status: 'buying', exitDay };
         this.state.scalps = [...scalps.filter((c) => c.broker !== leg.broker), scalp];
         if (!(await this.save())) { this.state.scalps = scalps; return; }
         try {
-            const trade = await this.ops(leg.broker).buy(this.scalpUser, leg.tsym, leg.token, quantity, leg.exchange, this.quotes.get(leg.token)!.ltp);
+            const trade = await this.ops(leg.broker).buy(this.scalpUser, leg.tsym, leg.token, quantity, leg.exchange, premium);
             Object.assign(scalp, { qty: Number(trade.quantity), buyPrice: Number(trade.price) });
             if (scalp.qty > 0 && scalp.buyPrice > 0) scalp.status = 'open';
         } catch (e: any) {

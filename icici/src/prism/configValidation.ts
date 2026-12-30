@@ -479,7 +479,7 @@ export function validateConfigFile(parsed: any): string[] {
         if (s.type === 'WeeklyStraddleStrategy') {
             if (!(isNum(s.quantity) && s.quantity > 0 && Number.isInteger(s.quantity) && s.quantity % INDEX_LOT_SIZE.NIFTY === 0)) errors.push(`${s.type}.quantity must be a positive multiple of the NIFTY lot size ${INDEX_LOT_SIZE.NIFTY} (per broker per leg; got ${JSON.stringify(s.quantity)})`);
             if (!(isNum(s.targetPercent) && s.targetPercent > 0)) errors.push(`${s.type}.targetPercent must be a positive number (got ${JSON.stringify(s.targetPercent)})`);
-            if (s.scalpQuantity !== undefined && !(isNum(s.scalpQuantity) && s.scalpQuantity >= 0 && s.scalpQuantity <= 1800 && s.scalpQuantity % INDEX_LOT_SIZE.NIFTY === 0)) errors.push(`${s.type}.scalpQuantity must be 0 (off) or a multiple of ${INDEX_LOT_SIZE.NIFTY} up to 1800 (got ${JSON.stringify(s.scalpQuantity)})`);
+            if (s.scalpAmount !== undefined && !(isNum(s.scalpAmount) && s.scalpAmount >= 0)) errors.push(`${s.type}.scalpAmount must be 0 (off) or a positive number of rupees (got ${JSON.stringify(s.scalpAmount)})`);
         }
         if (s.type === 'HighLowStrategy') {
             // Exactly one sizing key: a fixed quantity (whole lots) or a rupee budget (maxInvestment, per broker).

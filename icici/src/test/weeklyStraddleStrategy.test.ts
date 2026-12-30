@@ -130,12 +130,12 @@ const option = (s: any, token: string, ltp: number) => s.processOptionQuote({ to
     fake.getOpenTrades = async (u: string) => (u.endsWith('-Scalp') ? rows : []);
     fake.getPendingSells = async () => resting;
     fake.getPendingBuys = async () => [];
-    fake.brokerPlaceLimitSellBare = async (u: string, p: any) => { orders.push(`${u} SELL ${p.quantity} ${p.tradingSymbol} @ ${p.price}`); resting = [{ quantity: p.quantity }]; return {}; };
+    fake.brokerPlaceLimitSellBare = async (u: string, p: any) => { orders.push(`${u} SELL ${p.quantity} ${p.tradingSymbol} @ ${p.price}`); resting.push({ quantity: p.quantity }); return {}; };
     fake.cancelRestingLimitSells = async () => { orders.push('cancel'); resting = []; return { cancelFailed: false }; };
     store.doc = null; failSell = false;
     clock = new Date(2026, 11, 30, 10, 0, 5);
     s = await make();
-    s.cfg = () => ({ quantity: 65, targetPercent: 10, scalpQuantity: 1755, brokers: ['paper'] });
+    s.cfg = () => ({ quantity: 65, targetPercent: 10, scalpAmount: 250000, brokers: ['paper'] });
     s.ops = () => ({
         buy: async (u: string, tsym: string, _t: string, quantity: number) => { orders.push(`${u} BUY ${quantity} ${tsym}`); if (u.endsWith('-Scalp')) rows = [{ tsym, broker: 'paper', quantity, price: 120 }]; return { quantity, price: u.endsWith('-Scalp') ? 120 : 100 }; },
         sell: async (u: string, tsym: string, _t: string, quantity: number) => { orders.push(`${u} MARKET SELL ${quantity} ${tsym}`); if (u.endsWith('-Scalp')) rows = []; },
@@ -147,22 +147,30 @@ const option = (s: any, token: string, ltp: number) => s.processOptionQuote({ to
     };
     await flush();
     orders = [];
-    await half(10, 0, 100, 100);
+    await half(9, 30, 100, 100);
+    assert(!store.doc.snapshot || !store.doc.snapshot.slot.endsWith(' 585'), 'nothing is noted for 09:45 before 09:45');
+    store.doc.snapshot = undefined; s.state.snapshot = undefined; // drop the entry-time note
+    await half(10, 15, 100, 100);
     assert(orders.length === 0, 'the first note buys nothing');
-    await half(10, 30, 96, 98);
+    await half(10, 45, 96, 98);
     assert(orders.length === 0, 'both fell: nothing');
-    await half(11, 0, 104, 101);
-    assert(orders.join(';') === 'WS-test-Scalp BUY 1755 NIFTY23500CE;WS-test-Scalp SELL 1755 NIFTY23500CE @ 122', 'CE rose 8 vs PE 3: buys 1755 CE, sell rests at +2');
+    await half(11, 15, 104, 101);
+    assert(orders.join(';') === 'WS-test-Scalp BUY 2340 NIFTY23500CE;WS-test-Scalp SELL 1755 NIFTY23500CE @ 122;WS-test-Scalp SELL 585 NIFTY23500CE @ 122', 'CE rose 8 vs PE 3: 250000 buys 2340 at 104, sell at +2 in two parts');
     orders = [];
-    await half(11, 30, 90, 110);
+    await half(11, 45, 90, 110);
     assert(orders.length === 0, 'previous scalp still open: skipped');
     rows = []; resting = [];
-    await half(12, 0, 89, 112);
-    assert(orders[0] === 'WS-test-Scalp BUY 1755 NIFTY23500PE', 'after the +2 sell filled, the next buys the PE');
+    await half(12, 15, 89, 112);
+    assert(orders[0] === 'WS-test-Scalp BUY 2210 NIFTY23500PE', 'after the sell filled, the next buys the PE');
+    orders = []; rows = []; resting = [];
+    await half(9, 40, 105, 100, 31);
+    assert(orders.length === 0, 'next morning, before 09:45: nothing');
+    await half(9, 45, 105, 100, 31);
+    assert(orders[0]?.startsWith('WS-test-Scalp BUY') && orders[0].endsWith('NIFTY23500CE'), 'the gap buys at 09:45');
     orders = [];
     await half(15, 24, 89, 112, 4, 0, 2027);
     await s.scalpWork;
-    assert(orders.includes('cancel') && orders.includes('WS-test-Scalp MARKET SELL 1755 NIFTY23500PE'), 'Monday 15:24: resting sell cancelled, rest sold');
+    assert(orders.includes('cancel') && orders.some((o) => o.startsWith('WS-test-Scalp MARKET SELL') && o.endsWith('NIFTY23500CE')), 'Monday 15:24: resting sell cancelled, rest sold');
 
     console.log(process.exitCode ? 'TESTS FAILED' : 'ALL TESTS PASSED');
     process.exit(process.exitCode ?? 0);
