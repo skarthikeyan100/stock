@@ -15,6 +15,7 @@ import { INDEX_LOT_SIZE } from '../constants';
 //   c2.close >= c1.high + 10  -> buy CE (c2 closes outside c1's range, above its high, by at least 10 index points)
 //   c2.close <= c1.low - 10   -> buy PE (c2 closes outside c1's range, below its low, by at least 10 index points)
 //   anything else (c2 closes inside c1's range, or outside it by less than 10 points) -> no trade.
+// Either signal also needs c2's body |c2.close - c2.open| to be longer than c1's body |c1.close - c1.open|.
 // Entry: when a candle closes and it agrees: one limit buy per broker of the ATM option at the central order price (best bid) (this/next expiry as the global
 //   skipNearestExpiry settings decide). One trade at a time; a candle is handled once (also across a restart).
 // Exit (checkpointTrail.ts; needs 2+ whole lots): completeStop on ticks for the whole leg. `target` is the CHECKPOINT: when a 5-minute candle of the option
@@ -177,6 +178,8 @@ export default class HighLowStrategy extends CandleEntryStrategy {
             }
             const bad = ContractSelection.c2QualityFailure(c2, right, this.pctKey('bodyDominance', DEFAULT_BODY_DOMINANCE), this.pctKey('closeLocation', DEFAULT_CLOSE_LOCATION));
             if (bad) return skip(`${right} signal but ${bad}`);
+            const body1 = Math.abs(c1.close - c1.open), body2 = Math.abs(c2.close - c2.open);
+            if (!(body2 > body1)) return skip(`${right} signal but c2 body ${body2.toFixed(2)} is not longer than c1 body ${body1.toFixed(2)}`);
         }
         const lastEntry = String((this.cfg() as any).lastEntryTime ?? '15:00');
         if (isPastTime(lastEntry, '15:00')) return skip(`${right} signal but past lastEntryTime ${lastEntry}`);

@@ -116,6 +116,14 @@ async function twoCandles(s: any, c2: { high: number; low: number; close: number
     await twoCandles(s, { high: 23560, low: 23495, close: 23525 });
     assert(buys().length === 1, 'both relaxed: buys');
 
+    console.log("  c2 body must be longer than c1 body (c1 body = 10 in twoCandles)");
+    for (const [name, close, want] of [['longer', 23511, 1], ['equal', 23510, 0], ['shorter', 23509, 0]] as const) {
+        calls = [];
+        s = make(`HL-c1body-${name}`, { higherHighLow: true, bodyDominance: 0, closeLocation: 0 });
+        await twoCandles(s, { high: close + 1, low: 23495, close });
+        assert(buys().length === want, `c2 body ${close - 23500} (${name}): ${want ? 'buys' : 'no buy'}`);
+    }
+
     console.log('  opensOutside / breakoutConfirmed helpers');
     const k1 = { high: 110, low: 90, close: 100 };
     assert(ContractSelection.getDirectionByHigherHighLow(k1, { high: 115, low: 95, close: 112 }) === 'CE', 'CE: higher high, low and close');
