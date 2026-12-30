@@ -506,7 +506,7 @@ strategies:
     userId: WeeklyStraddle-NIFTY
     quantity: 65
     targetPercent: 10
-    scalpAmount: 0
+    scalpAmount: 100000
     maxInvestment: 100000
     brokers:
       - kite
