@@ -28,6 +28,7 @@ import fs from 'fs';
 import Log from '../util/Log';
 import Mongo from '../tools/mongo';
 import { ensureOrderIndexes } from './order/orderOwners';
+import { isScalpUser } from '../util/scalpUser';
 import configService from '../prism/ConfigService';
 import { writeJsonLine, readJsonLines } from '../ipc/jsonLines';
 import { ORDER_SOCKET_PATH, NOT_PLACED_TAG, ORDER_MAY_BE_LIVE_TAG, OrderRequest, OrderResponse, FillNotification, PositionsChangedNotification, OrderCancelledNotification } from '../ipc/orderProtocol';
@@ -651,13 +652,15 @@ async function brokerLastPrices(broker: string): Promise<Map<string, number>> {
 // listed frontend user at the live tick price. Before anything is cancelled or sold: a disabled strategy takes no action at all, so with every
 // strategy disabled nothing can buy behind the lock. The caller disables them in config.yml first; re-read it here so the lock never runs on a
 // stale copy.
-async function lockProfits(brokerArg: string | undefined): Promise<LockProfitsResult> {
+async function lockProfits(brokerArg: string | undefined, skipScalps = false): Promise<LockProfitsResult> {
     configService.reloadNow();
     const stillEnabled = (configService.getConfig().strategies || []).filter((st: any) => st.enabled && st.type !== FRONTEND_STRATEGY_TYPE).map((st: any) => st.userId || st.type);
     if (stillEnabled.length > 0) throw new Error(`lockProfits: strategies still enabled in config.yml (${stillEnabled.join(', ')}) - refusing to sell while they can buy (use POST /order/lock-profits, which disables them)`);
     await waitForReconcile();
     syncPositionSubscriptions(bookkeeping.trades);
-    return runLockProfits(liveLockDeps(), brokerArg);
+    const deps = liveLockDeps();
+    // A combined-limit trip leaves the scalps alone: they are outside the limits (util/scalpUser.ts).
+    return runLockProfits(skipScalps ? { ...deps, covers: (user) => !isScalpUser(user) && deps.covers(user) } : deps, brokerArg);
 }
 
 // Read-only strike+right -> contract lookup, dispatched per-broker to each broker's own
@@ -955,8 +958,8 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
             }
 
             case 'lockProfits': {
-                const { broker } = (req.payload ?? {}) as { broker?: string };
-                const result = await lockProfits(broker);
+                const { broker, skipScalps } = (req.payload ?? {}) as { broker?: string; skipScalps?: boolean };
+                const result = await lockProfits(broker, skipScalps === true);
                 return { kind: 'response', id: req.id, ok: true, result };
             }
 

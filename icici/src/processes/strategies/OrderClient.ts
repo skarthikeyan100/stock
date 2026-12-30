@@ -503,7 +503,7 @@ class OrderClient {
     }
 
     // Sells every open long of a strategy or listed frontend user on `broker` (all brokers when omitted) at the live price; see order/lockProfits.ts.
-    async lockProfits(payload: { broker?: string } = {}): Promise<any> {
+    async lockProfits(payload: { broker?: string; skipScalps?: boolean } = {}): Promise<any> {
         return this.call('lockProfits', 'lock-profits', payload, OrderClient.CHUNKED_ORDER_TIMEOUT_MS);
     }
 

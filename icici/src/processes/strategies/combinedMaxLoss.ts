@@ -59,7 +59,7 @@ export async function checkCombinedMaxLoss(orderClient: OrderClient): Promise<vo
             await col.updateOne(latchKey(), { $set: { tripped: true, locked: false, pnl: total, cap: -cap, updatedAt: new Date() } }, { upsert: true }); // durable before anything is sold
             Log.log(`[CombinedMaxLoss] TRIPPED - combined total=${Math.round(total)} threshold=${-cap} - disabling every strategy and locking positions`);
         } else if (latch.locked) return;
-        const res = await disableAllAndLockProfits(orderClient);
+        const res = await disableAllAndLockProfits(orderClient, { skipScalps: true });
         const col = Mongo.getInstance()?.db.collection('strategyLatches');
         const unlocked = leftUnlocked(res.lock);
         await col?.updateOne(trippedLossLatchFilter(), { $set: { locked: unlocked.length === 0, unlocked, updatedAt: new Date() } });
