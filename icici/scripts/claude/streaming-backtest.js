@@ -112,9 +112,19 @@ async function runDay({ day, niftyFile, optionFile, strategyType, Strategy, vari
         cancelRestingLimitBuys: async (u, p) => cancel(users.get(u).buys, p.tradingSymbol),
         cancelRestingLimitSells: async (u, p) => cancel(users.get(u).sells, p.tradingSymbol),
         chunkedSquareOff: async (u, p) => { const ctx = users.get(u); await sell(ctx, p.tradingSymbol, p.quantity, price(byTsym.get(p.tradingSymbol).token), ctx.closeWhy.get(p.tradingSymbol) || 'market close'); return { quantity: p.quantity }; },
-        getOpenTrades: async () => [],
         stats: async () => ({}),
+        // For a strategy that holds its own positions (variant.holdsOwn): a buy that fills at once at the last price, and what is held / resting.
+        buyContractBare: async (u, tsym, token, qty) => {
+            const ctx = users.get(u), px = price(token);
+            const h = ctx.held.get(tsym) || { qty: 0, avg: 0, token, at: fakeNow };
+            h.avg = (h.avg * h.qty + px * qty) / (h.qty + qty); h.qty += qty;
+            ctx.held.set(tsym, h);
+            return { tsym, quantity: qty, price: px };
+        },
+        getPendingSells: async (u, _b, tsym) => [...users.get(u).sells.values()].filter((x) => x.tsym === tsym).map((x) => ({ quantity: x.qty, price: x.limit })),
+        getPendingBuys: async () => [],
     };
+    client.getOpenTrades = async (u) => { const ctx = users.get(u); return ctx.holdsOwn ? [...ctx.held].map(([tsym, h]) => ({ tsym, broker: ctx.broker, quantity: h.qty, price: h.avg })) : []; };
     dist('processes/strategies/OrderClient').default.getInstance = () => client;
     const router = dist('processes/strategies/tokenRouter');
     router.watchTokenOnSource = () => {}; router.unwatchTokenOnSource = () => {};
@@ -154,16 +164,27 @@ async function runDay({ day, niftyFile, optionFile, strategyType, Strategy, vari
             contractOf: (tsym) => byTsym.get(tsym), contractAt: (strike, right) => dirMap.get(U.contractKey(strike, right)),
             price, ctx, sell: (tsym, qty, px, why) => sell(ctx, tsym, qty, px, why),
         });
+        ctx.holdsOwn = !!variant.holdsOwn;
         users.set(userId, ctx);
+        // extraBooks: further order user ids of the same strategy (suffixes), each with its own orders, positions and trades.
+        ctx.extra = (variant.extraBooks || []).map((suffix) => {
+            const book = { ...ctx, suffix, buys: new Map(), sells: new Map(), held: new Map(), closeWhy: new Map(), trades: [] };
+            users.set(userId + suffix, book);
+            return book;
+        });
         return ctx;
     });
+    const books = all.flatMap((ctx) => [ctx, ...ctx.extra]);
 
     while (n || o) {
         if (!o || (n && n.ltt <= o.ltt)) {
             const tick = n;
             n = niftyIt.next().value;
             fakeNow = last = tick.ltt;
-            for (const ctx of all) await ctx.strategy.processNiftyQuote({ ltp: tick.ltp, token: 'NIFTY', ltt: String(tick.ltt / 1000), prevClose: tick.ltp });
+            for (const ctx of all) {
+                await ctx.strategy.processNiftyQuote({ ltp: tick.ltp, token: 'NIFTY', ltt: String(tick.ltt / 1000), prevClose: tick.ltp });
+                await ctx.strategy.scalpWork; // work a strategy started without awaiting it
+            }
             continue;
         }
         const tick = o;
@@ -178,7 +199,7 @@ async function runDay({ day, niftyFile, optionFile, strategyType, Strategy, vari
         }
         if (c.tsym !== tick.tsym) continue;
         if (tick.ltp > 0) latest.set(key, tick.ltp);
-        for (const ctx of all) {
+        for (const ctx of books) {
             for (const [id, b] of ctx.buys) {
                 if (b.token !== c.token || !(tick.ltp > 0 && tick.ltp <= b.limit)) continue;
                 ctx.buys.delete(id);
@@ -195,16 +216,16 @@ async function runDay({ day, niftyFile, optionFile, strategyType, Strategy, vari
                 await ctx.strategy.updateTrade({ tsym: s.tsym, broker: ctx.broker, action: 'Sell', quantity: s.qty, price: s.limit, brokerOrderId: id });
             }
             const quote = { token: c.token, ltp: tick.ltp, ltt: String(tick.ltt / 1000), tbq: tick.tbq, tsq: tick.tsq };
-            if (ctx.strategy.canHandleOptionQuote(quote)) await ctx.strategy.processOptionQuote(quote);
+            if (!ctx.suffix && ctx.strategy.canHandleOptionQuote(quote)) await ctx.strategy.processOptionQuote(quote);
         }
     }
     // Anything still held when the stored ticks end is closed at its last price.
-    for (const ctx of all) {
+    for (const ctx of books) {
         for (const t of [...ctx.held.keys()]) { const h = ctx.held.get(t); ctx.sells.clear(); await sell(ctx, t, h.qty, price(h.token), 'end of data'); }
         fs.rmSync(ctx.stateFile, { force: true });
     }
     global.Date = RealDate;
-    return { from: first, to: last, variants: all.map((ctx) => ({ day, trades: ctx.trades, alerts: ctx.alerts })) };
+    return { from: first, to: last, variants: all.map((ctx) => ({ day, trades: ctx.trades, alerts: ctx.alerts, extra: ctx.extra.map((b) => b.trades) })) };
 }
 
 module.exports = { runDay };
