@@ -2,6 +2,9 @@
 
 Pending work lives in `../ToDo.md` (kept at the repo root because `CLAUDE.md` and code comments cite it). Project rules are in `../CLAUDE.md`.
 
+## Stock levels page
+`npm run stock-levels` (also step 7a of the `after-close` skill) builds support/resistance levels from the latest NSE Bhavcopy (`scripts/stock-levels.py`) and publishes `stocks/levels/` to the Pages repo, live at www.nivedhatech.com/stocks/levels. NSE publishes the day's file in the evening; run it again later if it reported the previous day. All stocks: `../data/stocks-site/support-resistance.csv`. Log: `../logs/stock-levels.log`.
+
 ## architecture/
 - `Architecture.md` - processes, IPC, broker model
 - `API.md` - REST and SSE API reference

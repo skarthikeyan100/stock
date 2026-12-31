@@ -85,6 +85,9 @@ data/prism/*_symbols.txt
 # Strategy state files
 .*Strategy.*.json
 
+# Stock levels page and CSV (scripts/stock-levels.py)
+data/stocks-site/
+
 # Trade and backtest reports
 trades-*.html
 backtest-*.html

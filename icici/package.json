@@ -13,6 +13,7 @@
     "contractor-email": "tsc && node ./dist/tools/sendContractorEmails.js",
     "salary-slips": "tsc && node ./dist/tools/makeSalarySlips.js",
     "processes:once": "scripts/kill-stale-orchestrator.sh && tsc && node ./dist/orchestrator.js",
+    "stock-levels": "scripts/stock-levels.sh",
     "server:mock": "PORT=3001 MOCK_DATE=2026-02-24 MOCK_BROKER=true MOCK_QUOTES=true CONFIG_PATH=./config.mock.yml node ./dist/server.js 2>&1 | tee server.log",
     "server:mock:run": "PORT=3001 MOCK_BROKER=true MOCK_QUOTES=true CONFIG_PATH=./config.mock.yml node ./dist/server.js 2>&1 | tee server.log",
     "test": "node scripts/run-all-tests.js",
