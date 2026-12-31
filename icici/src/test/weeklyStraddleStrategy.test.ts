@@ -137,7 +137,7 @@ const option = (s: any, token: string, ltp: number) => s.processOptionQuote({ to
     s = await make();
     s.cfg = () => ({ quantity: 65, targetPercent: 10, scalpAmount: 250000, brokers: ['paper'] });
     s.ops = () => ({
-        buy: async (u: string, tsym: string, _t: string, quantity: number) => { orders.push(`${u} BUY ${quantity} ${tsym}`); if (u.endsWith('-Scalp')) rows = [{ tsym, broker: 'paper', quantity, price: 120 }]; return { quantity, price: u.endsWith('-Scalp') ? 120 : 100 }; },
+        buy: async (u: string, tsym: string, _t: string, quantity: number) => { orders.push(`${u} BUY ${quantity} ${tsym}`); if (u.endsWith('-Scalp')) rows = [{ tsym, broker: 'paper', quantity, price: 104 }]; return { quantity, price: u.endsWith('-Scalp') ? 104 : 100 }; },
         sell: async (u: string, tsym: string, _t: string, quantity: number) => { orders.push(`${u} MARKET SELL ${quantity} ${tsym}`); if (u.endsWith('-Scalp')) rows = []; },
     });
     const flush = async () => { await nifty(s); await s.scalpWork; };
@@ -155,12 +155,12 @@ const option = (s: any, token: string, ltp: number) => s.processOptionQuote({ to
     await half(10, 45, 96, 98);
     assert(orders.length === 0, 'both fell: nothing');
     await half(11, 15, 104, 101);
-    assert(orders.join(';') === 'WS-test-Scalp BUY 2340 NIFTY23500CE;WS-test-Scalp SELL 1755 NIFTY23500CE @ 122;WS-test-Scalp SELL 585 NIFTY23500CE @ 122', 'CE rose 8 vs PE 3: 250000 buys 2340 at 104, sell at +2 in two parts');
+    assert(orders.join(';') === 'WS-test-Scalp BUY 2340 NIFTY23500CE;WS-test-Scalp SELL 1755 NIFTY23500CE @ 106;WS-test-Scalp SELL 585 NIFTY23500CE @ 106', 'CE rose 8 vs PE 3: 250000 buys 2340 at 104, sell at +2 in two parts');
     orders = [];
-    await half(11, 45, 90, 110);
+    await half(11, 45, 96, 110);
     assert(orders.length === 0, 'previous scalp still open: skipped');
     rows = []; resting = [];
-    await half(12, 15, 89, 112);
+    await half(12, 15, 95, 112);
     assert(orders[0] === 'WS-test-Scalp BUY 2210 NIFTY23500PE', 'after the sell filled, the next buys the PE');
     orders = []; rows = []; resting = [];
     await half(9, 40, 105, 100, 31);
@@ -171,6 +171,18 @@ const option = (s: any, token: string, ltp: number) => s.processOptionQuote({ to
     await half(15, 24, 89, 112, 4, 0, 2027);
     await s.scalpWork;
     assert(orders.includes('cancel') && orders.some((o) => o.startsWith('WS-test-Scalp MARKET SELL') && o.endsWith('NIFTY23500CE')), 'Monday 15:24: resting sell cancelled, rest sold');
+
+    console.log('  scalp stop');
+    rows = [{ tsym: 'NIFTY23500CE', broker: 'paper', quantity: 650, price: 120 }]; resting = [{ quantity: 650 }]; orders = [];
+    store.doc = { userId: 'WS-test', entryDay: null, exitDay: '2027-01-04', legs: [], scalps: [{ broker: 'paper', right: 'CE', tsym: 'NIFTY23500CE', token: 'CE-T', exchange: 'NFO', qty: 650, buyPrice: 120, status: 'open', exitDay: '2027-01-04' }] };
+    clock = new Date(2026, 11, 31, 11, 0, 0);
+    s = await make();
+    s.ops = () => ({ sell: async (u: string, tsym: string, _t: string, quantity: number) => { orders.push(`${u} MARKET SELL ${quantity} ${tsym}`); rows = []; } });
+    assert(s.canHandleOptionQuote({ token: 'CE-T' }), 'a scalp is watched with no straddle left');
+    await option(s, 'CE-T', 110.05);
+    assert(orders.length === 0, '9.95 below: held');
+    await Promise.all([option(s, 'CE-T', 110), option(s, 'CE-T', 109)]);
+    assert(orders.join(';') === 'cancel;WS-test-Scalp MARKET SELL 650 NIFTY23500CE', '10 below: resting sell cancelled, sold once');
 
     console.log(process.exitCode ? 'TESTS FAILED' : 'ALL TESTS PASSED');
     process.exit(process.exitCode ?? 0);

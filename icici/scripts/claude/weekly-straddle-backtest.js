@@ -1,5 +1,5 @@
 // WeeklyStraddleStrategy (config.yml block) over backup days, each day treated as expiry day: the straddle is bought at 10:00 and everything is
-// closed the same day (straddle 15:15, unsold scalps 15:24). Contracts are the backup's (its current expiry), not real expiry-day ones.
+// closed the same day (straddle 15:15, unsold scalps 15:24). Scalps: +2 target, 10-point stop. Contracts are the backup's (its current expiry), not real expiry-day ones.
 // Run through weekly-straddle-backtest.sh. Gross of charges; a scalp's resting sell fills when a tick touches it.
 const fs = require('fs'), path = require('path');
 const { runDay } = require('./streaming-backtest');
@@ -7,6 +7,8 @@ const { runDay } = require('./streaming-backtest');
 const iso = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const hm = (ms) => new Date(ms).toTimeString().slice(0, 5);
 const sum = (ts) => ts.reduce((s, t) => s + t.pnl, 0);
+const atClose = (t) => t.why !== 'target' && hm(t.exitAt) >= '15:24';
+const stopped = (t) => t.why !== 'target' && !atClose(t);
 
 (async () => {
     const [base, ...only] = process.argv.slice(2);
@@ -41,10 +43,10 @@ const sum = (ts) => ts.reduce((s, t) => s + t.pnl, 0);
         console.log(`${r.day}  ${hm(r.from)}-${hm(r.to)}  ${`${r.straddle.length} legs out ${how}`.padEnd(26)} ${sum(r.straddle).toFixed(0).padStart(12)} ${String(r.scalps.length).padStart(7)} ${String(hits).padStart(4)} ${sum(r.scalps).toFixed(0).padStart(10)} ${(sum(r.straddle) + sum(r.scalps)).toFixed(0).padStart(7)}`);
     }
     const all = rows.flatMap((r) => r.scalps), st = rows.flatMap((r) => r.straddle);
-    const lost = all.filter((t) => t.why !== 'target');
-    console.log(`\ndays ${rows.length}; straddle P&L ${sum(st).toFixed(0)}; scalps ${all.length} (${all.length - lost.length} hit +2, ${lost.length} sold at the close: ${sum(lost).toFixed(0)}), scalp P&L ${sum(all).toFixed(0)}; total ${(sum(st) + sum(all)).toFixed(0)}`);
+    const hit = all.filter((t) => t.why === 'target'), stops = all.filter(stopped), closed = all.filter(atClose);
+    console.log(`\ndays ${rows.length}; straddle P&L ${sum(st).toFixed(0)}; scalps ${all.length} (${hit.length} hit +2: ${sum(hit).toFixed(0)}, ${stops.length} stopped: ${sum(stops).toFixed(0)}, ${closed.length} sold at the close: ${sum(closed).toFixed(0)}), scalp P&L ${sum(all).toFixed(0)}; total ${(sum(st) + sum(all)).toFixed(0)}`);
     console.log(`scalp turnover (buy + sell) ${all.reduce((s, t) => s + (t.entry + t.exit) * t.qty, 0).toFixed(0)}`);
-    console.log('\nscalps not filled at +2:');
+    console.log('\nscalps stopped or sold at the close:');
     for (const r of rows) for (const t of r.scalps.filter((x) => x.why !== 'target')) console.log(`  ${r.day} ${hm(t.entryAt)} ${t.tsym} ${t.qty} @ ${t.entry} -> ${t.exit} at ${hm(t.exitAt)}: ${t.pnl.toFixed(0)}`);
     const alerts = rows.flatMap((r) => r.alerts.map((a) => `${r.day} ${a}`));
     if (alerts.length) console.log(`\nalerts (${alerts.length}):\n${alerts.slice(0, 15).join('\n')}`);

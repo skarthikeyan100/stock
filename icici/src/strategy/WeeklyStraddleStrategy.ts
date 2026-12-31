@@ -22,7 +22,8 @@ import { brokerLegOps, LegBrokerOps, PartialSellError } from './LegBrokerOps';
 // Scalp (`scalpAmount` rupees per buy, in whole lots; 0 / absent = off): while a straddle leg is open, every half hour (09:45, 10:15 .. 15:15;
 // 09:45 compares with the last note of the day before) the premiums of the straddle's
 // own CE and PE are noted. The one that rose by more points since the last note (none if neither rose) is bought, and a limit sell rests 2 points
-// above the fill. No stop. One scalp at a time per broker; what is still open is sold at 15:24 on the straddle's exit day (ticks end 15:25).
+// above the fill. Stop 10 points below the fill, watched on ticks (nothing rests at the broker for it): the sell is cancelled and sold at market.
+// One scalp at a time per broker; what is still open is sold at 15:24 on the straddle's exit day (ticks end 15:25).
 // Scalps are booked under `<userId>-Scalp`, outside the strategy's P&L and the combined profit / loss limits (util/scalpUser.ts). Positions are held overnight: state is kept in Mongo, and the
 // block must be enabled on every day a leg is open (a disabled strategy takes no action).
 //
@@ -34,6 +35,8 @@ const ENTRY_TIME = '10:00';
 const EXIT_TIME = '15:15';
 const RETRY_MS = 30_000;
 const SCALP_TARGET_POINTS = 2;
+const SCALP_STOP_POINTS = 10;
+const SCALP_STOP_RETRY_MS = 5_000;
 const SCALP_EXIT_TIME = '15:24';
 const MARKET_OPEN = 9 * 60 + 15; // half hours are counted from here
 const SCALP_FIRST_SLOT = MARKET_OPEN + 30;
@@ -65,6 +68,7 @@ export interface Scalp {
     buyPrice: number;
     status: 'buying' | 'open' | 'closed' | 'failed';
     exitDay: string;
+    stopHit?: boolean; // the stop was reached: sell even if the price has since recovered
 }
 
 export interface StraddleState {
@@ -142,6 +146,7 @@ export default class WeeklyStraddleStrategy extends Strategy {
         const saved = await this.readState();
         this.state = saved ?? this.emptyState();
         this.loaded = true;
+        for (const scalp of this.openScalps()) watchTokenOnSource('ant', scalp.token, this, scalp.exchange);
         for (const leg of this.state.legs) {
             if (this.straddleExists()) this.watch(leg);
             if (leg.status === 'buying') await this.adopt(leg);
@@ -282,7 +287,7 @@ export default class WeeklyStraddleStrategy extends Strategy {
     }
 
     canHandleOptionQuote(quote: OptionQuote): boolean {
-        return this.straddleExists() && this.state.legs.some((l) => l.token === quote.token);
+        return (this.straddleExists() && this.state.legs.some((l) => l.token === quote.token)) || this.openScalps().some((c) => c.token === quote.token);
     }
 
     async processOptionQuote(quote: OptionQuote): Promise<void> {
@@ -290,8 +295,25 @@ export default class WeeklyStraddleStrategy extends Strategy {
         const ltp = Number(quote.ltp);
         if (!(ltp > 0)) return;
         this.quotes.set(quote.token, { ltp, at: this.now().getTime() });
+        await this.checkScalpStop(quote.token, ltp);
         await this.checkTarget();
         await this.sellTargetHit();
+    }
+
+    private scalpStopTriedAt = new Map<Scalp, number>();
+    private async checkScalpStop(token: string, ltp: number): Promise<void> {
+        for (const scalp of this.openScalps().filter((c) => c.token === token)) {
+            const stop = scalp.buyPrice - SCALP_STOP_POINTS;
+            if (!scalp.stopHit) {
+                if (ltp > stop + 1e-9) continue;
+                scalp.stopHit = true;
+                Log.log(`[${this.tag}] scalp ${scalp.broker}: STOP on ${scalp.tsym}: ltp ${ltp} <= ${stop.toFixed(2)}`);
+                await this.save();
+            }
+            if (this.now().getTime() - (this.scalpStopTriedAt.get(scalp) ?? 0) < SCALP_STOP_RETRY_MS) continue;
+            this.scalpStopTriedAt.set(scalp, this.now().getTime());
+            await this.manageScalp(scalp).catch((e) => Log.log(`[${this.tag}] ALERT: scalp ${scalp.broker} ${scalp.tsym}: stop sell failed, retried: ${e?.message ?? e}`));
+        }
     }
 
     // Per broker: the open legs' value against their buy cost. Not judged while a leg of that broker is still being bought (the pair is
@@ -353,8 +375,11 @@ export default class WeeklyStraddleStrategy extends Strategy {
     private closed(leg: StraddleLeg): void {
         leg.status = 'closed';
         leg.qty = 0;
-        if (!this.straddleExists()) for (const l of this.state.legs) unwatchTokenOnSource('ant', l.token, this, l.exchange); // both are watched while either is held (the scalp compares them)
+        // Both are watched while either is held (the scalp compares them), and a token stays watched while a scalp on it needs its stop.
+        if (!this.straddleExists()) for (const l of this.state.legs) if (!this.openScalps().some((c) => c.token === l.token)) unwatchTokenOnSource('ant', l.token, this, l.exchange);
     }
+
+    private openScalps(): Scalp[] { return (this.state.scalps ?? []).filter((c) => c.status === 'open'); }
 
     // ---- half-hourly scalp ----
 
@@ -380,21 +405,40 @@ export default class WeeklyStraddleStrategy extends Strategy {
     }
 
     // Keeps the +2 sell resting (it lapses at the day's close), takes over a late fill, and sells out on the exit day.
+    private scalpBusy = new Set<Scalp>();
     private async manageScalp(scalp: Scalp): Promise<void> {
+        if (this.scalpBusy.has(scalp)) return; // one sell / re-place at a time: the stop tick and the periodic pass both come here
+        this.scalpBusy.add(scalp);
+        try {
+            await this.manageScalpOnce(scalp);
+        } finally {
+            this.scalpBusy.delete(scalp);
+        }
+    }
+
+    private scalpClosed(scalp: Scalp): void {
+        scalp.status = 'closed';
+        if (!this.straddleExists()) unwatchTokenOnSource('ant', scalp.token, this, scalp.exchange);
+    }
+
+    private async manageScalpOnce(scalp: Scalp): Promise<void> {
         const client = OrderClient.getInstance();
         const now = this.now();
         const today = isoDay(now);
-        const due = today > scalp.exitDay || (today === scalp.exitDay && isPastTime(SCALP_EXIT_TIME, SCALP_EXIT_TIME, now));
+        const due = scalp.stopHit || today > scalp.exitDay || (today === scalp.exitDay && isPastTime(SCALP_EXIT_TIME, SCALP_EXIT_TIME, now));
         const held = await this.scalpHeld(scalp);
         if (scalp.status === 'buying') {
-            if (held.qty > 0) Object.assign(scalp, { status: 'open', qty: held.qty, buyPrice: held.price });
+            if (held.qty > 0) {
+                Object.assign(scalp, { status: 'open', qty: held.qty, buyPrice: held.price });
+                watchTokenOnSource('ant', scalp.token, this, scalp.exchange);
+            }
             // Nothing in the books and no buy resting: the order never filled.
             else if ((await client.getPendingBuys(this.scalpUser, scalp.broker, scalp.tsym)).length === 0) scalp.status = 'failed';
             await this.save();
             if ((scalp.status as Scalp['status']) !== 'open') return;
         }
         if (!(held.qty > 0)) {
-            scalp.status = 'closed';
+            this.scalpClosed(scalp);
             Log.log(`[${this.tag}] scalp ${scalp.broker} ${scalp.tsym}: sold`);
             await this.save();
             return;
@@ -404,7 +448,7 @@ export default class WeeklyStraddleStrategy extends Strategy {
             if (cancel.cancelFailed) throw new Error(`could not cancel the resting sell of ${scalp.tsym}`);
             const left = (await this.scalpHeld(scalp)).qty;
             if (left > 0) {
-                Log.log(`[${this.tag}] scalp ${scalp.broker}: selling ${left} ${scalp.tsym} - exit day ${scalp.exitDay} ${SCALP_EXIT_TIME}`);
+                Log.log(`[${this.tag}] scalp ${scalp.broker}: selling ${left} ${scalp.tsym} - ${scalp.stopHit ? 'stop' : `exit day ${scalp.exitDay} ${SCALP_EXIT_TIME}`}`);
                 await this.ops(scalp.broker).sell(this.scalpUser, scalp.tsym, scalp.token, left, scalp.exchange);
             }
             return;
@@ -467,7 +511,10 @@ export default class WeeklyStraddleStrategy extends Strategy {
         try {
             const trade = await this.ops(leg.broker).buy(this.scalpUser, leg.tsym, leg.token, quantity, leg.exchange, premium);
             Object.assign(scalp, { qty: Number(trade.quantity), buyPrice: Number(trade.price) });
-            if (scalp.qty > 0 && scalp.buyPrice > 0) scalp.status = 'open';
+            if (scalp.qty > 0 && scalp.buyPrice > 0) {
+                scalp.status = 'open';
+                watchTokenOnSource('ant', scalp.token, this, scalp.exchange);
+            }
         } catch (e: any) {
             const message = String(e?.message ?? e);
             if (message.includes(NOT_PLACED_TAG)) scalp.status = 'failed';
