@@ -19,7 +19,8 @@ from zoneinfo import ZoneInfo
 URL = 'https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{:%Y%m%d}_F_0000.csv.zip'
 SITE = Path(__file__).resolve().parent.parent / 'data' / 'stocks-site'
 PAGE = SITE / 'stocks' / 'levels' / 'index.html'
-PRICE_LIMIT = 150
+LOW_BAND = (50, 150)   # closing price range of the first table, both ends included
+MAX_CLOSE = 1000      # highest closing price of the second table
 LEVELS = ('s3', 's2', 's1', 'pivot', 'r1', 'r2', 'r3')
 
 
@@ -71,7 +72,8 @@ def table(title, stocks):
 
 
 def page(day, stocks):
-    under = [s for s in stocks if s['close'] < PRICE_LIMIT]
+    low = [s for s in stocks if LOW_BAND[0] <= s['close'] <= LOW_BAND[1]]
+    capped = [s for s in stocks if s['close'] <= MAX_CLOSE]
     return f'''<!doctype html>
 <html lang="en">
 <head>
@@ -124,11 +126,11 @@ footer {{ color: var(--muted); font-size: .85rem; border-top: 1px solid var(--li
 </div></header>
 <main class="wrap">
 <div class="legend"><span class="ls">Support (S1 to S3)</span><span class="lp">Pivot</span><span class="lr">Resistance (R1 to R3)</span></div>
-{table(f'Closing under ₹{PRICE_LIMIT}', under[:3])}
-{table('All prices', stocks[:3])}
+{table(f'Closing ₹{LOW_BAND[0]} to ₹{LOW_BAND[1]}', low[:3])}
+{table(f'Closing up to ₹{MAX_CLOSE:,}', capped[:3])}
 <section class="card">
 <h2>Method</h2>
-<p>Each table lists the three equity shares (NSE EQ series) with the highest traded value (Value column) that day. This is a mechanical rule, not a selection of stocks.</p>
+<p>Each table lists the three equity shares (NSE EQ series), within its closing price range, with the highest traded value (Value column) that day. This is a mechanical rule, not a selection of stocks.</p>
 <p>With H, L and C as the day's high, low and close: Pivot = (H + L + C) / 3; R1 = 2 × Pivot − L; S1 = 2 × Pivot − H; R2 = Pivot + (H − L); S2 = Pivot − (H − L); R3 = H + 2 × (Pivot − L); S3 = L − 2 × (H − Pivot).</p>
 </section>
 </main>
