@@ -157,6 +157,9 @@ export interface OrderRequest {
 export const NOT_PLACED_TAG = '[NOT_PLACED]';
 // The opposite verdict: the order may be live or filled at the broker (a fill wait could not settle it). Never retry blind.
 export const ORDER_MAY_BE_LIVE_TAG = '[ORDER_MAY_BE_LIVE]';
+// A buy that WAS placed and is confirmed over with nothing filled (its fill wait cancelled it). Separate from NOT_PLACED on purpose:
+// consumers of NOT_PLACED retry or re-arm at once, which after a whole fill wait would be a re-buy loop.
+export const NOT_FILLED_TAG = '[NOT_FILLED]';
 // Same verdict, raised by the strategies-side antLegOps.buy (not by the order process) for an ANT buy whose fill could not be
 // confirmed. Lives here beside its sibling tag so the two are checked together (LegManager.isUnconfirmedBuyError).
 export const HEDGE_UNCONFIRMED_TAG = '[HEDGE_UNCONFIRMED]';

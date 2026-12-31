@@ -678,7 +678,7 @@ class Kite {
         }
         if (settled.orderMayBeLive) Log.log(`[Kite] ALERT: order ${orderId} did not fill within the timeout and the cancel failed - it may still be resting live at the broker`);
         // orderTerminal: the cancel went through and the re-check shows nothing filled - the order is over (PendingOrderTracker.awaitBuy).
-        throw Object.assign(new Error(`Kite order ${orderId} did not fill within timeout${waitMs ? ` (${Math.round(waitMs / 1000)}s)` : ''}`), { orderMayBeLive: settled.orderMayBeLive, ...(!settled.cancelFailed && settled.result?.outcome === 'none' ? { orderTerminal: true } : {}) });
+        throw Object.assign(new Error(`Kite order ${orderId} did not fill within timeout${waitMs ? ` (${Math.round(waitMs / 1000)}s)` : ''}`), { orderMayBeLive: settled.orderMayBeLive, nothingFilled: settled.nothingFilled, ...(!settled.cancelFailed && settled.result?.outcome === 'none' ? { orderTerminal: true } : {}) });
     }
 
     // Cancel an order we have stopped waiting for, then ALWAYS re-check it (see cancelThenRecheck). `orderMayBeLive` is true only when
@@ -687,13 +687,22 @@ class Kite {
     // (fill state unknown), never a partial fill at 0.
     private async cancelAndRecheck(orderId: string) {
         let finalStatus: string | undefined;
+        let finalFilled: unknown;
+        const over = (status: unknown) => status === 'COMPLETE' || status === 'CANCELLED' || status === 'REJECTED';
         const settled = await cancelThenRecheck({
             label: `Kite order ${orderId}`,
             cancel: () => this.cancelOrder(orderId),
-            recheck: async () => {
+            recheck: async (cancelFailed) => {
                 const history = await this.kc.getOrderHistory(orderId);
-                const latest = history[history.length - 1];
+                let latest = history[history.length - 1];
+                // Kite cancels asynchronously: give an accepted cancel a moment to show before reading the verdict.
+                for (let i = 0; !cancelFailed && i < 3 && !over(latest?.status) && !(Number(latest?.filled_quantity) > 0); i++) {
+                    await sleep(1000);
+                    const next = await this.kc.getOrderHistory(orderId).catch(() => undefined);
+                    latest = next?.[next.length - 1] ?? latest;
+                }
                 finalStatus = latest?.status;
+                finalFilled = latest?.filled_quantity;
                 if (latest?.status === 'COMPLETE') {
                     if (!latest.average_price) throw new Error(`order reported COMPLETE with no average price`);
                     return { outcome: 'full', avgPrice: latest.average_price };
@@ -703,8 +712,9 @@ class Kite {
                 return { outcome: 'none' };
             },
         });
-        const terminal = finalStatus === 'COMPLETE' || finalStatus === 'CANCELLED' || finalStatus === 'REJECTED';
-        return { ...settled, orderMayBeLive: settled.cancelFailed && !terminal };
+        const nothingFilled = !settled.cancelFailed && settled.result?.outcome === 'none' && (finalStatus === 'CANCELLED' || finalStatus === 'REJECTED')
+            && finalFilled !== undefined && Number(finalFilled) === 0;
+        return { ...settled, orderMayBeLive: settled.cancelFailed && !over(finalStatus), nothingFilled };
     }
 
     // Two-leg GTT (OCO): whichever trigger fires first (stop-loss or target) places

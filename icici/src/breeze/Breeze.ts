@@ -695,6 +695,13 @@ class Breeze {
         const partialError = (c: { price: number; filled: number }) =>
             new BreezeTerminalOrderError(`Breeze order ${orderId} only partially filled (filled=${c.filled} @ ${c.price}) before the remainder was cancelled`, { filled: c.filled, price: c.price });
 
+        // A cancelled / rejected ('dead') record with no sign of a fill: the order is over with nothing bought.
+        const unfilled = (record: any): boolean => {
+            const cancelled = Number(record?.cancelled_quantity ?? 0);
+            return !(Number(record?.filled_quantity ?? record?.executed_quantity) > 0) && !(cancelled > 0 && cancelled < Number(record?.quantity ?? 0));
+        };
+        let confirmedUnfilled = false;
+
         let lastError: unknown = null;
         const started = Date.now();
         for (let attempt = 0; buy ? attempt === 0 || Date.now() < buy.until : attempt < maxAttempts; attempt++) {
@@ -703,7 +710,7 @@ class Breeze {
                 const c = classify(record);
                 if (c.kind === 'full') return c.price;
                 if (c.kind === 'partial') throw partialError(c);
-                if (c.kind === 'dead') throw Object.assign(new BreezeTerminalOrderError(`Breeze order ${orderId} ${record.status}`), { orderTerminal: true });
+                if (c.kind === 'dead') throw Object.assign(new BreezeTerminalOrderError(`Breeze order ${orderId} ${record.status}`), { orderTerminal: true, nothingFilled: unfilled(record) });
             } catch (e: any) {
                 // Terminal verdicts propagate; a transient poll error just burns one attempt - it
                 // must NOT skip the timeout cancel below and leave the order resting at the broker.
@@ -727,9 +734,11 @@ class Breeze {
                 label: `Breeze order ${orderId}`,
                 cancel: () => this.cancelOrder(exchangeCode, orderId),
                 recheck: async (cancelFailed) => {
-                    const c = classify(await readRecord(), !cancelFailed);
+                    const record = await readRecord();
+                    const c = classify(record, !cancelFailed);
                     if (c.kind === 'full') return { outcome: 'full', avgPrice: c.price };
                     if (c.kind === 'partial') throw partialError(c);
+                    confirmedUnfilled = !cancelFailed && c.kind === 'dead' && unfilled(record);
                     return { outcome: 'none' };
                 },
             });
@@ -749,7 +758,7 @@ class Breeze {
             }
         }
         // orderTerminal (a buy): the cancel went through and the re-check shows nothing filled - the order is over (PendingOrderTracker.awaitBuy).
-        throw Object.assign(new Error(`Breeze order ${orderId} did not fill within timeout${lastError ? ` (last error: ${(lastError as any)?.message ?? lastError})` : ''}`), { orderMayBeLive: cancelWasFailed, ...(buy && cancelOnTimeout && !cancelWasFailed ? { orderTerminal: true } : {}) });
+        throw Object.assign(new Error(`Breeze order ${orderId} did not fill within timeout${lastError ? ` (last error: ${(lastError as any)?.message ?? lastError})` : ''}`), { orderMayBeLive: cancelWasFailed, ...(buy && cancelOnTimeout && !cancelWasFailed ? { orderTerminal: true, nothingFilled: confirmedUnfilled } : {}) });
     }
 }
 

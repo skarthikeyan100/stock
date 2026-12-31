@@ -31,7 +31,7 @@ import { ensureOrderIndexes } from './order/orderOwners';
 import { isScalpUser } from '../util/scalpUser';
 import configService from '../prism/ConfigService';
 import { writeJsonLine, readJsonLines } from '../ipc/jsonLines';
-import { ORDER_SOCKET_PATH, NOT_PLACED_TAG, ORDER_MAY_BE_LIVE_TAG, OrderRequest, OrderResponse, FillNotification, PositionsChangedNotification, OrderCancelledNotification } from '../ipc/orderProtocol';
+import { ORDER_SOCKET_PATH, NOT_PLACED_TAG, NOT_FILLED_TAG, ORDER_MAY_BE_LIVE_TAG, OrderRequest, OrderResponse, FillNotification, PositionsChangedNotification, OrderCancelledNotification } from '../ipc/orderProtocol';
 import bookkeeping, { MongoRestoreResult, EodBrokerReport } from './order/bookkeeping';
 import { onEntryFill, onEntryCancelled } from './order/entryExits';
 import { sweepWaitedBuys, cancelWaitedBuysOf, WaitedBuyCanceller } from './order/waitedBuys';
@@ -1411,7 +1411,9 @@ export async function handleRequest(req: OrderRequest): Promise<OrderResponse> {
         // Structured flags only, and never when part of the request already filled (a chunked run that lost a later chunk).
         const definite = !!(e?.orderNotPlaced || e?.notPlaced) && !e?.partial && !(Number(e?.filledQuantity) > 0);
         const mayBeLive = !definite && !!(e?.orderMayBeLive || e?.fillStateUnknown);
-        return { kind: 'response', id: req.id, ok: false, error: `${definite ? NOT_PLACED_TAG + ' ' : ''}${mayBeLive ? ORDER_MAY_BE_LIVE_TAG + ' ' : ''}${message}` };
+        // Set by a fill wait only when the broker confirmed the order over with nothing filled.
+        const notFilled = !definite && !mayBeLive && !!e?.nothingFilled && !e?.partial && !(Number(e?.filledQuantity) > 0);
+        return { kind: 'response', id: req.id, ok: false, error: `${definite ? NOT_PLACED_TAG + ' ' : ''}${notFilled ? NOT_FILLED_TAG + ' ' : ''}${mayBeLive ? ORDER_MAY_BE_LIVE_TAG + ' ' : ''}${message}` };
     }
 }
 

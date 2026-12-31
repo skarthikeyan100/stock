@@ -219,6 +219,7 @@ async function waitForPrismBuyFill(orderId: string, tradingSymbol: string, userI
     // unprotected at the broker with no exit ever placed, invisible to reconcile() too since it only inspects local bookkeeping
     // state - the exact "stuck position, no exit" failure class this whole fill-verification path exists to prevent. Unlike the
     // other brokers a failed re-check here is fatal: it throws rather than reading as "did not fill".
+    let confirmedUnfilled = false;
     const settled = await cancelThenRecheck({
         label: `Prism buy ${orderId} (${tradingSymbol}, ${userId})`,
         cancel: () => Prism.getInstance().cancelOrder(orderId),
@@ -230,6 +231,7 @@ async function waitForPrismBuyFill(orderId: string, tradingSymbol: string, userI
             }
             const partialQty = Number(finalCheck.filledQuantity ?? 0);
             if (partialQty > 0) return { outcome: 'partial', filledQuantity: partialQty, avgPrice: Number(finalCheck.fillPrice ?? 0) };
+            confirmedUnfilled = ['CANCELLED', 'CANCELED', 'REJECTED'].includes(finalCheck.status) && finalCheck.filledQuantity !== undefined;
             return { outcome: 'none' };
         },
     });
@@ -249,7 +251,7 @@ async function waitForPrismBuyFill(orderId: string, tradingSymbol: string, userI
         });
     }
     if (settled.cancelFailed) Log.log(`[order] ALERT: Prism buy ${orderId} (${tradingSymbol}, ${userId}) did not fill and the cancel failed - it may still be resting live at the broker`);
-    throw Object.assign(new Error(`Prism buy ${orderId} (${tradingSymbol}, ${userId}) did not fill within ${waitMs ?? BUY_FILL_POLL_ATTEMPTS * BUY_FILL_POLL_DELAY_MS}ms - treating as not filled`), { orderMayBeLive: settled.cancelFailed, orderTerminal: !settled.cancelFailed });
+    throw Object.assign(new Error(`Prism buy ${orderId} (${tradingSymbol}, ${userId}) did not fill within ${waitMs ?? BUY_FILL_POLL_ATTEMPTS * BUY_FILL_POLL_DELAY_MS}ms - treating as not filled`), { orderMayBeLive: settled.cancelFailed, orderTerminal: !settled.cancelFailed, nothingFilled: !settled.cancelFailed && confirmedUnfilled });
 }
 
 export async function buyOnPrism(request: BuyRequest): Promise<Trade> {

@@ -19,7 +19,7 @@ import { closedTradeRows } from '../util/closedTradeRows';
 import { gateBuy, gateSetTarget } from '../levelGate';
 import { tradingHoursError, tradingHoursFrom, hourlyLimit, windowError } from '../tradingHours';
 import { normalizeLevel } from '../levelRules';
-import { NOT_PLACED_TAG, ORDER_MAY_BE_LIVE_TAG } from '../ipc/orderProtocol';
+import { NOT_PLACED_TAG, NOT_FILLED_TAG, ORDER_MAY_BE_LIVE_TAG } from '../ipc/orderProtocol';
 import { wasFlashContractShown } from './priceFeed';
 import { requireCsrfHeader, resolveUser, requestIsLoopback, requireAuth, requireAdmin, requireSelfOrAdmin } from './session';
 import { USER_BROKERS_TEXT, isUserBroker } from '../util/brokerName';
@@ -180,7 +180,7 @@ const optionalPoints = (v: unknown) => v === undefined || v === null || (typeof 
 function sendOrderError(res: express.Response, e: any): void {
     const raw = String(e?.message ?? e);
     const mayBeLive = raw.includes(ORDER_MAY_BE_LIVE_TAG);
-    const message = raw.split(NOT_PLACED_TAG).join('').split(ORDER_MAY_BE_LIVE_TAG).join('').trim();
+    const message = raw.split(NOT_PLACED_TAG).join('').split(NOT_FILLED_TAG).join('').split(ORDER_MAY_BE_LIVE_TAG).join('').trim();
     const error = mayBeLive ? `The order may be live at the broker - check your Active Positions and your broker before trying again. ${message}` : message;
     res.status(raw.includes(NOT_PLACED_TAG) ? 409 : 500).json({ error });
 }

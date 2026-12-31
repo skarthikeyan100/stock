@@ -272,13 +272,13 @@ async function marketBuyOf(userId: string, tsym: string, token: string, quantity
             return t; // already booked by the fill itself (fillOrder)
         }
         // Gone with no fill: cancelled meanwhile (lock-profits, a stop). A fill removes the order before it is listed, so one more pass reads it.
-        if (!orders.has(orderId) && !filledQty.has(orderId)) throw new Error(`paper: buy ${tsym} @ ${price} (best bid) was cancelled before it filled`);
+        if (!orders.has(orderId) && !filledQty.has(orderId)) throw Object.assign(new Error(`paper: buy ${tsym} @ ${price} (best bid) was cancelled before it filled`), { nothingFilled: true });
         if (Date.now() >= until) break;
         await new Promise((r) => setTimeout(r, 250));
     }
     const o = orders.get(orderId);
     if (o) { orders.delete(orderId); releaseTick(o); persist(); bookkeeping.releaseReservationForOrder(orderId, 'paper'); }
-    throw new Error(`paper: buy ${tsym} @ ${price} (best bid) did not fill within ${BUY_FILL_WAIT.ms / 1000}s - cancelled`);
+    throw Object.assign(new Error(`paper: buy ${tsym} @ ${price} (best bid) did not fill within ${BUY_FILL_WAIT.ms / 1000}s - cancelled`), { nothingFilled: !filledQty.has(orderId) });
 }
 
 const unsupported = (what: string) => async (): Promise<never> => { throw new Error(`paper broker does not support ${what}`); };

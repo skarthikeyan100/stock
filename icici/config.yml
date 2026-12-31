@@ -26,7 +26,7 @@ settings:
     end: '15:00'
   maxTradesPerHour: 1
   combinedMaxProfit: 100000
-  combinedMaxLoss: 50000
+  combinedMaxLoss: 100000
   mirrorPercentage: 100%
   beginnerBuy:
     investmentAmount: 25000
@@ -343,10 +343,10 @@ strategies:
   - type: RecommendationStrategy
     enabled: false
     userId: Recommendation-1
-    contract: 25450 PE
-    entryPrice: 160
-    targetPrice: 180
-    completeStopPrice: 140
+    contract: 25250 CE
+    entryPrice: 150
+    targetPrice: 170
+    completeStopPrice: 130
     entryOffset: 5
     entryTolerance: 10
     maxInvestment: 100000
@@ -502,7 +502,7 @@ strategies:
     brokers:
       - kite
   - type: WeeklyStraddleStrategy
-    enabled: false
+    enabled: true
     userId: WeeklyStraddle-NIFTY
     quantity: 65
     targetPercent: 10
@@ -511,7 +511,7 @@ strategies:
     brokers:
       - kite
   - type: HighLowStrategy
-    enabled: false
+    enabled: true
     userId: HighLow-NIFTY
     quantity: 130
     target: 10
@@ -524,13 +524,14 @@ strategies:
     lastEntryTime: '15:00'
     index: NIFTY
     brokers:
-      - paper
+      - kite
+      - breeze
   - type: ExpiryStrategy
     enabled: false
     userId: Expiry-NIFTY
     maxProfitableTrades: -1
     right: CE
-    maxInvestment: 10000
+    maxInvestment: 100000
     maxProfit: 20000
     target: 15
     completeStop: 10
@@ -540,10 +541,11 @@ strategies:
     index: NIFTY
     brokers:
       - breeze
+      - kite
     maxInvestmentByBroker:
-      kite: 50000
+      kite: 100000
       ant: 50000
-      breeze: 10000
+      breeze: 100000
       prism: 50000
   - type: ExpiryStrategy
     enabled: false
@@ -588,14 +590,14 @@ strategies:
     brokers:
       - paper
   - type: SimpleContinuousStrategy
-    enabled: false
+    enabled: true
     startTime: '10:00'
     trailPoints: 6
     entryUsesPcr: false
     brokers:
       - kite
       - breeze
-    initialQuantity: 0
+    initialQuantity: 65
     skipNearestExpiryOnExpiryDay: false
     onePositionPerSide: true
     grid: true

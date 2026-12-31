@@ -184,7 +184,7 @@ async function resolveUnconfirmedAntBuy(
         }
         Log.log(`[order] ANT order ${orderNo} confirmed unfilled after cancel`);
         // The order is over with nothing filled (PendingOrderTracker.awaitBuy takes it off the pending list).
-        throw pollErr && typeof pollErr === 'object' ? Object.assign(pollErr, { orderTerminal: true }) : pollErr;
+        throw pollErr && typeof pollErr === 'object' ? Object.assign(pollErr, { orderTerminal: true, nothingFilled: !cancelErr }) : pollErr;
     }
     return after;
 }
