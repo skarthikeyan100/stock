@@ -73,7 +73,7 @@ const HEDGE_TYPES = ['SimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStr
 // ContinuousStrategy family and BulkPcr: their old slDistance was the hedge / averaging trigger (now `stop`), not a full stop.
 const STOP_DISTANCE_TYPES = ['ContinuousStrategy', 'SupportResistanceStrategy', 'BulkPcrStrategy', 'BulkPcrAutoStartStrategy'];
 // Types whose target / stop / completeStop are plain option points: a "N%" would read as NaN and silently drop the exit.
-const POINTS_ONLY_TYPES = [...HEDGE_TYPES, 'AveragingStrategy', ...STOP_DISTANCE_TYPES, 'SentimentStrategy', 'GapStrategy', 'HourlyStrategy', 'GoodMorningStrategy', 'TargetReachStrategy', 'ButterflyStrategy'];
+const POINTS_ONLY_TYPES = [...HEDGE_TYPES, 'AveragingStrategy', 'MartingaleStrategy', ...STOP_DISTANCE_TYPES, 'SentimentStrategy', 'GapStrategy', 'HourlyStrategy', 'GoodMorningStrategy', 'TargetReachStrategy', 'ButterflyStrategy'];
 
 // Keys renamed to the target / stop / completeStop vocabulary: a file that still carries one is refused (it would be ignored, silently).
 function renamedKeyErrors(label: string, obj: Record<string, any>): string[] {
@@ -475,6 +475,11 @@ export function validateConfigFile(parsed: any): string[] {
         if (s.type === 'RecommendationStrategy') {
             // repeat / reverse: after a target only; an absent key is false.
             for (const key of ['repeat', 'reverse']) if (s[key] !== undefined && s[key] !== null && typeof s[key] !== 'boolean') errors.push(`${s.type}.${key} must be true or false (got ${JSON.stringify(s[key])})`);
+        }
+        if (s.type === 'MartingaleStrategy') {
+            if (!(isNum(s.initialQuantity) && s.initialQuantity > 0 && s.initialQuantity % INDEX_LOT_SIZE.NIFTY === 0)) errors.push(`${s.type}.initialQuantity must be a positive multiple of the NIFTY lot size ${INDEX_LOT_SIZE.NIFTY} (got ${JSON.stringify(s.initialQuantity)})`);
+            for (const key of ['maxPremium', 'stop', 'target', 'minTarget']) if (!(isNum(s[key]) && s[key] > 0)) errors.push(`${s.type}.${key} must be a positive number of points (got ${JSON.stringify(s[key])})`);
+            if (!(isNum(s.targetStep) && s.targetStep >= 0)) errors.push(`${s.type}.targetStep must be a number of points, 0 or more (got ${JSON.stringify(s.targetStep)})`);
         }
         if (s.type === 'WeeklyStraddleStrategy') {
             if (!(isNum(s.quantity) && s.quantity > 0 && Number.isInteger(s.quantity) && s.quantity % INDEX_LOT_SIZE.NIFTY === 0)) errors.push(`${s.type}.quantity must be a positive multiple of the NIFTY lot size ${INDEX_LOT_SIZE.NIFTY} (per broker per leg; got ${JSON.stringify(s.quantity)})`);

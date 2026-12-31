@@ -1189,7 +1189,8 @@ class OrderBookkeeping {
         // The other LimitEntryStrategy types: sized by their own maxInvestment / quantity and freeze-split like ExpiryStrategy, so the default
         // 10-lot limit refused later parts (live 2026-12-08, GammaBurst-NIFTY part 7/7 at 136/10 lots).
         'GammaBurstStrategy', 'HighLowStrategy', 'RangeBreakoutStrategy', 'AverageSkewStrategy', 'BreakoutStrategy', 'EmaCrossoverStrategy', 'NextWeekStrategy', 'MomentumAtFixedTimeStrategy', 'NiftyChangeStrategy', 'OptimizedTradeStrategy', 'RecommendationStrategy',
-        'WeeklyStraddleStrategy']; // two legs, sized by its own quantity
+        'WeeklyStraddleStrategy', // two legs, sized by its own quantity
+        'MartingaleStrategy']; // doubles its holdings at every stop
 
     private isCapitalOnlyExemptUser(user: string): boolean {
         const cfg = configService.getInstances().find((s) => (s.userId || s.type) === user);

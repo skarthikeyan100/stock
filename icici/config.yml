@@ -510,6 +510,17 @@ strategies:
     maxInvestment: 100000
     brokers:
       - kite
+  - type: MartingaleStrategy
+    enabled: false
+    userId: Martingale-NIFTY
+    initialQuantity: 65
+    maxPremium: 60
+    stop: 10
+    target: 10
+    targetStep: 2
+    minTarget: 2
+    brokers:
+      - paper
   - type: HighLowStrategy
     enabled: true
     userId: HighLow-NIFTY
