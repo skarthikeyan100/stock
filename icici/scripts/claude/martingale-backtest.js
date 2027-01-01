@@ -33,6 +33,9 @@ const minutes = (t) => { const [h, m] = String(t).split(':').map(Number); return
                 };
                 const booked = s.booked.bind(s);
                 s.booked = (c, got, px) => { buys.push({ tsym: c.tsym, add: c.pending.heldBefore > 0, held: c.pending.heldBefore + got, cost: got * px }); booked(c, got, px); };
+                s.dayRealized = async () => sum(ctx.trades);
+                const sellAll = s.sellAll.bind(s);
+                s.sellAll = (c) => { ctx.closeWhy.set(c.tsym, 'maxProfit'); return sellAll(c); };
                 let closed = false;
                 // Ticks reach the strategy from 09:15 to END; the first tick at or after END sells what is held.
                 const open = async () => {
@@ -56,21 +59,22 @@ const minutes = (t) => { const [h, m] = String(t).split(':').map(Number); return
     }
     rows.sort((a, b) => a.from - b.from);
     console.log(`end time ${Math.floor(end / 60)}:${String(end % 60).padStart(2, '0')}\n`);
-    console.log('day     data          cycles  target  adds  max held  max cost  target P&L  day-end P&L     total  cumulative');
-    let running = 0;
+    console.log('day     data          cycles  adds  max held  max investment  target P&L  maxProfit P&L  day-end P&L     total  cumulative');
+    let running = 0, maxInvestment = 0;
     for (const r of rows) {
-        const hit = r.trades.filter((t) => t.why === 'target'), left = r.trades.filter((t) => t.why !== 'target');
+        const hit = r.trades.filter((t) => t.why === 'target'), capped = r.trades.filter((t) => t.why === 'maxProfit'), left = r.trades.filter((t) => t.why !== 'target' && t.why !== 'maxProfit');
         let cost = 0, peak = 0, held = 0;
         for (const b of r.buys) { cost = b.add ? cost + b.cost : b.cost; peak = Math.max(peak, cost); held = Math.max(held, b.held); }
         const cycles = r.buys.filter((b) => !b.add).length;
-        const targets = cycles - (left.length ? 1 : 0);
+        maxInvestment = Math.max(maxInvestment, peak);
         running += sum(r.trades);
-        console.log(`${r.day}  ${hm(r.from)}-${hm(r.to)} ${String(cycles).padStart(7)} ${String(targets).padStart(7)} ${String(r.buys.length - cycles).padStart(5)} ${String(held).padStart(9)} ${peak.toFixed(0).padStart(9)} ${sum(hit).toFixed(0).padStart(11)} ${sum(left).toFixed(0).padStart(12)} ${sum(r.trades).toFixed(0).padStart(9)} ${running.toFixed(0).padStart(11)}`);
+        console.log(`${r.day}  ${hm(r.from)}-${hm(r.to)} ${String(cycles).padStart(7)} ${String(r.buys.length - cycles).padStart(5)} ${String(held).padStart(9)} ${peak.toFixed(0).padStart(15)} ${sum(hit).toFixed(0).padStart(11)} ${sum(capped).toFixed(0).padStart(14)} ${sum(left).toFixed(0).padStart(12)} ${sum(r.trades).toFixed(0).padStart(9)} ${running.toFixed(0).padStart(11)}`);
     }
     const all = rows.flatMap((r) => r.trades);
     console.log(`\ndays ${rows.length}; total P&L ${sum(all).toFixed(0)}; turnover (buy + sell) ${all.reduce((s, t) => s + (t.entry + t.exit) * t.qty, 0).toFixed(0)}`);
+    console.log(`max investment in one cycle ${maxInvestment.toFixed(0)}`);
     console.log('\nsold at day end:');
-    for (const r of rows) for (const t of r.trades.filter((x) => x.why !== 'target')) console.log(`  ${r.day} ${t.tsym} ${t.qty} @ ${t.entry.toFixed(2)} -> ${t.exit} at ${hm(t.exitAt)}: ${t.pnl.toFixed(0)}`);
+    for (const r of rows) for (const t of r.trades.filter((x) => x.why !== 'target' && x.why !== 'maxProfit')) console.log(`  ${r.day} ${t.tsym} ${t.qty} @ ${t.entry.toFixed(2)} -> ${t.exit} at ${hm(t.exitAt)}: ${t.pnl.toFixed(0)}`);
     const alerts = rows.flatMap((r) => r.alerts.map((a) => `${r.day} ${a}`));
     const kinds = new Map();
     for (const a of alerts) { const k = a.replace(/ \d\d:\d\d:\d\d \[[^\]]*\]/, "").replace(/\d+(\.\d+)?(?=\s|\)|$)/g, "N"); kinds.set(k, (kinds.get(k) || 0) + 1); }

@@ -22,6 +22,8 @@ const fake: any = {
     getOptionLtp: async (_u: string, p: any) => premiumOf(parseInt(p.token, 10)),
     getOpenTrades: async () => (held > 0 ? [{ tsym: current, broker: 'paper', quantity: held, price: cost / held }] : []),
     getPendingSells: async () => resting,
+    stats: async () => ({ trades: [], closedTrades: booked }),
+    chunkedSquareOff: async (_u: string, p: any) => { orders.push(`MARKET SELL ${p.quantity}`); held = 0; cost = 0; return { quantity: p.quantity }; },
     getLiveQuantity: async () => live,
     brokerPlaceLimitSellBare: async (_u: string, p: any) => { resting.push({ quantity: p.quantity, price: p.price }); orders.push(`SELL ${p.quantity} @ ${p.price}`); return {}; },
     cancelRestingLimitSells: async () => { if (cancelFails) return { cancelFailed: true }; resting = []; orders.push('cancel'); return { cancelFailed: false }; },
@@ -35,6 +37,7 @@ const fake: any = {
     },
 };
 let current = '';
+let booked: any[] = [], cap = 0;
 (OrderClient as any).getInstance = () => fake;
 tokenRouter.watchTokenOnSource = () => undefined;
 tokenRouter.unwatchTokenOnSource = () => undefined;
@@ -50,6 +53,7 @@ async function make(): Promise<any> {
     s.cfg = () => ({ initialQuantity: 65, maxPremium, stop: 10, target: 10, targetStep: 2, minTarget: 2, brokers: ['paper'] });
     s.now = () => clock;
     s.expiryMsOf = () => expiry;
+    s.profitCap = () => cap;
     s.readState = async () => (store.doc ? JSON.parse(JSON.stringify(store.doc)) : null);
     s.writeState = async (d: any) => { store.doc = d; };
     await s.reconcile();
@@ -148,6 +152,23 @@ const clear = () => { sellFilled(); store.doc = null; orders = []; pcr = 1.2; fi
     s = await make();
     await nifty(s);
     assert(s.state.cycle.avg === 55 && s.state.cycle.adds === 1 && resting.length === 1 && resting[0].quantity === 130 && resting[0].price === 63, 'adopted: average 55, sell at +8');
+
+    console.log('  maxProfit: booked + open reaching the cap sells everything and stops the day');
+    clear(); cap = 5000;
+    booked = [{ user: 'M-test', broker: 'paper', entryTime: Date.now(), realizedPnL: 4500 }];
+    s = await make();
+    await nifty(s);
+    await option(s, 67);
+    assert(held === 65, '4500 + 455 open: held');
+    orders = [];
+    await option(s, 68);
+    assert(orders.join(';') === 'cancel;MARKET SELL 65' && !s.isRunning(), '4500 + 520 open: sold');
+    await nifty(s);
+    assert(orders.length === 2, 'no new cycle that day');
+    s.reset();
+    await nifty(s);
+    assert(s.isRunning(), 'an admin reset counts again from the booked P&L');
+    cap = 0; booked = [];
 
     console.log('  disabled: no order');
     clear();

@@ -27,6 +27,7 @@ import type { Strategy } from '../../strategy/strategy';
 // the day P&L at the reset (`baseline`).
 const OWN_MAX_PROFIT = new Set([
     'ContinuousStrategy', 'SupportResistanceStrategy', 'BulkPcrStrategy', 'BulkPcrAutoStartStrategy', 'SimpleContinuousStrategy', 'SizedByNeedSimpleContinuousStrategy', 'SteppedSimpleContinuousStrategy', 'DoubledOnceSimpleContinuousStrategy', 'DoubledAlwaysSimpleContinuousStrategy', 'AddOnStopSimpleContinuousStrategy', 'CombinedProfitSimpleContinuousStrategy', 'AveragingStrategy', 'ScaledHedgedStrategy',
+    'MartingaleStrategy',
 ]);
 // Strategy types whose block `maxProfit` is an AMOUNT IN RUPEES (per broker, same unit as the global cap): it replaces settings.maxProfit for that
 // block. For every other type a numeric block maxProfit is a percent of maxInvestment (configValidation), never read here as rupees.

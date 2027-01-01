@@ -9,6 +9,9 @@ import { INDEX_LOT_SIZE, NIFTY_FREEZE_QUANTITY } from '../constants';
 import { BrokerName, configuredBrokersOf } from '../util/brokerName';
 import { expiryDayOverrideOf } from '../util/expirySkip';
 import { ceilToTick } from '../util/tick';
+import { isOpenedToday } from '../util/openedToday';
+import { effectiveMaxProfit } from './effectiveMaxProfit';
+import { brokerLegOps } from './LegBrokerOps';
 import { Strategy } from './strategy';
 import ContractSelection from './ContractSelection';
 import { localDayKey } from './dayKey';
@@ -19,8 +22,10 @@ import type { Right } from './expiryCycle';
 //   Stop: `stop` points below the LAST BUY price the same contract is bought again, as many as are held (65, 130, 260, ...).
 //     At most ceil(maxPremium / stop) - 1 adds, then the holdings are held.
 //   Target: one resting limit sell for everything at average + max(target - targetStep x adds, minTarget).
+//   maxProfit (settings.maxProfit): when the day's booked plus open P&L reaches it, everything is sold at market and nothing is bought for the rest of
+//     the day (admin reset re-arms it). Applied here, not by the global monitor, so the paper broker has it too.
 //   After the sell fills a new cycle starts. No entry start / end time and no day-end exit: holdings are carried to the target or expiry.
-// State is kept in Mongo, saved before every buy. reconcile() places no order. maxProfit is not applied.
+// State is kept in Mongo, saved before every buy. reconcile() places no order.
 
 const RETRY_MS = 30_000;
 const PASS_MS = 5_000; // the books and the resting sell are looked at this often
@@ -42,7 +47,13 @@ export interface MartingaleCycle {
     pending?: { qty: number; heldBefore: number; day: string };
 }
 
-export interface MartingaleState { userId: string; cycle: MartingaleCycle | null }
+export interface MartingaleState {
+    userId: string;
+    cycle: MartingaleCycle | null;
+    tripped?: string; // the day maxProfit was reached
+    base?: { day: string; amount: number }; // booked P&L at an admin reset: the cap counts from there
+    rebase?: boolean;
+}
 
 const isoDay = (d: Date) => localDayKey(d);
 
@@ -76,6 +87,52 @@ export default class MartingaleStrategy extends Strategy {
 
     maxAdds(): number { return Math.max(0, Math.ceil(this.num('maxPremium') / this.num('stop') - 1e-9) - 1); }
     targetPoints(adds: number): number { return Math.max(this.num('target') - this.num('targetStep') * adds, this.num('minTarget')); }
+
+    protected profitCap(): number { return effectiveMaxProfit(undefined); }
+
+    // Booked P&L of the trades opened today (the same rows the global max-profit monitor counts).
+    protected async dayRealized(): Promise<number> {
+        const stats = await OrderClient.getInstance().stats();
+        const broker = this.broker();
+        return [...stats.closedTrades, ...stats.trades]
+            .filter((t: any) => t.user === this.userId && String(t.broker || 'kite') === broker && isOpenedToday(t.entryTime))
+            .reduce((s: number, t: any) => s + (Number(t.realizedPnL) || 0), 0);
+    }
+
+    // True once the day's booked plus open P&L has reached the cap; stays true for that day.
+    private async profitReached(open: number): Promise<boolean> {
+        const today = isoDay(this.now());
+        if (this.state.tripped === today) return true;
+        const cap = this.profitCap();
+        if (!(cap > 0)) return false;
+        const realized = await this.dayRealized();
+        if (this.state.rebase) {
+            this.state.rebase = false;
+            this.state.base = { day: today, amount: realized };
+            await this.save();
+        }
+        const total = realized - (this.state.base?.day === today ? this.state.base.amount : 0) + open;
+        if (!(total >= cap)) return false;
+        this.state.tripped = today;
+        Log.log(`[${this.tag}] MAX PROFIT TRIPPED: ${Math.round(total)} >= ${cap} - everything is sold, no more buys today`);
+        await this.save();
+        return true;
+    }
+
+    private async sellAll(c: MartingaleCycle): Promise<void> {
+        const cancel = await OrderClient.getInstance().cancelRestingLimitSells(this.userId, { tradingSymbol: c.tsym, broker: c.broker });
+        if (cancel.cancelFailed) throw new Error(`could not cancel the resting sell of ${c.tsym}`);
+        const held = (await this.held(c)).qty;
+        if (held > 0) await brokerLegOps(() => c.broker).sell(this.userId, c.tsym, c.token, held, c.exchange);
+        if (!c.pending) await this.end(`${c.tsym} sold at maxProfit`); // a buy still unresolved keeps the cycle, to be sold when it shows
+    }
+
+    reset(): void {
+        super.reset();
+        this.state.tripped = undefined;
+        this.state.rebase = true;
+        void this.save();
+    }
 
     protected async readState(): Promise<MartingaleState | null> {
         const db = Mongo.getInstance()?.db;
@@ -164,6 +221,9 @@ export default class MartingaleStrategy extends Strategy {
             return;
         }
         this.emptySeen = false;
+        const fresh = this.quote && this.now().getTime() - this.quote.at <= STALE_QUOTE_MS ? this.quote.ltp : null;
+        const open = fresh !== null && held.qty > 0 && c.avg > 0 ? (fresh - c.avg) * held.qty : 0;
+        if (await this.profitReached(open)) { if (held.qty > 0) await this.sellAll(c); return; }
         if (this.addDue()) return this.add(c);
         if (held.qty > 0) await this.ensureSell(c, held.qty);
     }
@@ -202,7 +262,7 @@ export default class MartingaleStrategy extends Strategy {
     private async open(): Promise<void> {
         const quantity = this.num('initialQuantity');
         const lot = INDEX_LOT_SIZE.NIFTY;
-        if (!(this.spot > 0)) return;
+        if (!(this.spot > 0) || (await this.profitReached(0))) return;
         if (!(quantity > 0 && quantity % lot === 0 && this.num('maxPremium') > 0 && this.num('stop') > 0 && this.num('target') > 0 && this.num('minTarget') > 0 && this.num('targetStep') >= 0)) {
             throw new Error(`initialQuantity (multiple of ${lot}), maxPremium, stop, target, targetStep and minTarget must be set - not trading`);
         }
