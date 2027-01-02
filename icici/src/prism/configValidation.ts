@@ -478,8 +478,9 @@ export function validateConfigFile(parsed: any): string[] {
         }
         if (s.type === 'MartingaleStrategy') {
             if (!(isNum(s.initialQuantity) && s.initialQuantity > 0 && s.initialQuantity % INDEX_LOT_SIZE.NIFTY === 0)) errors.push(`${s.type}.initialQuantity must be a positive multiple of the NIFTY lot size ${INDEX_LOT_SIZE.NIFTY} (got ${JSON.stringify(s.initialQuantity)})`);
-            for (const key of ['maxPremium', 'stop', 'target', 'minTarget']) if (!(isNum(s[key]) && s[key] > 0)) errors.push(`${s.type}.${key} must be a positive number of points (got ${JSON.stringify(s[key])})`);
+            for (const key of ['maxPremium', 'stop', 'lowStop', 'target', 'minTarget']) if (!(isNum(s[key]) && s[key] > 0)) errors.push(`${s.type}.${key} must be a positive number of points (got ${JSON.stringify(s[key])})`);
             if (!(isNum(s.targetStep) && s.targetStep >= 0)) errors.push(`${s.type}.targetStep must be a number of points, 0 or more (got ${JSON.stringify(s.targetStep)})`);
+            if (!(isNum(s.addInterval) && s.addInterval >= 0)) errors.push(`${s.type}.addInterval must be a number of minutes, 0 or more (got ${JSON.stringify(s.addInterval)})`);
         }
         if (s.type === 'WeeklyStraddleStrategy') {
             if (!(isNum(s.quantity) && s.quantity > 0 && Number.isInteger(s.quantity) && s.quantity % INDEX_LOT_SIZE.NIFTY === 0)) errors.push(`${s.type}.quantity must be a positive multiple of the NIFTY lot size ${INDEX_LOT_SIZE.NIFTY} (per broker per leg; got ${JSON.stringify(s.quantity)})`);

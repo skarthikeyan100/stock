@@ -19,9 +19,10 @@ import type { Right } from './expiryCycle';
 
 // Martingale on one deep OTM NIFTY option (one cycle at a time per broker instance).
 //   Entry: PCR > 1 buys PE, else CE; the strike is the first one from ATM outwards whose premium is at or below `maxPremium`; `initialQuantity`.
-//   Stop: `stop` points below the LAST BUY price the same contract is bought again, as many as are held (65, 130, 260, ...).
-//     At most ceil(maxPremium / stop) - 1 adds, then the holdings are held.
-//   Target: one resting limit sell for everything at average + max(target - targetStep x adds, minTarget).
+//   Stop: every `stop` points below the LAST BUY price is one stop; below `stop` itself they are `lowStop` apart (10 and 2: the levels 8, 6, 4, 2).
+//     The same contract is bought again once a stop is crossed AND `addInterval` minutes have passed since the last buy. The holdings double once
+//     per stop crossed (65 held: one stop buys 65, two buy 195). At most ceil(maxPremium / stop) - 1 stops in a cycle, then the holdings are held.
+//   Target: one resting limit sell for everything at average + max(target - targetStep x stops, minTarget).
 //   maxProfit (settings.maxProfit): when the day's booked plus open P&L reaches it, everything is sold at market and nothing is bought for the rest of
 //     the day (admin reset re-arms it). Applied here, not by the global monitor, so the paper broker has it too.
 //   After the sell fills a new cycle starts. No entry start / end time and no day-end exit: holdings are carried to the target or expiry.
@@ -42,9 +43,10 @@ export interface MartingaleCycle {
     expiryDay: string; // YYYY-MM-DD
     avg: number; // average buy price of the holdings
     lastBuy: number;
-    adds: number;
+    adds: number; // stops taken: one add that crossed two stops counts two
+    lastBuyAt?: number; // when the last buy was sent: the next add waits addInterval from here
     // A buy that is out or whose outcome is unknown: nothing else is bought while it is set.
-    pending?: { qty: number; heldBefore: number; day: string };
+    pending?: { qty: number; heldBefore: number; day: string; stops?: number; at?: number };
 }
 
 export interface MartingaleState {
@@ -87,6 +89,16 @@ export default class MartingaleStrategy extends Strategy {
 
     maxAdds(): number { return Math.max(0, Math.ceil(this.num('maxPremium') / this.num('stop') - 1e-9) - 1); }
     targetPoints(adds: number): number { return Math.max(this.num('target') - this.num('targetStep') * adds, this.num('minTarget')); }
+
+    // Stops between the last buy price and `price`: `stop` apart down to `stop`, then `lowStop` apart below it.
+    stopsCrossed(lastBuy: number, price: number): number {
+        const stop = this.num('stop'), low = this.num('lowStop');
+        if (!(stop > 0 && low > 0)) return 0;
+        let n = 0;
+        for (let level = lastBuy - stop; level >= stop - 1e-9 && price <= level + 1e-9; level -= stop) n++;
+        for (let level = stop - low; level > 1e-9; level -= low) if (level < lastBuy - 1e-9 && price <= level + 1e-9) n++;
+        return n;
+    }
 
     protected profitCap(): number { return effectiveMaxProfit(undefined); }
 
@@ -178,17 +190,20 @@ export default class MartingaleStrategy extends Strategy {
         const ltp = Number(quote.ltp);
         if (quote.token !== this.state.cycle?.token || !(ltp > 0)) return;
         this.quote = { ltp, at: this.now().getTime() };
-        this.pass(this.addDue());
+        this.pass(this.dueStops() > 0);
     }
 
     updateTrade = async (trade: Trade): Promise<void> => {
         if (trade.tsym === this.state.cycle?.tsym) this.pass(true);
     };
 
-    private addDue(): boolean {
+    // The stops an add would take now; 0 = no add is due.
+    private dueStops(): number {
         const c = this.state.cycle;
         const q = this.quote;
-        return !!c && !c.pending && !!q && this.now().getTime() - q.at <= STALE_QUOTE_MS && c.adds < this.maxAdds() && q.ltp <= c.lastBuy - this.num('stop') + 1e-9;
+        const at = this.now().getTime();
+        if (!c || c.pending || !q || at - q.at > STALE_QUOTE_MS || !(at - (c.lastBuyAt ?? 0) >= this.num('addInterval') * 60_000)) return 0;
+        return Math.max(0, Math.min(this.stopsCrossed(c.lastBuy, q.ltp), this.maxAdds() - c.adds));
     }
 
     // Not awaited by the tick handlers: a buy can wait minutes.
@@ -224,7 +239,8 @@ export default class MartingaleStrategy extends Strategy {
         const fresh = this.quote && this.now().getTime() - this.quote.at <= STALE_QUOTE_MS ? this.quote.ltp : null;
         const open = fresh !== null && held.qty > 0 && c.avg > 0 ? (fresh - c.avg) * held.qty : 0;
         if (await this.profitReached(open)) { if (held.qty > 0) await this.sellAll(c); return; }
-        if (this.addDue()) return this.add(c);
+        const stops = this.dueStops();
+        if (stops > 0) return this.add(c, stops);
         if (held.qty > 0) await this.ensureSell(c, held.qty);
     }
 
@@ -263,8 +279,8 @@ export default class MartingaleStrategy extends Strategy {
         const quantity = this.num('initialQuantity');
         const lot = INDEX_LOT_SIZE.NIFTY;
         if (!(this.spot > 0) || (await this.profitReached(0))) return;
-        if (!(quantity > 0 && quantity % lot === 0 && this.num('maxPremium') > 0 && this.num('stop') > 0 && this.num('target') > 0 && this.num('minTarget') > 0 && this.num('targetStep') >= 0)) {
-            throw new Error(`initialQuantity (multiple of ${lot}), maxPremium, stop, target, targetStep and minTarget must be set - not trading`);
+        if (!(quantity > 0 && quantity % lot === 0 && this.num('maxPremium') > 0 && this.num('stop') > 0 && this.num('lowStop') > 0 && this.num('addInterval') >= 0 && this.num('target') > 0 && this.num('minTarget') > 0 && this.num('targetStep') >= 0)) {
+            throw new Error(`initialQuantity (multiple of ${lot}), maxPremium, stop, lowStop, addInterval, target, targetStep and minTarget must be set - not trading`);
         }
         const { pcr, side } = await this.selection.getDirectionByPcr('NIFTY', this.spot);
         if (!side) throw new Error(`no usable PCR (${pcr})`);
@@ -277,18 +293,19 @@ export default class MartingaleStrategy extends Strategy {
         await this.buy(c, quantity, 0, k.premium);
     }
 
-    private async add(c: MartingaleCycle): Promise<void> {
+    private async add(c: MartingaleCycle, stops: number): Promise<void> {
         const cancel = await OrderClient.getInstance().cancelRestingLimitSells(this.userId, { tradingSymbol: c.tsym, broker: c.broker });
         if (cancel.cancelFailed) throw new Error(`could not cancel the resting sell of ${c.tsym}, nothing added`);
         const held = (await this.held(c)).qty; // the sell may have filled, wholly or partly, before the cancel
         if (held <= 0) return;
         const ltp = this.quote!.ltp;
-        Log.log(`[${this.tag}] ${c.tsym} at ${ltp}, ${this.num('stop')} below ${c.lastBuy}: adding ${held} (add ${c.adds + 1} of ${this.maxAdds()})`);
-        await this.buy(c, held, held, ltp);
+        const quantity = held * (2 ** stops - 1);
+        Log.log(`[${this.tag}] ${c.tsym} at ${ltp}, ${stops} stop(s) below ${c.lastBuy}: adding ${quantity} (stop ${c.adds + stops} of ${this.maxAdds()})`);
+        await this.buy(c, quantity, held, ltp, stops);
     }
 
-    private async buy(c: MartingaleCycle, quantity: number, heldBefore: number, hint: number): Promise<void> {
-        c.pending = { qty: quantity, heldBefore, day: isoDay(this.now()) };
+    private async buy(c: MartingaleCycle, quantity: number, heldBefore: number, hint: number, stops = 0): Promise<void> {
+        c.pending = { qty: quantity, heldBefore, day: isoDay(this.now()), stops, at: this.now().getTime() };
         if (!(await this.save())) {
             this.dropPending(c);
             throw new Error('state not saved, nothing bought');
@@ -322,10 +339,11 @@ export default class MartingaleStrategy extends Strategy {
     }
 
     private booked(c: MartingaleCycle, got: number, price: number): void {
-        const before = c.pending!.heldBefore;
+        const { heldBefore: before, stops, at } = c.pending!;
         c.avg = (c.avg * before + price * got) / (before + got);
         c.lastBuy = price;
-        if (before > 0) c.adds++;
+        c.lastBuyAt = at ?? this.now().getTime();
+        if (before > 0) c.adds += stops || 1;
         c.pending = undefined;
         Log.log(`[${this.tag}] bought ${got} ${c.tsym} @ ${price}: ${before + got} held, average ${c.avg.toFixed(2)}, target +${this.targetPoints(c.adds)}`);
     }

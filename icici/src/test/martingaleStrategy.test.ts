@@ -50,7 +50,7 @@ let maxPremium = 60;
 async function make(): Promise<any> {
     const s: any = new MartingaleStrategy('M-test');
     s.enabled = true;
-    s.cfg = () => ({ initialQuantity: 65, maxPremium, stop: 10, target: 10, targetStep: 2, minTarget: 2, brokers: ['paper'] });
+    s.cfg = () => ({ initialQuantity: 65, maxPremium, stop: 10, lowStop: 2, addInterval: 30, target: 10, targetStep: 2, minTarget: 2, brokers: ['paper'] });
     s.now = () => clock;
     s.expiryMsOf = () => expiry;
     s.profitCap = () => cap;
@@ -62,6 +62,7 @@ async function make(): Promise<any> {
 const later = (ms = 6000) => { clock = new Date(clock.getTime() + ms); };
 const nifty = async (s: any) => { later(); await s.processNiftyQuote({ ltp: 23500 }); await s.work; };
 const option = async (s: any, ltp: number) => { later(); await s.processOptionQuote({ token: s.state.cycle.token, ltp }); await s.work; };
+const wait = () => later(30 * 60_000);
 const sellFilled = () => { held = 0; cost = 0; resting = []; };
 const clear = () => { sellFilled(); store.doc = null; orders = []; pcr = 1.2; fill = 0; buyError = ''; cancelFails = false; live = 0; };
 
@@ -72,12 +73,13 @@ const clear = () => { sellFilled(); store.doc = null; orders = []; pcr = 1.2; fi
     await nifty(s);
     assert(orders.join(';') === 'BUY 65 NIFTY23200PE;SELL 65 @ 70', 'PCR 1.2 buys the PE 300 out at 60, at 09:15, target +10');
 
-    for (const price of [50, 40, 30, 20, 10]) await option(s, price);
+    for (const price of [50, 40, 30, 20, 10]) { wait(); await option(s, price); }
     assert(orders.filter((o) => o.startsWith('BUY')).map((o) => o.split(' ')[1]).join() === '65,65,130,260,520,1040', 'holdings double at every stop');
     assert(held === 2080 && s.state.cycle.adds === 5, '5 adds at maxPremium 60: 2080 held');
     assert(orders.includes('SELL 65 @ 70') && orders.includes('SELL 130 @ 63') && orders.includes('SELL 260 @ 53.5'), 'target +10, +8, +6 on the average');
     assert(resting.length === 2 && resting[0].quantity === 1755 && resting[1].quantity === 325 && resting[0].price === 21.7, '2080 split at the freeze quantity, +2 on 19.69');
     const before = orders.length;
+    wait();
     await option(s, 1);
     assert(orders.length === before, 'no sixth add');
 
@@ -116,6 +118,7 @@ const clear = () => { sellFilled(); store.doc = null; orders = []; pcr = 1.2; fi
     s = await make();
     await nifty(s);
     cancelFails = true; orders = [];
+    wait();
     await option(s, 50);
     assert(orders.length === 0 && held === 65, 'no buy over a sell that may still rest');
     cancelFails = false; later(31_000);
@@ -127,15 +130,17 @@ const clear = () => { sellFilled(); store.doc = null; orders = []; pcr = 1.2; fi
     s = await make();
     await nifty(s);
     buyError = '[NOT_PLACED] no funds'; orders = [];
+    wait();
     await option(s, 50);
     assert(orders.join(';') === 'cancel;SELL 65 @ 70' && !s.state.cycle.pending, 'holdings stay covered');
 
     console.log('  partly sold before the stop: the add doubles what is left');
     clear();
     s = await make();
-    s.cfg = () => ({ initialQuantity: 130, maxPremium: 60, stop: 10, target: 10, targetStep: 2, minTarget: 2, brokers: ['paper'] });
+    s.cfg = () => ({ initialQuantity: 130, maxPremium: 60, stop: 10, lowStop: 2, addInterval: 30, target: 10, targetStep: 2, minTarget: 2, brokers: ['paper'] });
     await nifty(s);
     held = 65; cost = 65 * 60; orders = [];
+    wait();
     await option(s, 50);
     assert(orders.includes('BUY 65 NIFTY23200PE') && held === 130, '65 left, 65 bought');
 
@@ -144,8 +149,9 @@ const clear = () => { sellFilled(); store.doc = null; orders = []; pcr = 1.2; fi
     s = await make();
     await nifty(s);
     buyError = 'timeout'; orders = [];
+    wait();
     await option(s, 50);
-    buyError = ''; later(31_000);
+    buyError = ''; wait();
     await option(s, 40);
     assert(!orders.some((o) => o.startsWith('BUY')), 'no second buy');
     held = 130; cost = 65 * 60 + 65 * 50;
@@ -169,6 +175,23 @@ const clear = () => { sellFilled(); store.doc = null; orders = []; pcr = 1.2; fi
     await nifty(s);
     assert(s.isRunning(), 'an admin reset counts again from the booked P&L');
     cap = 0; booked = [];
+
+    console.log('  an add needs both the 30 minutes and a stop; the holdings double once per stop');
+    clear();
+    s = await make();
+    await nifty(s);
+    orders = [];
+    await option(s, 35);
+    assert(orders.length === 0, 'two stops down but under 30 minutes: nothing');
+    wait();
+    await option(s, 51);
+    assert(orders.length === 0, '30 minutes but no stop: nothing');
+    await option(s, 35);
+    assert(orders.includes('BUY 195 NIFTY23200PE') && held === 260 && s.state.cycle.adds === 2, 'two stops: 195 bought, 260 held');
+    assert(s.stopsCrossed(14.65, 4.15) === 2 && s.stopsCrossed(40.6, 14.65) === 2 && s.stopsCrossed(40.6, 4.15) === 5 && s.stopsCrossed(4.15, 4.1) === 0, 'below 10 the levels are 8, 6, 4, 2');
+    wait();
+    await option(s, 1);
+    assert(held === 2080 && s.state.cycle.adds === 5, 'capped at 5 stops: 2080 held');
 
     console.log('  disabled: no order');
     clear();

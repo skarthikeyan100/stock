@@ -516,6 +516,8 @@ strategies:
     initialQuantity: 65
     maxPremium: 60
     stop: 10
+    lowStop: 2
+    addInterval: 30
     target: 10
     targetStep: 2
     minTarget: 2
