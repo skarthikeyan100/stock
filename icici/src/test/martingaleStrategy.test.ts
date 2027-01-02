@@ -45,12 +45,12 @@ tokenRouter.unwatchTokenOnSource = () => undefined;
 const store: { doc: any } = { doc: null };
 let clock = new Date(2026, 11, 31, 9, 15, 5);
 const expiry = Date.UTC(2027, 0, 5);
-let maxPremium = 60;
+let stopCount = 5;
 
 async function make(): Promise<any> {
     const s: any = new MartingaleStrategy('M-test');
     s.enabled = true;
-    s.cfg = () => ({ initialQuantity: 65, maxPremium, stop: 10, lowStop: 2, addInterval: 30, target: 10, targetStep: 2, minTarget: 2, brokers: ['paper'] });
+    s.cfg = () => ({ initialQuantity: 65, maxPremium: 60, stop: 10, lowStop: 2, addInterval: 30, stopCount, target: 10, targetStep: 2, minTarget: 2, brokers: ['paper'] });
     s.now = () => clock;
     s.expiryMsOf = () => expiry;
     s.profitCap = () => cap;
@@ -75,7 +75,7 @@ const clear = () => { sellFilled(); store.doc = null; orders = []; pcr = 1.2; fi
 
     for (const price of [50, 40, 30, 20, 10]) { wait(); await option(s, price); }
     assert(orders.filter((o) => o.startsWith('BUY')).map((o) => o.split(' ')[1]).join() === '65,65,130,260,520,1040', 'holdings double at every stop');
-    assert(held === 2080 && s.state.cycle.adds === 5, '5 adds at maxPremium 60: 2080 held');
+    assert(held === 2080 && s.state.cycle.adds === 5, 'stopCount 5: 2080 held');
     assert(orders.includes('SELL 65 @ 70') && orders.includes('SELL 130 @ 63') && orders.includes('SELL 260 @ 53.5'), 'target +10, +8, +6 on the average');
     assert(resting.length === 2 && resting[0].quantity === 1755 && resting[1].quantity === 325 && resting[0].price === 21.7, '2080 split at the freeze quantity, +2 on 19.69');
     const before = orders.length;
@@ -91,11 +91,13 @@ const clear = () => { sellFilled(); store.doc = null; orders = []; pcr = 1.2; fi
     await nifty(s);
     assert(orders[0] === 'BUY 65 NIFTY23800CE', 'new cycle on the CE');
 
-    console.log('  maxPremium 80 gives 7 adds');
-    maxPremium = 80; clear();
+    console.log('  stopCount 9 goes on below 10, at 8, 6, 4 and 2');
+    stopCount = 9; clear();
     s = await make();
-    assert(s.maxAdds() === 7, 'ceil(80 / 10) - 1');
-    maxPremium = 60;
+    await nifty(s);
+    for (const price of [50, 40, 30, 20, 10, 8, 6, 4, 2]) { wait(); await option(s, price); }
+    assert(held === 33280 && s.state.cycle.adds === 9, '9 stops: 33280 held');
+    stopCount = 5;
 
     console.log('  overnight: process restart, the lapsed sell is placed again; expiry');
     clear();
@@ -137,7 +139,7 @@ const clear = () => { sellFilled(); store.doc = null; orders = []; pcr = 1.2; fi
     console.log('  partly sold before the stop: the add doubles what is left');
     clear();
     s = await make();
-    s.cfg = () => ({ initialQuantity: 130, maxPremium: 60, stop: 10, lowStop: 2, addInterval: 30, target: 10, targetStep: 2, minTarget: 2, brokers: ['paper'] });
+    s.cfg = () => ({ initialQuantity: 130, maxPremium: 60, stop: 10, lowStop: 2, addInterval: 30, stopCount, target: 10, targetStep: 2, minTarget: 2, brokers: ['paper'] });
     await nifty(s);
     held = 65; cost = 65 * 60; orders = [];
     wait();

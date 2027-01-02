@@ -518,6 +518,7 @@ strategies:
     stop: 10
     lowStop: 2
     addInterval: 30
+    stopCount: 9
     target: 10
     targetStep: 2
     minTarget: 2

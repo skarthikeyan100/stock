@@ -21,7 +21,7 @@ import type { Right } from './expiryCycle';
 //   Entry: PCR > 1 buys PE, else CE; the strike is the first one from ATM outwards whose premium is at or below `maxPremium`; `initialQuantity`.
 //   Stop: every `stop` points below the LAST BUY price is one stop; below `stop` itself they are `lowStop` apart (10 and 2: the levels 8, 6, 4, 2).
 //     The same contract is bought again once a stop is crossed AND `addInterval` minutes have passed since the last buy. The holdings double once
-//     per stop crossed (65 held: one stop buys 65, two buy 195). At most ceil(maxPremium / stop) - 1 stops in a cycle, then the holdings are held.
+//     per stop crossed (65 held: one stop buys 65, two buy 195). At most `stopCount` stops in a cycle, then the holdings are held.
 //   Target: one resting limit sell for everything at average + max(target - targetStep x stops, minTarget).
 //   maxProfit (settings.maxProfit): when the day's booked plus open P&L reaches it, everything is sold at market and nothing is bought for the rest of
 //     the day (admin reset re-arms it). Applied here, not by the global monitor, so the paper broker has it too.
@@ -87,7 +87,7 @@ export default class MartingaleStrategy extends Strategy {
     private num(key: string): number { return Number(this.cfg()?.[key]); }
     private broker(): BrokerName { return configuredBrokersOf(this.cfg())[0]; }
 
-    maxAdds(): number { return Math.max(0, Math.ceil(this.num('maxPremium') / this.num('stop') - 1e-9) - 1); }
+    maxAdds(): number { return this.num('stopCount') || 0; }
     targetPoints(adds: number): number { return Math.max(this.num('target') - this.num('targetStep') * adds, this.num('minTarget')); }
 
     // Stops between the last buy price and `price`: `stop` apart down to `stop`, then `lowStop` apart below it.
@@ -279,8 +279,8 @@ export default class MartingaleStrategy extends Strategy {
         const quantity = this.num('initialQuantity');
         const lot = INDEX_LOT_SIZE.NIFTY;
         if (!(this.spot > 0) || (await this.profitReached(0))) return;
-        if (!(quantity > 0 && quantity % lot === 0 && this.num('maxPremium') > 0 && this.num('stop') > 0 && this.num('lowStop') > 0 && this.num('addInterval') >= 0 && this.num('target') > 0 && this.num('minTarget') > 0 && this.num('targetStep') >= 0)) {
-            throw new Error(`initialQuantity (multiple of ${lot}), maxPremium, stop, lowStop, addInterval, target, targetStep and minTarget must be set - not trading`);
+        if (!(quantity > 0 && quantity % lot === 0 && this.num('maxPremium') > 0 && this.num('stop') > 0 && this.num('lowStop') > 0 && this.num('addInterval') >= 0 && this.num('stopCount') > 0 && this.num('target') > 0 && this.num('minTarget') > 0 && this.num('targetStep') >= 0)) {
+            throw new Error(`initialQuantity (multiple of ${lot}), maxPremium, stop, lowStop, addInterval, stopCount, target, targetStep and minTarget must be set - not trading`);
         }
         const { pcr, side } = await this.selection.getDirectionByPcr('NIFTY', this.spot);
         if (!side) throw new Error(`no usable PCR (${pcr})`);
