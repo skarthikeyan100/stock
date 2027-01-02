@@ -28,8 +28,11 @@ spec.loader.exec_module(rotation)
 LIST_URL = 'https://nsearchives.nseindia.com/content/indices/ind_nifty100list.csv'
 AMOUNT = 25000
 DROP = 0.10
+# (symbol, ex-date): new companies, one share of each per old share
+DEMERGERS = {('VEDL', dt.date(2026, 4, 30)): ('VAML', 'VEDPOWER', 'VOGL', 'VISL')}
 # (symbol, ex-date): units one old unit became
-ACTIONS = {('TECHM', dt.date(2026, 11, 30)): 2, ('BOSCHLTD', dt.date(2026, 12, 23)): 20}
+ACTIONS = {('KOTAKBANK', dt.date(2026, 1, 14)): 5, ('TRENT', dt.date(2026, 6, 4)): 1.5,
+           ('TECHM', dt.date(2026, 11, 30)): 2, ('BOSCHLTD', dt.date(2026, 12, 23)): 20}
 
 
 def constituents():
@@ -66,6 +69,15 @@ def factor(symbol, after, upto):
     return result
 
 
+def worth(symbol, bought, end, days):
+    """Value at `end`'s close of one unit bought on `bought`, including demerged companies' shares."""
+    value = factor(symbol, bought, end) * days[end][symbol][2]
+    for (s, ex), new in DEMERGERS.items():
+        if s == symbol and bought < ex <= end:
+            value += sum(days[end][n][2] for n in new)
+    return value
+
+
 def momentum(symbols, days, first_monday):
     weeks = {}
     for day in sorted(days):
@@ -85,7 +97,7 @@ def momentum(symbols, days, first_monday):
         price = days[day][pick][0]
         quantity = int(AMOUNT // price)
         buys.append((day, pick, price, quantity))
-        value = quantity * factor(pick, day, end) * days[end][pick][2]
+        value = quantity * worth(pick, day, end, days)
         print(f'{day}  {pick:<12}{change[pick]:>9.2%}{quantity:>7}{price:>10.2f}{quantity * price:>9.0f}'
               f'{value:>12.0f}{value - quantity * price:>8.0f}')
     return buys
@@ -118,7 +130,7 @@ def summary(name, buys, days):
     for day, s, price, quantity in buys:
         h = held.setdefault(s, [0.0, 0.0, 0])
         h[0] += quantity * price
-        h[1] += quantity * factor(s, day, end) * days[end][s][2]
+        h[1] += quantity * worth(s, day, end, days)
         h[2] += 1
     cost = sum(h[0] for h in held.values())
     value = sum(h[1] for h in held.values())
@@ -137,7 +149,7 @@ def main():
     end = dt.date.fromisoformat(sys.argv[2] if len(sys.argv) > 2 else '2027-01-01')
     symbols = constituents()
     first_monday = first - dt.timedelta(days=first.weekday())
-    days = prices(set(symbols), first_monday - dt.timedelta(weeks=2), end)
+    days = prices(set(symbols).union(*DEMERGERS.values()), first_monday - dt.timedelta(weeks=2), end)
 
     ordered = sorted(days)
     for s in symbols:
@@ -145,7 +157,7 @@ def main():
         if not traded or traded[-1] != ordered[-1]:
             sys.exit(f'{s}: no price on {ordered[-1]}')
         for before, after in zip(traded, traded[1:]):
-            if abs(days[after][s][0] * factor(s, before, after) / days[before][s][2] - 1) > 0.2:
+            if abs(days[after][s][0] * factor(s, before, after) / days[before][s][2] - 1) > 0.2 and (s, after) not in DEMERGERS:
                 sys.exit(f'{s}: price jump on {after}, add it to ACTIONS')
 
     picks = momentum(symbols, days, first_monday)
