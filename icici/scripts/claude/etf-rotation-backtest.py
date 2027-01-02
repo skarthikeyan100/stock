@@ -5,7 +5,8 @@ On the first trading day of each week, buy Rs 25,000 (whole units, at the open) 
 NIFTYBEES / GOLDBEES / JUNIORBEES rose most in the previous week (last close vs the last close of
 the week before). Nothing is sold. No brokerage, taxes or slippage.
 
-Usage: etf-rotation-backtest.py [first-buy-date] [end-date]   (YYYY-MM-DD)
+Usage: etf-rotation-backtest.py [first-buy-date] [end-date] [reverse]   (YYYY-MM-DD)
+With `reverse` it buys the one that rose least (fell most) instead.
 """
 import csv
 import datetime as dt
@@ -85,7 +86,7 @@ def main():
             continue
         previous, before = weeks[mondays[i - 1]][-1], weeks[mondays[i - 2]][-1]
         change = {s: days[previous][s][1] / days[before][s][1] - 1 for s in ETFS}
-        pick = max(ETFS, key=change.get)
+        pick = (min if sys.argv[3:] == ['reverse'] else max)(ETFS, key=change.get)
         day = weeks[mondays[i]][0]
         price = days[day][pick][0]
         quantity = int(AMOUNT // price)

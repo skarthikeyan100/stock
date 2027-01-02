@@ -78,7 +78,8 @@ def worth(symbol, bought, end, days):
     return value
 
 
-def momentum(symbols, days, first_monday):
+def momentum(symbols, days, first_monday, choose=max):
+    """choose=min is reverse momentum: buy last week's biggest faller."""
     weeks = {}
     for day in sorted(days):
         weeks.setdefault(day - dt.timedelta(days=day.weekday()), []).append(day)
@@ -93,7 +94,7 @@ def momentum(symbols, days, first_monday):
         day = weeks[mondays[i]][0]
         change = {s: days[previous][s][2] * factor(s, before, previous) / days[before][s][2] - 1
                   for s in symbols if all(s in days[d] for d in (previous, before, day))}
-        pick = max((s for s in change if days[day][s][0] <= AMOUNT), key=change.get)
+        pick = choose((s for s in change if days[day][s][0] <= AMOUNT), key=change.get)
         price = days[day][pick][0]
         quantity = int(AMOUNT // price)
         buys.append((day, pick, price, quantity))
